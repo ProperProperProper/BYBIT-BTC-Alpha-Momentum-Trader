@@ -437,7 +437,7 @@ fn default_true() -> bool {
     true
 }
 
-const DEFAULT_WATCHLIST: [&str; 5] = ["MRNA-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "APP-USD"];
+const DEFAULT_WATCHLIST: [&str; 0] = [];
 
 /// Convert a pre-docking settings file into a layout document.
 fn migrate_legacy(s: &Settings, defaults: &prefs::PanelDefaults) -> Option<LayoutDoc> {
@@ -733,10 +733,9 @@ impl TerminalApp {
             palette: crate::palette::Palette::load(&data_dir().join("palette.json")),
         };
         let mut doc = None;
-        let valid_keys: Vec<String> = DEFAULT_WATCHLIST.map(|w| tr_data::security(w).key()).to_vec();
         if let Some(s) = &settings {
             if !s.watchlist.is_empty() {
-                // Retain valid US/QFEX symbols and ensure default watchlist is always present
+                // Retain only explicitly persisted symbols; successful QFEX candidate selection updates this list.
                 let mut filtered: Vec<String> = s
                     .watchlist
                     .iter()
@@ -748,11 +747,6 @@ impl TerminalApp {
                     })
                     .collect();
                 filtered.dedup();
-                for k in &valid_keys {
-                    if !filtered.contains(k) {
-                        filtered.push(k.clone());
-                    }
-                }
                 app.watchlist = filtered;
             }
             app.sidebar_open = s.sidebar;
