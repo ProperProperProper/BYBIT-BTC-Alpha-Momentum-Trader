@@ -357,5 +357,10 @@ open -a "/Applications/US-QFEX Alpha Momentum Trader.app"
 - **`BacktestPaneState::new`:** Opens dedicated `is_backtest_chart = true` chart with `show_strategy_markers = true` on the exact promoted `Timeframe`.
 
 ## 5. `worker.rs` — Async Background Bridge
-- **`default_limit(tf)` / `initial_limit(tf)`:** Requests `5,000` bars for all strategy timeframes (`M1..M59, H1, H6`).
-- **`Request::SyncPaperTrading`:** Reads `paper_trader_state.json` snapshot into the portfolio view.
+- **What it is:** A non-blocking Tokio worker (`Worker { tx: UnboundedSender<Request>, rx: mpsc::Receiver<Response>, _rt: Runtime }`) that decouples all network I/O, SQLite cache reads, and GPU vertex-buffer builds (`SeriesGpu::build`) from the 60 FPS `eframe`/`egui` render loop.
+- **How it works:**
+  1. **Generation-Gated History Loads (`Request::History`):** Each pane carries a monotonically increasing `generation: u64` (`claim_series(s, pane, generation)`). If the user switches symbols or timeframes mid-flight, stale responses with older generations are dropped before touching the UI.
+  2. **Cache-First + Network Refresh:** `handle()` first checks `cached_bars(s, &symbol, tf, limit)` from `bars.sqlite3`, builds the GPU pyramid on a blocking pool (`build_gpu`), and emits `Response::History` immediately—then fetches fresh bars from QFEX/provider in the background and pushes an updated `Response::History`.
+  3. **`default_limit(tf)` / `initial_limit(tf)`:** Requests `5,000` bars (overridable via `TR_HISTORY_LIMIT`) across all strategy timeframes (`M1..M59, H1, H6`), ensuring charts and `BacktestPaneState` load the full walk-forward window.
+  4. **`Request::SyncPaperTrading`:** Calls `tr_strategy::load_paper_account_snapshot(&data_dir())` to read `paper_trader_state.json` (cash, open positions, mark-to-market equity via `peak_price.max(entry_price)`) and emits `Response::PaperTradingSynced` into `TerminalApp` without spawning any market-data traffic.
+- **How it ties in:** `TerminalApp::update()` dispatches `Request` variants on user interaction or periodic quote timers, drains `self.worker.rx.try_recv()` every frame to update `ChartState`, `self.quotes`, and `self.demo.on_paper_synced(...)`, while `BotRunner` runs independently on its own unattended Tokio thread.
