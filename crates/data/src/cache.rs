@@ -70,6 +70,16 @@ impl BarCache {
         Ok(())
     }
 
+    /// Returns the newest bar timestamp stored for `(symbol, tf)`, if any.
+    pub fn latest_bar_ts(&self, symbol: &str, tf: Timeframe) -> Option<i64> {
+        self.conn
+            .query_row("SELECT MAX(ts) FROM bars WHERE symbol = ?1 AND tf = ?2", params![symbol, tf.label()], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .ok()
+            .flatten()
+    }
+
     /// The most recent `limit` cached bars, ascending.
     pub fn load(&self, symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Bar>> {
         let mut st = self.conn.prepare_cached(
@@ -133,6 +143,19 @@ mod universe_tests {
             .unwrap();
         let loaded = cache.load_active_universe().unwrap();
         assert_eq!(loaded, vec!["MRNA-USD".to_string(), "NVDA-USD".to_string()]);
+    }
+
+    #[test]
+    fn latest_bar_ts_returns_max_ts_without_duplicates() {
+        let mut cache = BarCache::open_in_memory().unwrap();
+        let b1 = Bar::new(1_700_000_000, 100.0, 101.0, 99.0, 100.5, 10.0);
+        let b2 = Bar::new(1_700_000_060, 100.5, 102.0, 100.0, 101.5, 12.0);
+        cache.store("NVDA-USD", Timeframe::M1, &[b1, b2]).unwrap();
+        // Upserting the same timestamp updates in-place with zero duplicates.
+        let b2_upd = Bar::new(1_700_000_060, 100.5, 102.5, 100.0, 102.0, 15.0);
+        cache.store("NVDA-USD", Timeframe::M1, &[b2_upd]).unwrap();
+        assert_eq!(cache.latest_bar_ts("NVDA-USD", Timeframe::M1), Some(1_700_000_060));
+        assert_eq!(cache.load("NVDA-USD", Timeframe::M1, 10).unwrap().len(), 2);
     }
 }
 

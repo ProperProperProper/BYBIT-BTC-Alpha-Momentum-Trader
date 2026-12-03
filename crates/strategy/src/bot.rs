@@ -879,7 +879,8 @@ impl PaperTradingBot {
         }
     }
 
-    /// Scheduler 2: Rate-limited 1-minute candle ingestion for persisted universe symbols (one full pass per discovery).
+    /// Scheduler 2: Incremental, rate-limited 1-minute candle delta ingestion for persisted universe symbols.
+    /// Fetches only missing bars since `latest_bar_ts` (no full 1,000-bar re-downloads, no duplicates).
     pub async fn run_candle_ingestion_scheduler(&mut self) -> Result<()> {
         let universe = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
             .and_then(|c| c.load_active_universe())
@@ -889,23 +890,41 @@ impl PaperTradingBot {
             self.candle_ingestion_progress = "Idle (no universe)".to_string();
             return Ok(());
         }
-        if self.ingestion_cursor >= universe.len() {
-            self.candle_ingestion_progress = format!("Synced {}/{}", universe.len(), universe.len());
+
+        let idx = self.ingestion_cursor % universe.len();
+        self.ingestion_cursor = self.ingestion_cursor.wrapping_add(1);
+        let sym = universe[idx].clone();
+
+        let now_ts = chrono::Utc::now().timestamp();
+        let latest_ts = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+            .ok()
+            .and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
+        if let Some(ts) = latest_ts
+            && now_ts - ts < 300
+        {
+            self.candle_ingestion_progress = format!("Up-to-date {}/{} ({})", idx + 1, universe.len(), sym);
             return Ok(());
         }
 
-        let idx = self.ingestion_cursor;
-        self.ingestion_cursor += 1;
-        let sym = universe[idx].clone();
-        self.candle_ingestion_progress = format!("Ingesting {}/{} ({})", idx + 1, universe.len(), sym);
+        let delta_limit = match latest_ts {
+            Some(ts) => (((now_ts - ts) / 60).max(0) as usize + 2).clamp(2, 1000),
+            None => 1000,
+        };
+        self.candle_ingestion_progress =
+            format!("Ingesting {}/{} ({}, +{}m)", idx + 1, universe.len(), sym, delta_limit);
 
-        let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
+        let bars_1m = self.fetch_1m_qfex(&sym, delta_limit).await;
         if !bars_1m.is_empty() {
+            if !self.candle_history.contains_key(&sym)
+                && let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+                && let Ok(db_bars) = cache.load(&sym, Timeframe::M1, 5000)
+                && !db_bars.is_empty()
+            {
+                self.merge_candles(&sym, db_bars);
+            }
             let accumulated = self.merge_candles(&sym, bars_1m);
-            self.persist_all_intervals(&sym, &accumulated, None);
-        }
-        if self.ingestion_cursor >= universe.len() {
-            self.candle_ingestion_progress = format!("Synced {}/{}", universe.len(), universe.len());
+            let tail = latest_ts.map(|_| (delta_limit / 2).max(32));
+            self.persist_all_intervals(&sym, &accumulated, tail);
         }
         Ok(())
     }
