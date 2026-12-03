@@ -1532,22 +1532,20 @@ impl ChartState {
             // Directly show entry price for Buy, and exit price + PnL % for Sell on the backtest chart
             if m.is_buy {
                 let text_label = format!("${:.2}", m.price);
-                let galley = ui.painter().layout_no_wrap(text_label, mono(9.5), theme::up());
+                let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y + full_r + 3.0 + galley.size().y * 0.5);
-                let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(6.0, 3.0));
-                p.rect_filled(badge_rect, 3.0, Color32::from_black_alpha(220));
-                p.rect_stroke(badge_rect, 3.0, Stroke::new(0.8, theme::up().gamma_multiply(0.7)), StrokeKind::Inside);
-                p.galley(badge_rect.center() - galley.size() * 0.5, galley, theme::up());
+                let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
+                p.rect_filled(badge_rect, 3.0, theme::up());
+                p.galley(badge_rect.center() - galley.size() * 0.5, galley, Color32::WHITE);
             } else {
                 let pnl = m.pnl_pct.unwrap_or(0.0);
                 let pnl_col = if pnl >= 0.0 { theme::up() } else { theme::down() };
                 let text_label = format!("${:.2} {:+.1}%", m.price, pnl);
-                let galley = ui.painter().layout_no_wrap(text_label, mono(9.5), pnl_col);
+                let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y - full_r - 3.0 - galley.size().y * 0.5);
-                let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(6.0, 3.0));
-                p.rect_filled(badge_rect, 3.0, Color32::from_black_alpha(220));
-                p.rect_stroke(badge_rect, 3.0, Stroke::new(0.8, pnl_col.gamma_multiply(0.7)), StrokeKind::Inside);
-                p.galley(badge_rect.center() - galley.size() * 0.5, galley, pnl_col);
+                let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
+                p.rect_filled(badge_rect, 3.0, pnl_col);
+                p.galley(badge_rect.center() - galley.size() * 0.5, galley, Color32::WHITE);
             }
 
             if let Some(h) = hover {
