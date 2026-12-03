@@ -123,7 +123,14 @@ pub fn run_interval_sweep(
     sorted
 }
 
-/// Generates randomized candidate parameter sets bounded within verified strategy constraints.
+/// Samples a percentage on a 0.2% (`0.002`) step grid within `[min_pct, max_pct]` inclusive.
+fn sample_pct_step(rng: &mut impl Rng, min_pct: f64, max_pct: f64) -> f64 {
+    let lo = (min_pct / 0.002).round().max(1.0) as usize;
+    let hi = ((max_pct / 0.002).round() as usize).max(lo);
+    (rng.random_range(lo..=hi) as f64 * 0.002 * 10_000.0).round() / 10_000.0
+}
+
+/// Generates randomized candidate parameter sets spanning full strategy bounds.
 pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyParams> {
     let mut rng = rand::rng();
     let mut candidates = Vec::with_capacity(count);
@@ -134,31 +141,20 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
     let exit_modes =
         [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
 
-    let trailing_options = [
-        0.0, 0.002, 0.004, 0.006, 0.008, 0.010, 0.012, 0.014, 0.016, 0.018, 0.020, 0.022, 0.024, 0.026, 0.028, 0.030,
-        0.032, 0.034, 0.036, 0.038, 0.040, 0.045, 0.050, 0.060,
-    ];
-    let take_profit_options = [
-        0.004, 0.006, 0.008, 0.010, 0.012, 0.014, 0.016, 0.018, 0.020, 0.022, 0.024, 0.026, 0.028, 0.030, 0.032, 0.034,
-        0.036, 0.038, 0.040, 0.045, 0.050, 0.055, 0.060, 0.065, 0.070, 0.075, 0.080, 0.090, 0.100, 0.120,
-    ];
-    let stop_loss_options = [
-        0.010, 0.012, 0.014, 0.016, 0.018, 0.020, 0.022, 0.024, 0.026, 0.028, 0.030, 0.032, 0.034, 0.036, 0.038, 0.040,
-        0.045, 0.050, 0.060, 0.070, 0.080, 0.100,
-    ];
-    let interval_options = [2, 3, 4, 5, 6, 7, 8, 10, 12];
-
     for _ in 0..count {
-        let lookback_offset: i32 = rng.random_range(-25..25);
-        let lookback = (base.grid_lookback as i32 + lookback_offset).clamp(5, 120) as usize;
-        let intervals = interval_options[rng.random_range(0..interval_options.len())];
+        let lookback = if rng.random_bool(0.40) {
+            let offset: i32 = rng.random_range(-25..=25);
+            (base.grid_lookback as i32 + offset).clamp(5, 120) as usize
+        } else {
+            rng.random_range(5..=120)
+        };
+        let intervals = rng.random_range(2..=20);
         let entry_mode = entry_modes[rng.random_range(0..entry_modes.len())];
         let exit_mode = exit_modes[rng.random_range(0..exit_modes.len())];
-        let trailing_act = trailing_options[rng.random_range(0..trailing_options.len())];
-        let trailing_stop =
-            if trailing_act > 0.0 { trailing_options[rng.random_range(1..trailing_options.len())] } else { 0.0 };
-        let take_profit = take_profit_options[rng.random_range(0..take_profit_options.len())];
-        let stop_loss = stop_loss_options[rng.random_range(0..stop_loss_options.len())];
+        let trailing_act = if rng.random_bool(0.25) { 0.0 } else { sample_pct_step(&mut rng, 0.002, 0.100) };
+        let trailing_stop = if trailing_act > 0.0 { sample_pct_step(&mut rng, 0.002, 0.100) } else { 0.0 };
+        let take_profit = sample_pct_step(&mut rng, 0.004, 0.180);
+        let stop_loss = sample_pct_step(&mut rng, 0.004, 0.120);
 
         candidates.push(StrategyParams {
             grid_lookback: lookback,
@@ -333,50 +329,61 @@ pub fn generate_jepa_informed_candidates(
     };
     let exit_modes =
         [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
-    let sl_opts: &[f64] = if high_surprise {
-        &[0.008, 0.010, 0.012, 0.014, 0.016, 0.018, 0.020, 0.024, 0.030]
-    } else {
-        &[0.010, 0.012, 0.016, 0.020, 0.024, 0.028, 0.032, 0.040, 0.050, 0.065, 0.080]
-    };
-    let tp_opts: &[f64] = if bullish && !high_surprise {
-        &[0.014, 0.018, 0.022, 0.028, 0.035, 0.045, 0.060, 0.080, 0.100]
-    } else if bearish || high_surprise {
-        &[0.006, 0.008, 0.010, 0.012, 0.015, 0.018, 0.022, 0.026]
-    } else {
-        &[0.008, 0.012, 0.016, 0.020, 0.025, 0.030, 0.040, 0.050, 0.065]
-    };
-    let trail_opts = [0.0, 0.002, 0.004, 0.008, 0.012, 0.016, 0.020, 0.030, 0.040];
-    let interval_opts = [2usize, 3, 4, 5, 6, 7, 8, 10, 12];
 
     while out.len() < count {
         let use_ai_anchor = !ai_seeds.is_empty() && rng.random_bool(0.45);
         let grid_lookback = if use_ai_anchor {
             let anchor = &ai_seeds[rng.random_range(0..ai_seeds.len())];
             let offset: i32 = rng.random_range(-20..=20);
-            (anchor.grid_lookback as i32 + offset).clamp(5, if high_surprise { 45 } else { 120 }) as usize
+            (anchor.grid_lookback as i32 + offset).clamp(5, 120) as usize
         } else if rng.random_bool(0.20) {
             let offset: i32 = rng.random_range(-20..=20);
-            (base.grid_lookback as i32 + offset).clamp(5, if high_surprise { 45 } else { 120 }) as usize
-        } else if high_surprise {
+            (base.grid_lookback as i32 + offset).clamp(5, 120) as usize
+        } else if high_surprise && rng.random_bool(0.50) {
+            // Bias toward responsive grids under high surprise without censoring 46..=120
             rng.random_range(5..=45)
         } else {
             rng.random_range(5..=120)
         };
-        let trailing_activation_pct = if high_surprise {
-            trail_opts[rng.random_range(1..trail_opts.len())]
+
+        // JEPA-biased risk sub-bands mixed with full legal exploration so no optimal tail is excluded
+        let stop_loss_pct = if high_surprise && rng.random_bool(0.55) {
+            sample_pct_step(&mut rng, 0.004, 0.040)
         } else {
-            trail_opts[rng.random_range(0..trail_opts.len())]
+            sample_pct_step(&mut rng, 0.004, 0.120)
         };
-        let trailing_stop_pct =
-            if trailing_activation_pct > 0.0 { trail_opts[rng.random_range(1..trail_opts.len())] } else { 0.0 };
+        let take_profit_pct = if bullish && !high_surprise && rng.random_bool(0.55) {
+            sample_pct_step(&mut rng, 0.014, 0.180)
+        } else if (bearish || high_surprise) && rng.random_bool(0.55) {
+            sample_pct_step(&mut rng, 0.004, 0.040)
+        } else {
+            sample_pct_step(&mut rng, 0.004, 0.180)
+        };
+        let trailing_activation_pct =
+            if (!high_surprise && rng.random_bool(0.20)) || (high_surprise && rng.random_bool(0.05)) {
+                0.0
+            } else if high_surprise && rng.random_bool(0.55) {
+                sample_pct_step(&mut rng, 0.002, 0.030)
+            } else {
+                sample_pct_step(&mut rng, 0.002, 0.100)
+            };
+        let trailing_stop_pct = if trailing_activation_pct > 0.0 {
+            if high_surprise && rng.random_bool(0.55) {
+                sample_pct_step(&mut rng, 0.002, 0.024)
+            } else {
+                sample_pct_step(&mut rng, 0.002, 0.100)
+            }
+        } else {
+            0.0
+        };
 
         out.push(StrategyParams {
             grid_lookback,
-            grid_intervals: interval_opts[rng.random_range(0..interval_opts.len())],
+            grid_intervals: rng.random_range(2..=20),
             entry_mode: entry_modes[rng.random_range(0..entry_modes.len())],
             exit_mode: exit_modes[rng.random_range(0..exit_modes.len())],
-            stop_loss_pct: sl_opts[rng.random_range(0..sl_opts.len())],
-            take_profit_pct: tp_opts[rng.random_range(0..tp_opts.len())],
+            stop_loss_pct,
+            take_profit_pct,
             trailing_activation_pct,
             trailing_stop_pct,
         });
@@ -520,5 +527,26 @@ mod tests {
         let unqualified = evaluate_alpha_strat_qualification(&res);
         assert!(!unqualified.qualified);
         assert!((unqualified.max_drawdown_pct - 1.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn jepa_candidates_cover_full_param_ranges_even_under_high_surprise() {
+        let high_surprise_jepa = JepaForecast {
+            direction: "BEARISH",
+            predicted_return_score: -0.004,
+            regime_surprise: 0.25,
+            surprise_p90: 0.08,
+            confidence: 0.72,
+        };
+        let base = StrategyParams::default();
+        let candidates = generate_jepa_informed_candidates(512, &base, Some(&high_surprise_jepa), &[]);
+        assert_eq!(candidates.len(), 512);
+        assert!(candidates.iter().any(|c| c.grid_intervals >= 13 && c.grid_intervals <= 20));
+        assert!(candidates.iter().any(|c| c.grid_intervals == 7 || c.grid_intervals == 9));
+        assert!(candidates.iter().any(|c| c.grid_lookback > 45 && c.grid_lookback <= 120));
+        assert!(candidates.iter().any(|c| c.stop_loss_pct > 0.05 && c.stop_loss_pct <= 0.12));
+        assert!(candidates.iter().any(|c| c.take_profit_pct > 0.08 && c.take_profit_pct <= 0.18));
+        assert!(candidates.iter().any(|c| c.trailing_stop_pct > 0.0 && c.trailing_stop_pct <= 0.004));
+        assert!(candidates.iter().any(|c| c.trailing_stop_pct > 0.04 && c.trailing_stop_pct <= 0.10));
     }
 }
