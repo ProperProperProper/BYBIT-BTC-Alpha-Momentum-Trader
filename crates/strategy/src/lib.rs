@@ -29,8 +29,7 @@ pub use governor::{
     get_governor_state, pace_for_cooling,
 };
 pub use grid::{
-    calculate_grid_levels, evaluate_signals, get_market_session_phase, is_entry_allowed, is_session_exit_due,
-    strategy_signal_latest, utc_to_us_eastern,
+    calculate_grid_levels, evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern,
 };
 pub use model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, GridLevels, MarketSessionPhase, PaperPosition,
@@ -267,8 +266,6 @@ mod tests {
         let ts_weekend = 1792198800;
         for ts in [ts_off_session, ts_mid_day, ts_weekend] {
             assert_eq!(get_market_session_phase(ts), MarketSessionPhase::OpenSessionActive);
-            assert!(is_entry_allowed(ts, 0));
-            assert!(!is_session_exit_due(ts));
         }
     }
 }

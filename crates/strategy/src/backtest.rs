@@ -228,12 +228,7 @@ pub fn run_backtest_range_with_jepa_mask(
         }
 
         // 2. If flat and an entry signal + causal JEPA confirms on this candle, buy on candle close
-        if position_qty == 0.0
-            && !exit_occurred
-            && sig.long_signal
-            && crate::grid::is_entry_allowed(sig.bar_time, params.open_delay_minutes)
-            && jepa_allowed
-        {
+        if position_qty == 0.0 && !exit_occurred && sig.long_signal && jepa_allowed {
             let fill_p = sig.close * (1.0 + slip);
             let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::QFEX_STOCK_TAKER_FEE_RATE };
             let unit_cost = fill_p * (1.0 + fee_rate);

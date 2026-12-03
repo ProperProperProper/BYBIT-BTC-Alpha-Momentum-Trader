@@ -624,11 +624,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Open Delay:");
-                    ui.add(egui::DragValue::new(&mut state.active_params.open_delay_minutes).range(0..=60));
-                    ui.label("minutes");
-                });
-                ui.horizontal(|ui| {
                     ui.label("Stop Loss %:");
                     let mut sl = state.active_params.stop_loss_pct * 100.0;
                     if ui.add(egui::DragValue::new(&mut sl).range(0.2..=20.0).speed(0.2)).changed() {

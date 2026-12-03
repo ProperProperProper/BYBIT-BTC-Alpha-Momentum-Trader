@@ -3,7 +3,7 @@ use crate::backtest::{
     stitch_walk_forward_results,
 };
 use crate::exits::RiskTracker;
-use crate::grid::{evaluate_signals, get_market_session_phase, is_entry_allowed, utc_to_us_eastern};
+use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperPosition, SignalAlert, SignalAlertType,
     StrategyParams, SymbolPaperConfig, Trade,
@@ -1070,7 +1070,6 @@ impl PaperTradingBot {
                     && !already_traded_bar
                     && let Some(sig) = latest_signal
                     && sig.long_signal
-                    && is_entry_allowed(chrono::Utc::now().timestamp(), strat_params.open_delay_minutes)
                     && jepa_allows_entry
                     && ai_allows_entry
                 {

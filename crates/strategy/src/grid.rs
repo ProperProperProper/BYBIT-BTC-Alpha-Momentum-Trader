@@ -92,16 +92,6 @@ pub fn get_market_session_phase(_ts: i64) -> MarketSessionPhase {
     MarketSessionPhase::OpenSessionActive
 }
 
-/// Checks if entry is allowed. QFEX trades 24x7, so entries are always permitted.
-pub fn is_entry_allowed(_ts: i64, _open_delay_minutes: usize) -> bool {
-    true
-}
-
-/// Checks if session exit is due. QFEX trades 24x7 with no daily market close.
-pub fn is_session_exit_due(_ts: i64) -> bool {
-    false
-}
-
 /// Evaluates grid signals over a sequence of candlestick bars.
 pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<StrategySignal> {
     let mut signals = Vec::with_capacity(candles.len());
@@ -176,9 +166,6 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         let buy_signal = buy_trigger && bullish;
         let close_signal = close_trigger;
 
-        // GRID_OPEN_CROSS (PGRID) delays do not need to exist anymore:
-        let entry_allowed = is_entry_allowed(cur_bar.ts, params.open_delay_minutes);
-
         signals.push(StrategySignal {
             bar_time: cur_bar.ts,
             open: cur_bar.open,
@@ -188,10 +175,8 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             grid,
             buy_signal,
             close_signal,
-            long_signal: buy_signal && entry_allowed,
+            long_signal: buy_signal,
             exit_signal: close_signal,
-            entry_allowed,
-            session_exit: false,
             entry_mode: format!("{:?}", params.entry_mode),
             exit_mode: format!("{:?}", params.exit_mode),
         });

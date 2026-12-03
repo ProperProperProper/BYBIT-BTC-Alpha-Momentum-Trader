@@ -96,7 +96,6 @@ fn test_reoptimize_all_strategies() {
         (0.016, 0.012),
         (0.020, 0.014),
     ];
-    let open_delays = [0, 5, 8, 12];
 
     for &sym in &symbols {
         let bars_1m = load_symbol_bars(sym, 5000);
@@ -165,7 +164,6 @@ fn test_reoptimize_all_strategies() {
                                 grid_intervals: tiers,
                                 entry_mode: em,
                                 exit_mode: xm,
-                                open_delay_minutes: 5,
                                 take_profit_pct: 0.015,
                                 stop_loss_pct: 0.08,
                                 trailing_activation_pct: 0.01,
@@ -182,32 +180,29 @@ fn test_reoptimize_all_strategies() {
 
             top_grid_structures.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-            // 2B: Fine-tune risk parameters (TP, SL, Trailing, Delay) on top 4 structures
+            // 2B: Fine-tune risk parameters (TP, SL, Trailing) on top 4 structures
             for (_, lb, tiers, em, xm, _) in top_grid_structures.into_iter().take(4) {
                 for &tp in &tps {
                     for &sl in &sls {
                         for &(tact, tstop) in &trailing_pairs {
-                            for &delay in &open_delays {
-                                let params = StrategyParams {
-                                    grid_lookback: lb,
-                                    grid_intervals: tiers,
-                                    entry_mode: em,
-                                    exit_mode: xm,
-                                    open_delay_minutes: delay,
-                                    take_profit_pct: tp,
-                                    stop_loss_pct: sl,
-                                    trailing_activation_pct: tact,
-                                    trailing_stop_pct: tstop,
-                                };
+                            let params = StrategyParams {
+                                grid_lookback: lb,
+                                grid_intervals: tiers,
+                                entry_mode: em,
+                                exit_mode: xm,
+                                take_profit_pct: tp,
+                                stop_loss_pct: sl,
+                                trailing_activation_pct: tact,
+                                trailing_stop_pct: tstop,
+                            };
 
-                                let res = run_backtest(sym, intv, agg_bars, &params, 100_000.0, 0.95, 2.0, 0.0);
-                                let score = score_result(&res);
-                                if score > best_score {
-                                    best_score = score;
-                                    best_interval = intv;
-                                    best_params = params;
-                                    best_result = res;
-                                }
+                            let res = run_backtest(sym, intv, agg_bars, &params, 100_000.0, 0.95, 2.0, 0.0);
+                            let score = score_result(&res);
+                            if score > best_score {
+                                best_score = score;
+                                best_interval = intv;
+                                best_params = params;
+                                best_result = res;
                             }
                         }
                     }
@@ -226,12 +221,11 @@ fn test_reoptimize_all_strategies() {
             best_result.max_drawdown * 100.0
         );
         println!(
-            "   Params: lookback={}, tiers={}, entry={:?}, exit={:?}, delay={}m, TP={:.2}%, SL={:.2}%, Trailing=({:.2}%, {:.2}%)",
+            "   Params: lookback={}, tiers={}, entry={:?}, exit={:?}, TP={:.2}%, SL={:.2}%, Trailing=({:.2}%, {:.2}%)",
             best_params.grid_lookback,
             best_params.grid_intervals,
             best_params.entry_mode,
             best_params.exit_mode,
-            best_params.open_delay_minutes,
             best_params.take_profit_pct * 100.0,
             best_params.stop_loss_pct * 100.0,
             best_params.trailing_activation_pct * 100.0,

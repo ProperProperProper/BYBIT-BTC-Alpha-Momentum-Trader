@@ -223,8 +223,7 @@ pub fn load_cached_ai_param_seeds(dir: &Path, symbol: &str, max_age_secs: i64) -
 
 fn clamp_strategy_params(mut p: StrategyParams) -> StrategyParams {
     p.grid_lookback = p.grid_lookback.clamp(5, 120);
-    p.grid_intervals = p.grid_intervals.clamp(2, 8);
-    p.open_delay_minutes = p.open_delay_minutes.clamp(0, 15);
+    p.grid_intervals = p.grid_intervals.clamp(2, 12);
     p.stop_loss_pct = if p.stop_loss_pct.is_finite() { p.stop_loss_pct.clamp(0.008, 0.10) } else { 0.03 };
     p.take_profit_pct = if p.take_profit_pct.is_finite() { p.take_profit_pct.clamp(0.004, 0.12) } else { 0.02 };
     p.trailing_activation_pct =
@@ -266,7 +265,6 @@ pub fn parse_ai_param_seeds_json(raw: &str) -> Vec<StrategyParams> {
                 grid_intervals: v["grid_intervals"].as_u64().unwrap_or(4) as usize,
                 entry_mode,
                 exit_mode,
-                open_delay_minutes: v["open_delay_minutes"].as_u64().unwrap_or(0) as usize,
                 stop_loss_pct: v["stop_loss_pct"].as_f64()?,
                 take_profit_pct: v["take_profit_pct"].as_f64()?,
                 trailing_activation_pct: v["trailing_activation_pct"].as_f64().unwrap_or(0.0),
@@ -347,10 +345,10 @@ pub fn trigger_ai_param_seeds_if_stale(
              Distilled Lessons:\n{lessons}\n\n\
              Return ONLY a valid JSON array of 8 candidate StrategyParams objects tailored to this JEPA regime. \
              Allowed fields & ranges: \
-             grid_lookback (5..120), grid_intervals (2..8), \
+             grid_lookback (5..120), grid_intervals (2..12), \
              entry_mode ('any_grid_cross'|'top_breakout'|'upper_half_cross'|'lower_half_cross'), \
              exit_mode ('any_grid_cross_down'|'top_breakdown'|'bottom_breakdown'|'lower_half_breakdown'), \
-             open_delay_minutes (0|5|10|15), stop_loss_pct (0.008..0.08), take_profit_pct (0.006..0.10), \
+             stop_loss_pct (0.008..0.08), take_profit_pct (0.006..0.10), \
              trailing_activation_pct (0.0..0.05), trailing_stop_pct (0.0..0.05).",
             jepa_conf * 100.0
         );
@@ -679,7 +677,7 @@ mod tests {
         assert_eq!(latest.0, AgentStance::Buy);
 
         let parsed = parse_ai_param_seeds_json(
-            "```json\n[{\"grid_lookback\": 20, \"grid_intervals\": 4, \"entry_mode\": \"top_breakout\", \"exit_mode\": \"top_breakdown\", \"open_delay_minutes\": 5, \"stop_loss_pct\": 0.02, \"take_profit_pct\": 0.04, \"trailing_activation_pct\": 0.01, \"trailing_stop_pct\": 0.01}]\n```",
+            "```json\n[{\"grid_lookback\": 20, \"grid_intervals\": 4, \"entry_mode\": \"top_breakout\", \"exit_mode\": \"top_breakdown\", \"stop_loss_pct\": 0.02, \"take_profit_pct\": 0.04, \"trailing_activation_pct\": 0.01, \"trailing_stop_pct\": 0.01}]\n```",
         );
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].grid_lookback, 20);

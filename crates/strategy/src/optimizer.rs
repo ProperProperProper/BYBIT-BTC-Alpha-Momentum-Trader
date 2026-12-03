@@ -146,8 +146,7 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         0.010, 0.012, 0.014, 0.016, 0.018, 0.020, 0.022, 0.024, 0.026, 0.028, 0.030, 0.032, 0.034, 0.036, 0.038, 0.040,
         0.045, 0.050, 0.060, 0.070, 0.080, 0.100,
     ];
-    let open_delay_options = [0, 5, 10, 15];
-    let interval_options = [2, 3, 4, 5, 6, 8];
+    let interval_options = [2, 3, 4, 5, 6, 7, 8, 10, 12];
 
     for _ in 0..count {
         let lookback_offset: i32 = rng.random_range(-25..25);
@@ -160,14 +159,12 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             if trailing_act > 0.0 { trailing_options[rng.random_range(1..trailing_options.len())] } else { 0.0 };
         let take_profit = take_profit_options[rng.random_range(0..take_profit_options.len())];
         let stop_loss = stop_loss_options[rng.random_range(0..stop_loss_options.len())];
-        let open_delay = open_delay_options[rng.random_range(0..open_delay_options.len())];
 
         candidates.push(StrategyParams {
             grid_lookback: lookback,
             grid_intervals: intervals,
             entry_mode,
             exit_mode,
-            open_delay_minutes: open_delay,
             stop_loss_pct: stop_loss,
             take_profit_pct: take_profit,
             trailing_activation_pct: trailing_act,
@@ -337,31 +334,34 @@ pub fn generate_jepa_informed_candidates(
     let exit_modes =
         [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
     let sl_opts: &[f64] = if high_surprise {
-        &[0.010, 0.012, 0.014, 0.016, 0.018, 0.020, 0.024]
+        &[0.008, 0.010, 0.012, 0.014, 0.016, 0.018, 0.020, 0.024, 0.030]
     } else {
-        &[0.012, 0.016, 0.020, 0.024, 0.028, 0.032, 0.040, 0.050]
+        &[0.010, 0.012, 0.016, 0.020, 0.024, 0.028, 0.032, 0.040, 0.050, 0.065, 0.080]
     };
     let tp_opts: &[f64] = if bullish && !high_surprise {
-        &[0.016, 0.020, 0.025, 0.030, 0.040, 0.050, 0.060, 0.080]
+        &[0.014, 0.018, 0.022, 0.028, 0.035, 0.045, 0.060, 0.080, 0.100]
     } else if bearish || high_surprise {
-        &[0.008, 0.010, 0.012, 0.015, 0.018, 0.022, 0.026]
+        &[0.006, 0.008, 0.010, 0.012, 0.015, 0.018, 0.022, 0.026]
     } else {
-        &[0.010, 0.014, 0.018, 0.022, 0.028, 0.035, 0.045]
+        &[0.008, 0.012, 0.016, 0.020, 0.025, 0.030, 0.040, 0.050, 0.065]
     };
-    let trail_opts = [0.0, 0.004, 0.008, 0.012, 0.016, 0.020, 0.030, 0.040];
-    let delay_opts = [0usize, 5, 10, 15];
-    let interval_opts = [2usize, 3, 4, 5, 6, 8];
+    let trail_opts = [0.0, 0.002, 0.004, 0.008, 0.012, 0.016, 0.020, 0.030, 0.040];
+    let interval_opts = [2usize, 3, 4, 5, 6, 7, 8, 10, 12];
 
     while out.len() < count {
-        let anchor = if !ai_seeds.is_empty() && rng.random_bool(0.45) {
-            &ai_seeds[rng.random_range(0..ai_seeds.len())]
+        let use_ai_anchor = !ai_seeds.is_empty() && rng.random_bool(0.45);
+        let grid_lookback = if use_ai_anchor {
+            let anchor = &ai_seeds[rng.random_range(0..ai_seeds.len())];
+            let offset: i32 = rng.random_range(-20..=20);
+            (anchor.grid_lookback as i32 + offset).clamp(5, if high_surprise { 45 } else { 120 }) as usize
+        } else if rng.random_bool(0.20) {
+            let offset: i32 = rng.random_range(-20..=20);
+            (base.grid_lookback as i32 + offset).clamp(5, if high_surprise { 45 } else { 120 }) as usize
+        } else if high_surprise {
+            rng.random_range(5..=45)
         } else {
-            base
+            rng.random_range(5..=120)
         };
-        let (min_lb, max_lb) = if high_surprise { (5usize, 35usize) } else { (5usize, 120usize) };
-        let lookback_offset: i32 = rng.random_range(-20..20);
-        let grid_lookback =
-            (anchor.grid_lookback as i32 + lookback_offset).clamp(min_lb as i32, max_lb as i32) as usize;
         let trailing_activation_pct = if high_surprise {
             trail_opts[rng.random_range(1..trail_opts.len())]
         } else {
@@ -375,7 +375,6 @@ pub fn generate_jepa_informed_candidates(
             grid_intervals: interval_opts[rng.random_range(0..interval_opts.len())],
             entry_mode: entry_modes[rng.random_range(0..entry_modes.len())],
             exit_mode: exit_modes[rng.random_range(0..exit_modes.len())],
-            open_delay_minutes: delay_opts[rng.random_range(0..delay_opts.len())],
             stop_loss_pct: sl_opts[rng.random_range(0..sl_opts.len())],
             take_profit_pct: tp_opts[rng.random_range(0..tp_opts.len())],
             trailing_activation_pct,

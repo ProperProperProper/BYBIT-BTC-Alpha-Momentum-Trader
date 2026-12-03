@@ -71,9 +71,6 @@ fn default_grid_lookback() -> usize {
 fn default_grid_intervals() -> usize {
     4
 }
-fn default_open_delay() -> usize {
-    0
-}
 fn default_stop_loss() -> f64 {
     0.1324
 }
@@ -109,8 +106,6 @@ pub struct StrategyParams {
     pub entry_mode: EntryMode,
     #[serde(default)]
     pub exit_mode: ExitMode,
-    #[serde(default = "default_open_delay")]
-    pub open_delay_minutes: usize,
     #[serde(default = "default_stop_loss")]
     pub stop_loss_pct: f64,
     #[serde(default = "default_take_profit")]
@@ -128,7 +123,6 @@ impl Default for StrategyParams {
             grid_intervals: default_grid_intervals(),
             entry_mode: EntryMode::AnyGridCross,
             exit_mode: ExitMode::AnyGridCrossDown,
-            open_delay_minutes: default_open_delay(),
             stop_loss_pct: 0.02,
             take_profit_pct: 0.03,
             trailing_activation_pct: 0.0,
@@ -227,8 +221,6 @@ pub struct StrategySignal {
     pub close_signal: bool,
     pub long_signal: bool,
     pub exit_signal: bool,
-    pub entry_allowed: bool,
-    pub session_exit: bool,
     pub entry_mode: String,
     pub exit_mode: String,
 }
