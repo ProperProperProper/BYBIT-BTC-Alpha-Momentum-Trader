@@ -19,7 +19,7 @@ use crate::{
     perp_needs_server, security,
 };
 
-pub const DEFAULT_QFEX_WATCHLIST: [&str; 7] =
+pub const DEFAULT_QFEX_WATCHLIST: [&str; 5] =
     ["MRNA-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "APP-USD"];
 
 fn is_non_us_legacy_symbol(symbol: &str) -> bool {
