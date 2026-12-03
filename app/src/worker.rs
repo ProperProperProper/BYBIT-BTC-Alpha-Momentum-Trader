@@ -396,10 +396,7 @@ impl Worker {
     pub fn spawn(ctx: egui::Context, provider: Provider) -> anyhow::Result<Self> {
         let dir = data_dir();
         std::fs::create_dir_all(&dir)?;
-        let db = Db::open(dir.join("congress.sqlite3")).or_else(|e| {
-            tracing::warn!("congress db unavailable ({e:#}); using in-memory store");
-            Db::open_in_memory()
-        })?;
+        let db = Db::open_in_memory()?;
         let cache =
             BarCache::open(dir.join("bars.sqlite3")).map_err(|e| tracing::warn!("bar cache unavailable: {e:#}")).ok();
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -428,23 +425,6 @@ impl Worker {
             }
         });
 
-        // Scheduled congressional disclosure refresh.
-        let s = shared.clone();
-        rt.spawn(async move {
-            let minutes: u64 = std::env::var("TR_CONGRESS_REFRESH_MIN")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(CONGRESS_REFRESH_MIN);
-            if minutes == 0 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            let mut tick = tokio::time::interval(Duration::from_secs(minutes * 60));
-            loop {
-                tick.tick().await;
-                congress_refresh(&s).await;
-            }
-        });
         Ok(Self { tx, rx, _rt: rt })
     }
 
