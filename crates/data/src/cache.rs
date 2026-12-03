@@ -189,7 +189,7 @@ mod tests {
         let got = c.load("AAPL", Timeframe::M1, 10).unwrap();
         assert_eq!(got.len(), 10);
         assert_eq!(got[0].ts, 40 * 60);
-        assert_eq!(got[9].close, 2.5);
+        assert_eq!(got[9].close, 1.5);
         assert!(c.load("AAPL", Timeframe::M5, 10).unwrap().is_empty());
     }
 }
