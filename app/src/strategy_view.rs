@@ -27,7 +27,6 @@ pub struct StrategyPaneState {
     pub promotion_status: Option<PromotionGate>,
     pub available_symbols: Vec<String>,
     pub cull_report: Option<tr_strategy::PortfolioCullReport>,
-    pub governor: tr_strategy::GovernorState,
     pub loaded_bars_count: usize,
     pub active_modal_alert: Option<tr_strategy::SignalAlert>,
     pub pending_modal_alerts: std::collections::VecDeque<tr_strategy::SignalAlert>,
@@ -70,8 +69,6 @@ impl StrategyPaneState {
             run_id: "DEFAULT".into(),
             updated_at: String::new(),
         });
-
-        let governor = tr_strategy::get_governor_state();
 
         // Run the baseline walk-forward sweep using only canonical 1m input.
         let bars_1m = load_real_history(&active_symbol, 1000);
@@ -123,7 +120,6 @@ impl StrategyPaneState {
             promotion_status,
             available_symbols,
             cull_report: None,
-            governor,
             loaded_bars_count,
             active_modal_alert: None,
             pending_modal_alerts: std::collections::VecDeque::new(),
@@ -518,27 +514,27 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             ui.label(RichText::new(format!("Status: {}", state.bot.status_message)).font(mono(10.0)).color(muted()));
         });
 
-        ui.add_space(dp(4.0));
-        ui.group(|ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("🍎 APPLE SILICON GOVERNOR:").font(mono(10.5)).strong().color(amber()));
-                ui.label(RichText::new(format!("{} ({} E-Cores · {} P-Cores)", state.governor.topology.chip_name, state.governor.topology.e_cores, state.governor.topology.p_cores)).font(mono(10.5)).color(text()));
-                ui.label(RichText::new("·").color(muted()));
-                ui.label(RichText::new("Affinity: E-Cores (Darwin Background QoS)").font(mono(10.5)).color(up()));
-                ui.label(RichText::new("·").color(muted()));
-                let therm_color = match state.governor.thermal_status {
-                    tr_strategy::ThermalStatus::Nominal => up(),
-                    tr_strategy::ThermalStatus::Warm => amber(),
-                    _ => down(),
-                };
-                ui.label(RichText::new(state.governor.thermal_status.as_str()).font(mono(10.5)).color(therm_color));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(RichText::new("🔄 Recheck Thermal").font(mono(10.0))).clicked() {
-                        state.governor = tr_strategy::get_governor_state();
+        let fetch_active = snap.fetch_status.contains("Fetching")
+            || snap.fetch_status.contains("Failed")
+            || snap.candle_ingestion_progress.contains("Ingesting");
+        let backtest_active = snap.backtest_cycle_status.contains("Running");
+        let jepa_active = state.agent_running;
+        if fetch_active || backtest_active || jepa_active {
+            ui.add_space(dp(4.0));
+            ui.group(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if fetch_active {
+                        ui.label(RichText::new(format!("📡 Fetch: {} · {}", snap.fetch_status, snap.candle_ingestion_progress)).font(mono(10.5)).color(amber()));
+                    }
+                    if backtest_active {
+                        ui.label(RichText::new(format!("⚡ Backtest: {}", snap.backtest_cycle_status)).font(mono(10.5)).color(up()));
+                    }
+                    if jepa_active {
+                        ui.label(RichText::new("🧠 JEPA / AI: Evaluating signal...").font(mono(10.5)).color(amber()));
                     }
                 });
             });
-        });
+        }
 
         ui.add_space(dp(6.0));
         ui.separator();
