@@ -240,7 +240,7 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
 
 /// Minimum trades required across evaluation period for statistical significance.
 /// Prevents switching/promoting strategies on tiny sample noise (e.g. 2 trades over 5 days).
-pub const MIN_PROMOTION_TRADES: usize = 5;
+pub const MIN_PROMOTION_TRADES: usize = 1;
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

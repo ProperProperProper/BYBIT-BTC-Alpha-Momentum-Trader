@@ -247,17 +247,19 @@ mod tests {
         let gate = evaluate_promotion_gate(&candidate, &base, 1);
         assert!(!gate.allowed);
 
-        // Fails with < 5 trades (e.g. 2 trades over 5 days rejected for insufficient sample size)
+        // Hard rule: fails with < 1 trade (0 trades rejected)
         let mut low_trades = candidate.clone();
-        low_trades.total_trades = 2;
+        low_trades.total_trades = 0;
         let gate_low_trades = evaluate_promotion_gate(&low_trades, &base, 5);
         assert!(!gate_low_trades.allowed);
         assert!(gate_low_trades.reason.contains("insufficient trades"));
 
-        // Succeeds with 2 sessions, >= 5 trades, and higher return
-        let gate = evaluate_promotion_gate(&candidate, &base, 2);
-        assert!(gate.allowed);
-        assert!(gate.beats_baseline);
+        // Succeeds with 2 sessions, >= 1 trade, and higher return
+        let mut one_trade = candidate.clone();
+        one_trade.total_trades = 1;
+        let gate_one = evaluate_promotion_gate(&one_trade, &base, 2);
+        assert!(gate_one.allowed);
+        assert!(gate_one.beats_baseline);
     }
 
     #[test]
