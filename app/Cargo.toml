@@ -21,9 +21,6 @@ webgl = ["eframe/wgpu"]
 [dependencies]
 tr-core.workspace = true
 tr-broker.workspace = true
-tr-hl.workspace = true
-tr-turnkey.workspace = true
-tr-congress.workspace = true
 tr-data.workspace = true
 tr-chart.workspace = true
 tr-strategy.workspace = true
@@ -81,4 +78,4 @@ web-sys = { version = "0.3", features = [
 
 [dev-dependencies]
 async-trait = "0.1"
-tr-turnkey = { workspace = true, features = ["mock"] }
+

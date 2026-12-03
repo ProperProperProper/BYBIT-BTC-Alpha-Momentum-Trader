@@ -157,15 +157,6 @@ pub fn ind() -> Color32 {
     if palette().dark { Color32::from_rgb(191, 90, 242) } else { Color32::from_rgb(140, 50, 200) }
 }
 
-pub fn party_color(p: tr_congress::Party) -> Color32 {
-    match p {
-        tr_congress::Party::Democrat => dem(),
-        tr_congress::Party::Republican => rep(),
-        tr_congress::Party::Independent => ind(),
-        tr_congress::Party::Unknown => muted(),
-    }
-}
-
 pub fn rgba(c: Color32) -> [f32; 4] {
     [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, c.a() as f32 / 255.0]
 }

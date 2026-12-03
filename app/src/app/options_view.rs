@@ -6,8 +6,8 @@ use tr_core::options::Greeks;
 use tr_data::OptionContract;
 
 use super::OptionsPane;
+use crate::action::Action;
 use crate::anim;
-use crate::congress_view::Action;
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
 

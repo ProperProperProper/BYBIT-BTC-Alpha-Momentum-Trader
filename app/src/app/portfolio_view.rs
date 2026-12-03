@@ -8,8 +8,8 @@ use tr_broker::{Account, Portfolio, Position};
 use tr_data::Quote;
 
 use super::broker::{BrokerMode, BrokerState, PortfolioPane, PosSort};
+use crate::action::Action;
 use crate::command::PortView;
-use crate::congress_view::Action;
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
 
@@ -712,7 +712,7 @@ fn position_row(
     };
     if let Some(k) = &key {
         // Hyperliquid perps trade on their own account; a short closes too (reduce-only).
-        let perp = super::hl::is_hl_account(&p.account_id) && p.market.is_some();
+        let perp = false;
         let tradable = perp
             || (matches!(p.kind, tr_broker::InstrumentKind::Stock | tr_broker::InstrumentKind::Etf)
                 && matches!(tr_data::security(k).class, tr_core::AssetClass::Equity | tr_core::AssetClass::Etf));
@@ -943,7 +943,7 @@ fn orders(ui: &mut Ui, pane: &mut PortfolioPane, pf: &Portfolio, out: &mut Vec<P
         if let Some(i) = widgets::segmented(ui, "port-orders", &["Open", "All"], sel, 20.0) {
             pane.open_only = i == 0;
         }
-        if pf.accounts.iter().any(|a| super::hl::is_hl_account(&a.id)) {
+        if false {
             let b = egui::Button::new(RichText::new("KILL").font(mono(11.5)).strong().color(Color32::WHITE))
                 .fill(theme::down());
             if ui

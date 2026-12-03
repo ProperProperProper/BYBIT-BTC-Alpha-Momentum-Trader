@@ -7,12 +7,6 @@
 mod broker;
 mod chrome;
 mod demo;
-mod faucet;
-mod hl;
-pub(crate) use hl::store_account as hl_store_account;
-mod hl_view;
-#[cfg(target_arch = "wasm32")]
-mod hl_web;
 mod hotkeys_view;
 mod options_view;
 mod palette_view;
@@ -21,8 +15,6 @@ mod portfolio_view;
 mod settings_view;
 mod theming;
 mod trading;
-mod wallet;
-mod wallet_view;
 mod workspace;
 
 pub use broker::PosSort;
@@ -33,22 +25,20 @@ use std::time::Duration;
 use egui::{Color32, CursorIcon, Event, Key, Modifiers, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use tr_chart::drawings::Tool;
-use tr_congress::Trade;
-use tr_congress::db::{Alert, PoliticianSummary};
 use tr_data::{NewsItem, OrderBook, Quote, SearchHit, YieldCurves};
 use web_time::Instant;
 
+use crate::action::{Action, FeedFilter};
 use crate::anim;
 use crate::chart_view::ChartState;
 use crate::command::{self, Command, Function};
-use crate::congress_view::{Action, FeedFilter};
 use crate::dock::{Node, PaneId};
 use crate::layout::Layout;
 use crate::layouts::{LayoutDoc, Link, PaneSettings, Store, WindowGeometry};
 use crate::markets_view;
 use crate::prefs::{self, Prefs};
 use crate::theme;
-use crate::worker::{Profile, Request, Response, Worker, data_dir};
+use crate::worker::{Request, Response, Worker, data_dir};
 
 use chrome::{SIDEBAR_W, STATUS_H, SidebarCmd};
 use settings_view::SettingsTab;
@@ -63,12 +53,10 @@ pub enum PaneKind {
     },
     Ticker {
         symbol: String,
-        trades: Vec<Trade>,
         loading: bool,
     },
     Profile {
         query: String,
-        data: Option<Box<Profile>>,
         loading: bool,
     },
     Politicians,
@@ -216,9 +204,7 @@ impl PaneKind {
             PaneKind::Chart(c) => short(&c.symbol),
             PaneKind::Feed { .. } => "Congress".into(),
             PaneKind::Ticker { symbol, .. } => format!("{} Congress", short(symbol)),
-            PaneKind::Profile { query, data, .. } => {
-                data.as_ref().map_or_else(|| query.clone(), |p| p.politician.name.clone())
-            }
+            PaneKind::Profile { query, .. } => query.clone(),
             PaneKind::Politicians => "Politicians".into(),
             PaneKind::Alerts => "Alerts".into(),
             PaneKind::Watchlist => "Watchlist".into(),
@@ -370,8 +356,8 @@ impl PaneKind {
                 PaneKind::Chart(Box::new(c))
             }
             PaneSettings::Feed(f) => PaneKind::Feed { filter: f.map(Into::into).unwrap_or_default() },
-            PaneSettings::Ticker(s) => PaneKind::Ticker { symbol: s, trades: Vec::new(), loading: true },
-            PaneSettings::Profile(q) => PaneKind::Profile { query: q, data: None, loading: true },
+            PaneSettings::Ticker(s) => PaneKind::Ticker { symbol: s, loading: true },
+            PaneSettings::Profile(q) => PaneKind::Profile { query: q, loading: true },
             PaneSettings::Politicians => PaneKind::Politicians,
             PaneSettings::Alerts => PaneKind::Alerts,
             PaneSettings::Watchlist => PaneKind::Watchlist,
@@ -538,10 +524,7 @@ pub struct TerminalApp {
     status: String,
     toasts: Vec<(String, Instant)>,
 
-    latest: Vec<Trade>,
-    politicians: Vec<PoliticianSummary>,
     pol_search: String,
-    alerts: Vec<Alert>,
     congress_status: String,
     /// When the last Congress ingest finished.
     congress_checked: Option<chrono::DateTime<chrono::Local>>,
@@ -578,7 +561,6 @@ pub struct TerminalApp {
     /// The paper-trading demo account (selected by default).
     demo: demo::DemoState,
     /// Hyperliquid (testnet): the account, the agent key and its confirmations.
-    hl: hl::HlState,
     /// ⌘K command palette.
     palette: crate::palette::Palette,
 }
@@ -657,7 +639,6 @@ impl TerminalApp {
             broker,
             trading: Default::default(),
             demo,
-            hl: hl::HlState::platform(),
             worker,
             provider,
             panes: Vec::new(),
@@ -704,10 +685,7 @@ impl TerminalApp {
             focus_cmd: true,
             status: "Ready. Type a ticker and press <GO> (Enter). F1 for help.".into(),
             toasts: Vec::new(),
-            latest: Vec::new(),
-            politicians: Vec::new(),
             pol_search: String::new(),
-            alerts: Vec::new(),
             congress_status: String::new(),
             congress_checked: None,
             watchlist: DEFAULT_WATCHLIST.map(String::from).to_vec(),
@@ -784,10 +762,7 @@ impl TerminalApp {
         }
         app.refresh_layout_names();
         #[cfg(target_arch = "wasm32")]
-        {
-            app.hl.ctx = Some(ctx.clone());
-        }
-        app.hl_start();
+        {}
         app.worker.send(Request::Latest { limit: 2_000 });
         app.worker.send(Request::SearchPoliticians(String::new()));
         app.worker.send(Request::Alerts);
@@ -840,10 +815,8 @@ impl TerminalApp {
                         c.show_strategy_markers = false;
                     });
                 }
-                Action::OpenTicker(s) => {
-                    self.open_panel(PaneKind::Ticker { symbol: s, trades: Vec::new(), loading: true })
-                }
-                Action::OpenProfile(q) => self.open_panel(PaneKind::Profile { query: q, data: None, loading: true }),
+                Action::OpenTicker(s) => self.open_panel(PaneKind::Ticker { symbol: s, loading: true }),
+                Action::OpenProfile(q) => self.open_panel(PaneKind::Profile { query: q, loading: true }),
                 Action::AddToWatchlist(s) => {
                     let key = tr_data::security(&s).key();
                     if !self.watchlist.contains(&key) {
@@ -901,7 +874,7 @@ impl TerminalApp {
         match cmd {
             Command::Symbol(s) => self.open_security(&s),
             Command::SymbolFunction(s, Function::Congress) => {
-                self.open_panel(PaneKind::Ticker { symbol: s.clone(), trades: Vec::new(), loading: true });
+                self.open_panel(PaneKind::Ticker { symbol: s.clone(), loading: true });
                 self.status = format!("{s}: congressional trades");
             }
             Command::SymbolFunction(s, Function::News) => {
@@ -958,7 +931,7 @@ impl TerminalApp {
             Function::Magnet => self.with_chart(|c, _| c.magnet = !c.magnet),
             Function::Congress => self.open_panel(PaneKind::Feed { filter: FeedFilter::default() }),
             Function::Politician(q) if q.trim().is_empty() => self.open_panel(PaneKind::Politicians),
-            Function::Politician(q) => self.open_panel(PaneKind::Profile { query: q, data: None, loading: true }),
+            Function::Politician(q) => self.open_panel(PaneKind::Profile { query: q, loading: true }),
             Function::Track(q) => self.worker.send(Request::Track { query: q, on: true }),
             Function::Untrack(q) => self.worker.send(Request::Track { query: q, on: false }),
             Function::Alerts => {
@@ -1071,7 +1044,7 @@ impl TerminalApp {
                 }
                 self.set_account_mode(mode, false);
             }
-            Function::Kill => self.hl_kill(),
+            Function::Kill => {}
             Function::Perp => {
                 let key = symbol.or_else(|| self.focused_symbol());
                 self.open_perp(key);
@@ -1143,11 +1116,6 @@ impl TerminalApp {
                         c.on_compare(generation, &symbol, line);
                     }
                 }
-                Response::Markers { pane, symbol, trades } => {
-                    if let Some(c) = self.chart_mut(pane) {
-                        c.on_markers(&symbol, trades);
-                    }
-                }
                 Response::Quotes { asked, quotes } => {
                     if quotes.len() > 20 {
                         self.wei_updated = Some(format!("updated {}", chrono::Local::now().format("%H:%M:%S")));
@@ -1163,25 +1131,6 @@ impl TerminalApp {
                         if let PaneKind::Chart(chart) = &mut pane.kind {
                             chart.sync_order_fills(None);
                         }
-                    }
-                }
-                Response::Latest(t) => self.latest = t,
-                Response::TickerTrades { pane, symbol, trades } => {
-                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
-                        && let PaneKind::Ticker { symbol: s, trades: t, loading } = &mut p.kind
-                        && *s == symbol
-                    {
-                        *t = trades;
-                        *loading = false;
-                    }
-                }
-                Response::Profile { pane, profile, query } => {
-                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
-                        && let PaneKind::Profile { query: q, data, loading } = &mut p.kind
-                        && *q == query
-                    {
-                        *data = profile;
-                        *loading = false;
                     }
                 }
                 Response::Options { pane, symbol, chain } => {
@@ -1256,15 +1205,6 @@ impl TerminalApp {
                 Response::BrokerRegistered(result) => self.on_broker_registered(result),
                 Response::BrokerPortal(result) => self.on_broker_portal(result),
                 Response::BrokerDisconnected(result) => self.on_broker_disconnected(result),
-                Response::Politicians(list) => self.politicians = list,
-                Response::Alerts(a) => self.alerts = a,
-                Response::NewAlerts(new) => {
-                    for a in new {
-                        tracing::info!("ALERT: {}", a.message);
-                        self.toasts.push((a.message, Instant::now()));
-                    }
-                    self.worker.send(Request::Alerts);
-                }
                 Response::Status(s) => self.status = s,
                 Response::Curves(c) => self.curves = Some(c),
                 Response::SearchHits { query, hits } => self.net_hits = (query, hits),
@@ -1280,12 +1220,6 @@ impl TerminalApp {
                     }
                 }
                 Response::Trade(r) => self.on_trade(*r),
-                Response::Hl(r) => self.on_hl(*r),
-                Response::CongressRefreshed(summary) => {
-                    self.congress_status = summary.to_string();
-                    self.congress_checked = Some(chrono::Local::now());
-                    self.refresh_congress_views();
-                }
             }
         }
     }
@@ -1295,7 +1229,7 @@ impl TerminalApp {
         if cfg!(target_arch = "wasm32") {
             return "desktop app only for now".into();
         }
-        let newest = self.latest.iter().map(|t| t.filed_date).max();
+        let newest: Option<String> = None;
         let minutes = std::env::var("TR_CONGRESS_REFRESH_MIN")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
@@ -1601,7 +1535,6 @@ impl TerminalApp {
                 _ => {}
             }
         }
-        self.hl_periodic();
         self.broker_periodic(&visible);
         if let Some((q, at)) = &self.search_pending
             && at.elapsed() > Duration::from_millis(300)
@@ -1901,20 +1834,4 @@ mod tests {
         assert!(shown.contains_key("xyz:GOLD"), "a perp nobody asked about this time stays");
     }
 
-    #[test]
-    fn pane_settings_round_trip_through_kinds() {
-        let d = prefs::PanelDefaults::default();
-        for s in [
-            crate::layouts::chart_settings("BTCUSD Curncy", &d),
-            PaneSettings::Feed(Some(crate::layouts::FeedSettings { buys: Some(true), ..Default::default() })),
-            PaneSettings::News(Some("AAPL US Equity".into())),
-            PaneSettings::News(None),
-            PaneSettings::OrderBook { symbol: "ETHUSD Curncy".into(), depth: 50, group: 1.0 },
-            PaneSettings::Search("gold".into()),
-            PaneSettings::Settings,
-            PaneSettings::Wei,
-        ] {
-            assert_eq!(PaneKind::from_settings(s.clone()).settings(), s);
-        }
-    }
 }

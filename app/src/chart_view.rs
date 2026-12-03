@@ -12,12 +12,11 @@ use tr_chart::gpu::{ChartCallback, Frame, LineKind, LineRef, Reveal, Style};
 use tr_chart::scale;
 use tr_chart::scene::{self, ChartType, Overlay, PricePane, SeriesGpu};
 use tr_chart::viewport::{PriceScale, Viewport};
-use tr_congress::{Trade, TxType};
 use tr_core::indicators::registry::{self, Category};
 use tr_core::{AssetClass, Bar, Security, Timeframe};
 
+use crate::action::Action;
 use crate::command::{IndicatorSpec, Range};
-use crate::congress_view::Action;
 use crate::theme::{self, amber, amber_dim, mono, muted, text, ui_font};
 use crate::widgets;
 use crate::worker::{BuiltIndicator, PaneId, Request, Worker, initial_limit};
@@ -118,7 +117,6 @@ pub struct ChartState {
     built: Vec<BuiltIndicator>,
     compare_line: Option<LineRef>,
     compare_scale: f64,
-    markers: Vec<Trade>,
     pending_range: Option<Range>,
     draw: DrawState,
     hover_marker: Option<usize>,
@@ -200,7 +198,6 @@ impl ChartState {
             built: Vec::new(),
             compare_line: None,
             compare_scale: 1.0,
-            markers: Vec::new(),
             pending_range: None,
             draw: DrawState::default(),
             hover_marker: None,
@@ -258,7 +255,6 @@ impl ChartState {
         self.manual_scale = None;
         self.glide = None;
         self.compare_line = None;
-        self.markers.clear();
         // Never show the previous symbol's bars under the new title.
         self.bars = Arc::new(Vec::new());
         self.gpu = None;
@@ -582,15 +578,6 @@ impl ChartState {
     pub fn on_compare(&mut self, generation: u64, symbol: &str, line: LineRef) {
         if generation == self.generation && self.compare.as_deref() == Some(symbol) {
             self.compare_line = Some(line);
-        }
-    }
-
-    pub fn on_markers(&mut self, symbol: &str, trades: Vec<Trade>) {
-        if symbol == self.symbol {
-            if self.markers.is_empty() && !trades.is_empty() {
-                self.markers_key = crate::anim::fresh_key();
-            }
-            self.markers = trades;
         }
     }
 
@@ -1468,69 +1455,7 @@ impl ChartState {
         hover: Option<Pos2>,
         reveal: &Reveal,
     ) {
-        if self.markers.is_empty() || self.bars.is_empty() {
-            return;
-        }
-        let arrive = crate::anim::progress(ui.ctx(), egui::Id::new(("chart-markers", self.id)), self.markers_key, 0.6);
-        let p = ui.painter_at(rect);
-        let len = self.bars.len();
-        let (lo, hi) = v.visible_range(len);
-        // Stack multiple trades on the same bar.
-        let mut stack: std::collections::HashMap<(usize, bool), u32> = std::collections::HashMap::new();
-        let full_r = (v.bar_px as f32 * 0.45).clamp(4.0, 7.0);
-        let mut best: Option<(f32, usize, Pos2)> = None;
-        for (mi, t) in self.markers.iter().enumerate() {
-            let Some(ts) = t.tx_date.and_hms_opt(12, 0, 0).map(|d| d.and_utc().timestamp()) else { continue };
-            let idx = self.index_of_ts(ts).floor();
-            if idx < lo as f64 || idx >= hi as f64 || idx < 0.0 || idx >= len as f64 {
-                continue;
-            }
-            let i = idx as usize;
-            let bar = self.bars[i];
-            let sell = t.tx_type.is_sell();
-            let n = stack.entry((i, sell)).or_insert(0);
-            let x = rect.left() + v.x_center(i) as f32;
-            let off = 6.0 + full_r + *n as f32 * (2.0 * full_r + 1.0);
-            let swept = ((reveal.front - (i as f64 + 0.5)) / reveal.ramp as f64).clamp(0.0, 1.0) as f32;
-            let lead = 0.5 * (x - rect.left()) / rect.width().max(1.0);
-            let pop = crate::anim::ease_out_back(swept.min(crate::anim::span(arrive, lead, lead + 0.5)));
-            if pop <= 0.01 {
-                *n += 1;
-                continue;
-            }
-            let r = full_r * pop;
-            let y = if sell {
-                rect.top() + s.y_of(bar.high) as f32 - off
-            } else {
-                rect.top() + s.y_of(bar.low) as f32 + off
-            };
-            *n += 1;
-            let c = Pos2::new(x, y);
-            let col = theme::party_color(t.party);
-            p.circle_filled(c, r, col);
-            if full_r >= 5.0 {
-                let letter = match t.tx_type {
-                    TxType::Purchase => "B",
-                    TxType::Sale | TxType::SalePartial => "S",
-                    _ => "E",
-                };
-                let fade = crate::anim::span(pop, 0.5, 1.0);
-                p.text(c, Align2::CENTER_CENTER, letter, mono(full_r * 1.6), Color32::WHITE.gamma_multiply(fade));
-            } else {
-                p.circle_stroke(c, r, Stroke::new(1.0, Color32::WHITE));
-            }
-            if let Some(h) = hover {
-                let d = h.distance(c);
-                if d <= r + 3.0 && best.is_none_or(|b| d < b.0) {
-                    best = Some((d, mi, c));
-                }
-            }
-        }
-        if let Some((_, mi, c)) = best {
-            self.hover_marker = Some(mi);
-            let t = &self.markers[mi];
-            hover_card(ui, c, t);
-        }
+        let _ = (ui, rect, v, s, hover, reveal);
     }
 
     /// Re-evaluates winning strategy parameters on current chart bars to produce buy/sell markers.
@@ -1924,56 +1849,6 @@ fn dashed_v(p: &egui::Painter, x: f32, y: egui::Rangef, s: Stroke) {
     while a < y.max {
         p.vline(x, a..=(a + 4.0).min(y.max), s);
         a += 7.0;
-    }
-}
-
-/// Hover card for a congressional trade marker, including the disclosure lag.
-fn hover_card(ui: &Ui, at: Pos2, t: &Trade) {
-    let lines = [
-        (
-            format!("{} ({}-{})", t.politician, t.party.code(), t.state.as_deref().unwrap_or("??")),
-            theme::party_color(t.party),
-        ),
-        (format!("{} · {}", t.chamber.as_str(), t.owner.as_deref().unwrap_or("Self")), muted()),
-        (
-            format!(
-                "{} {}  {}",
-                match t.tx_type {
-                    TxType::Purchase => "BUY",
-                    TxType::Sale => "SELL",
-                    TxType::SalePartial => "SELL (partial)",
-                    TxType::Exchange => "EXCHANGE",
-                    TxType::Other => "OTHER",
-                },
-                t.ticker.as_deref().unwrap_or("-"),
-                t.amount.map(|a| a.to_string()).unwrap_or_else(|| "amount n/a".into())
-            ),
-            if t.tx_type.is_buy() { theme::up() } else { theme::down() },
-        ),
-        (format!("Traded  {}", t.tx_date), text()),
-        (format!("Filed   {}", t.filed_date), text()),
-        (
-            format!("Disclosure lag {} days", t.disclosure_lag_days()),
-            if t.disclosure_lag_days() > 45 { theme::down() } else { amber() },
-        ),
-    ];
-    let w = lines.iter().map(|(l, _)| l.len()).max().unwrap_or(10) as f32 * 7.2 + 14.0;
-    let h = lines.len() as f32 * 14.0 + 8.0;
-    let screen = ui.ctx().content_rect();
-    let mut min = at + vec2(12.0, 12.0);
-    if min.x + w > screen.right() {
-        min.x = at.x - w - 12.0;
-    }
-    if min.y + h > screen.bottom() {
-        min.y = at.y - h - 12.0;
-    }
-    let card = Rect::from_min_size(min, vec2(w, h));
-    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("congress-card"));
-    let p = ui.ctx().layer_painter(layer);
-    p.rect_filled(card, 0.0, Color32::from_rgb(16, 16, 16));
-    p.rect_stroke(card, 0.0, Stroke::new(1.0, amber_dim()), StrokeKind::Inside);
-    for (k, (l, c)) in lines.iter().enumerate() {
-        p.text(card.left_top() + vec2(7.0, 4.0 + k as f32 * 14.0), Align2::LEFT_TOP, l, mono(11.5), *c);
     }
 }
 

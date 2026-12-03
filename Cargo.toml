@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/broker", "crates/hl", "crates/turnkey", "crates/congress", "crates/data", "crates/chart", "crates/macos", "crates/proto", "crates/strategy", "app", "server", "xtask"]
+members = ["crates/core", "crates/broker", "crates/data", "crates/chart", "crates/macos", "crates/proto", "crates/strategy", "app", "server", "xtask"]
 default-members = ["app"]
 
 [workspace.package]
@@ -14,9 +14,6 @@ categories = ["finance", "gui", "science"]
 [workspace.dependencies]
 tr-core = { path = "crates/core" }
 tr-broker = { path = "crates/broker" }
-tr-hl = { path = "crates/hl" }
-tr-turnkey = { path = "crates/turnkey" }
-tr-congress = { path = "crates/congress" }
 tr-data = { path = "crates/data" }
 tr-chart = { path = "crates/chart" }
 tr-macos = { path = "crates/macos" }

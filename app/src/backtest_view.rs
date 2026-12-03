@@ -5,8 +5,8 @@ use egui::{Color32, Rect, RichText, Stroke, Ui, UiBuilder, pos2, vec2};
 use tr_core::Timeframe;
 use tr_strategy::BacktestResult;
 
+use crate::action::Action;
 use crate::chart_view::ChartState;
-use crate::congress_view::Action;
 use crate::dock::PaneId;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 use crate::worker::Worker;

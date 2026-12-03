@@ -6,7 +6,7 @@ use egui::{Align2, Color32, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, 
 use tr_data::OrderBook;
 
 use super::{PaneKind, TerminalApp};
-use crate::congress_view::{self, Action};
+use crate::action::Action;
 use crate::markets_view;
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
@@ -36,26 +36,12 @@ impl TerminalApp {
         child.set_clip_rect(inner.intersect(ui.clip_rect()));
         let ui = &mut child;
         match &mut self.panes[i].kind {
-            PaneKind::Feed { filter } => actions.extend(congress_view::feed(ui, &self.latest, filter, &freshness)),
-            PaneKind::Ticker { symbol, trades, loading } => {
-                if *loading {
-                    ui.label(RichText::new("Loading…").color(muted()));
-                } else {
-                    actions.extend(congress_view::ticker_trades(ui, symbol, trades));
-                }
-            }
-            PaneKind::Profile { query, data, loading } => {
-                actions.extend(congress_view::profile(ui, query, data.as_deref(), *loading))
-            }
-            PaneKind::Politicians => {
-                actions.extend(congress_view::politicians(ui, &self.politicians, &mut self.pol_search))
-            }
-            PaneKind::Alerts => {
-                let (a, seen) = congress_view::alerts(ui, &self.alerts);
-                actions.extend(a);
-                if seen {
-                    self.worker.send(Request::MarkAlertsSeen);
-                }
+            PaneKind::Feed { .. }
+            | PaneKind::Ticker { .. }
+            | PaneKind::Profile { .. }
+            | PaneKind::Politicians
+            | PaneKind::Alerts => {
+                ui.label(RichText::new("Legacy Congress pane removed.").color(muted()));
             }
             PaneKind::Wei => actions.extend(markets_view::wei(ui, &self.quotes, self.wei_updated.as_deref())),
             PaneKind::Curve => actions.extend(crate::equity_view::equity_curve(ui, &self.demo.book)),
@@ -92,7 +78,14 @@ impl TerminalApp {
             PaneKind::Portfolio(pp) => {
                 let demo =
                     (self.prefs.trading.account_mode == crate::prefs::AccountMode::Demo).then_some(&*self.demo.pf);
-                for a in super::portfolio_view::portfolio(ui, pp, &self.broker, demo, &self.quotes, &self.hl.mids) {
+                for a in super::portfolio_view::portfolio(
+                    ui,
+                    pp,
+                    &self.broker,
+                    demo,
+                    &self.quotes,
+                    &std::collections::HashMap::new(),
+                ) {
                     use super::portfolio_view::PortAction as P;
                     match a {
                         P::Core(a) => actions.push(a),
@@ -112,7 +105,7 @@ impl TerminalApp {
                         ),
                         P::CancelOrder { account, id } => self.request_cancel(&account, &id),
                         P::ClosePosition { account, key } => self.close_position(&account, &key),
-                        P::Kill => self.hl_kill(),
+                        P::Kill => {}
                         P::TradingSettings => {
                             self.settings_tab = super::settings_view::SettingsTab::Trading;
                             self.open_panel(PaneKind::Settings);

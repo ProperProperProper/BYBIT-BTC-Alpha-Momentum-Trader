@@ -8,7 +8,7 @@ use tr_core::catalog::{self, Group, Listing};
 use tr_core::{AssetClass, Security};
 use tr_data::{Quote, SearchHit, YieldCurve, YieldCurves};
 
-use crate::congress_view::Action;
+use crate::action::Action;
 use crate::theme::{self, amber, amber_dim, mono, muted, text, ui_font};
 
 /// Every market key shown on the overview panel.

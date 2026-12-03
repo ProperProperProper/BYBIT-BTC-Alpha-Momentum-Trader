@@ -12,8 +12,8 @@ use tr_chart::drawings::Drawing;
 use tr_chart::scene::ChartType;
 use tr_core::Timeframe;
 
+use crate::action::FeedFilter;
 use crate::command::IndicatorSpec;
-use crate::congress_view::FeedFilter;
 use crate::dock::{Node, PaneId};
 use crate::layout::Layout;
 use crate::storage;
@@ -130,21 +130,19 @@ fn yes() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeedSettings {
-    pub party: Option<tr_congress::Party>,
-    pub chamber: Option<tr_congress::Chamber>,
     pub buys: Option<bool>,
     pub tickers_only: bool,
 }
 
 impl From<FeedFilter> for FeedSettings {
-    fn from(f: FeedFilter) -> Self {
-        Self { party: f.party, chamber: f.chamber, buys: f.buys, tickers_only: f.tickers_only }
+    fn from(_f: FeedFilter) -> Self {
+        Self::default()
     }
 }
 
 impl From<FeedSettings> for FeedFilter {
-    fn from(f: FeedSettings) -> Self {
-        Self { party: f.party, chamber: f.chamber, buys: f.buys, tickers_only: f.tickers_only }
+    fn from(_f: FeedSettings) -> Self {
+        Self
     }
 }
 

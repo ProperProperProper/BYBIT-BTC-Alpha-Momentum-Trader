@@ -7,7 +7,7 @@ use tr_strategy::{
     normalize_strategy_interval, resolve_interval_bars, run_backtest, run_interval_sweep_with_hourly,
 };
 
-use crate::congress_view::Action;
+use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
 const INTERVALS_LABEL: &str = "4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, 6h";

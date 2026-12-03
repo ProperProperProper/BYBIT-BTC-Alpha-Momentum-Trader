@@ -14,12 +14,6 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use tr_chart::gpu::{LineKind, LineRef};
 use tr_chart::scene::{Overlay, SeriesGpu, line_ref, marker_ref};
-use tr_congress::db::{Alert, PoliticianSummary};
-use tr_congress::model::NewTradeAlert;
-use tr_congress::performance::{self, Performance, TradeReturn};
-#[cfg(not(target_arch = "wasm32"))]
-use tr_congress::refresh::{self, HttpSource, RefreshConfig};
-use tr_congress::{Db, Politician, Trade};
 use tr_core::indicators::registry::{Input, Plot, Tone};
 use tr_core::{Bar, Security, Series, Timeframe};
 #[cfg(not(target_arch = "wasm32"))]
@@ -149,10 +143,6 @@ pub enum Request {
     PerpMarkets,
     /// Order entry (see `app::trading`); only sent once trading is enabled.
     Trade(TradeRequest),
-    /// Hyperliquid testnet: the user stream, reads, the agent key and signed actions.
-    Hl(crate::hl_worker::HlRequest),
-    /// The built-in wallet (Turnkey sign-in and approvals).
-    Wallet(crate::wallet_worker::WalletRequest),
     /// Sync live paper trading balance and positions.
     SyncPaperTrading,
 }
@@ -221,14 +211,6 @@ pub struct BuiltIndicator {
     pub overlays: Vec<(String, Overlay)>,
 }
 
-pub struct Profile {
-    pub politician: Politician,
-    pub trades: Vec<Trade>,
-    pub perf: Performance,
-    pub returns: Vec<TradeReturn>,
-    pub tracked: bool,
-}
-
 pub enum Response {
     Portfolio(Result<Box<tr_broker::Portfolio>, String>),
     /// `(userId, userSecret)` for a newly registered broker user.
@@ -291,35 +273,11 @@ pub enum Response {
         symbol: String,
         line: LineRef,
     },
-    Markers {
-        pane: PaneId,
-        symbol: String,
-        trades: Vec<Trade>,
-    },
-    /// Quotes for the keys `asked`, which may leave some out.
     Quotes {
         asked: Vec<String>,
         quotes: Vec<Quote>,
     },
-    Latest(Vec<Trade>),
-    TickerTrades {
-        pane: PaneId,
-        symbol: String,
-        trades: Vec<Trade>,
-    },
-    Profile {
-        pane: PaneId,
-        profile: Option<Box<Profile>>,
-        query: String,
-    },
-    Politicians(Vec<PoliticianSummary>),
-    Alerts(Vec<Alert>),
-    // Only the desktop's Congress ingest raises these.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    NewAlerts(Vec<NewTradeAlert>),
     Status(String),
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    CongressRefreshed(String),
     Curves(Box<YieldCurves>),
     SearchHits {
         query: String,
@@ -328,7 +286,6 @@ pub enum Response {
     /// Live HIP-3 perps (`xyz:AAPL`), or why the server couldn't say.
     PerpMarkets(Result<Vec<String>, String>),
     Trade(Box<TradeResponse>),
-    Hl(Box<crate::hl_worker::HlResponse>),
     PaperTradingSynced(Result<(tr_data::PaperFunds, Vec<tr_data::PaperPosition>, Vec<tr_data::PaperOrder>), String>),
 }
 
@@ -352,7 +309,6 @@ struct Shared {
     sources: std::sync::Mutex<HashMap<PaneId, u64>>,
     #[cfg(not(target_arch = "wasm32"))]
     cache: std::sync::Mutex<Option<BarCache>>,
-    db: Mutex<Db>,
     out: mpsc::Sender<Response>,
     ctx: egui::Context,
 }
@@ -396,7 +352,6 @@ impl Worker {
     pub fn spawn(ctx: egui::Context, provider: Provider) -> anyhow::Result<Self> {
         let dir = data_dir();
         std::fs::create_dir_all(&dir)?;
-        let db = Db::open_in_memory()?;
         let cache =
             BarCache::open(dir.join("bars.sqlite3")).map_err(|e| tracing::warn!("bar cache unavailable: {e:#}")).ok();
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -411,7 +366,6 @@ impl Worker {
             series: Default::default(),
             sources: Default::default(),
             cache: std::sync::Mutex::new(cache),
-            db: Mutex::new(db),
             out,
             ctx,
         });
@@ -437,7 +391,6 @@ impl Worker {
             provider,
             series: Default::default(),
             sources: Default::default(),
-            db: Mutex::new(Db::open_in_memory()?),
             out,
             ctx,
         });
@@ -456,29 +409,8 @@ impl Worker {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn congress_refresh(s: &Shared) {
-    s.send(Response::Status("Refreshing congressional disclosures (Senate eFD + House Clerk)…".into()));
-    let source = match HttpSource::new() {
-        Ok(src) => src,
-        Err(e) => return s.send(Response::Status(format!("congress refresh failed: {e:#}"))),
-    };
-    let cfg = RefreshConfig::incremental(&*s.db.lock().await);
-    match refresh::refresh(&source, &s.db, &cfg).await {
-        Ok(report) => {
-            if !report.alerts.is_empty() {
-                s.send(Response::NewAlerts(report.alerts.clone()));
-            }
-            s.send(Response::CongressRefreshed(report.summary()));
-        }
-        Err(e) => s.send(Response::Status(format!("congress refresh failed: {e:#}"))),
-    }
-}
-
 // TODO(web proxy): Senate eFD and the House Clerk don't allow cross-origin requests.
 #[cfg(target_arch = "wasm32")]
-async fn congress_refresh(s: &Shared) {
-    s.send(Response::Status(crate::congress_view::WEB_NOTE.into()));
-}
 
 /// Bars saved by an earlier session, to paint before the network answers.
 #[cfg(not(target_arch = "wasm32"))]
@@ -708,15 +640,6 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                 Err(e) => s.send(Response::Status(format!("compare {symbol}: {e:#}"))),
             }
         }
-        Request::Markers { pane, symbol } => {
-            let sec = tr_data::security(&symbol);
-            let trades = if sec.has_congress_trades() {
-                s.db.lock().await.trades_for_ticker(&sec.ticker, 2_000).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            s.send(Response::Markers { pane, symbol, trades });
-        }
         Request::Quotes(symbols) => match s.provider.quotes(&symbols).await {
             Ok(quotes) => s.send(Response::Quotes { asked: symbols, quotes }),
             Err(e) => {
@@ -724,47 +647,15 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                 s.send(Response::Quotes { asked: symbols, quotes: Vec::new() });
             }
         },
-        Request::Latest { limit } => {
-            let t = s.db.lock().await.latest_trades(limit).unwrap_or_default();
-            s.send(Response::Latest(t));
-        }
-        Request::TickerTrades { pane, symbol } => {
-            let ticker = Security::parse(&symbol).map(|x| x.ticker).unwrap_or_else(|| symbol.clone());
-            let trades = s.db.lock().await.trades_for_ticker(&ticker, 1_000).unwrap_or_default();
-            s.send(Response::TickerTrades { pane, symbol, trades });
-        }
-        Request::Profile { pane, query } => {
-            let profile = profile(s, &query).await;
-            s.send(Response::Profile { pane, profile: profile.map(Box::new), query });
-        }
-        Request::SearchPoliticians(q) => {
-            let r = s.db.lock().await.search_politicians(&q, 500).unwrap_or_default();
-            s.send(Response::Politicians(r));
-        }
-        Request::Track { query, on } => {
-            let db = s.db.lock().await;
-            let hit = resolve_politician(&db, &query);
-            match hit {
-                Some(p) => {
-                    let _ = db.set_tracked(p.id, on);
-                    let verb = if on { "Tracking" } else { "Stopped tracking" };
-                    s.send(Response::Status(format!("{verb} {} — alerts fire when they file a new PTR", p.name)));
-                }
-                None => s.send(Response::Status(format!("No politician matches '{query}' yet (run REFRESH)"))),
-            }
-            let r = db.search_politicians("", 500).unwrap_or_default();
-            s.send(Response::Politicians(r));
-        }
-        Request::Alerts => {
-            let a = s.db.lock().await.alerts(false, 200).unwrap_or_default();
-            s.send(Response::Alerts(a));
-        }
-        Request::MarkAlertsSeen => {
-            let db = s.db.lock().await;
-            let _ = db.mark_alerts_seen();
-            s.send(Response::Alerts(db.alerts(false, 200).unwrap_or_default()));
-        }
-        Request::RefreshCongress => congress_refresh(s).await,
+        Request::SearchPoliticians(_) => {}
+        Request::Markers { .. }
+        | Request::Latest { .. }
+        | Request::TickerTrades { .. }
+        | Request::Profile { .. }
+        | Request::Track { .. }
+        | Request::Alerts
+        | Request::MarkAlertsSeen
+        | Request::RefreshCongress => {}
         Request::Forget(pane) => {
             s.series.lock().expect("series lock").remove(&pane);
         }
@@ -875,14 +766,6 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             s.send(Response::SearchHits { query, hits });
         }
         Request::Trade(t) => s.send(Response::Trade(Box::new(trade(t).await))),
-        Request::Hl(r) => {
-            let out = s.clone();
-            crate::hl_worker::handle(r, move |resp| out.send(Response::Hl(Box::new(resp)))).await
-        }
-        Request::Wallet(r) => {
-            let out = s.clone();
-            crate::wallet_worker::handle(r, move |resp| out.send(Response::Hl(Box::new(resp)))).await
-        }
         Request::SyncPaperTrading => {
             let dir = data_dir();
             let state_file = dir.join("paper_trader_state.json");
@@ -1142,63 +1025,12 @@ fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
     });
 }
 
+fn cached_bars(s: &Shared, symbol: &str, tf: Timeframe, limit: usize) -> Option<Vec<Bar>> {
+    s.cache.lock().ok()?.as_ref()?.load(symbol, tf, limit).ok()
+}
+
 async fn build_gpu(bars: Arc<Vec<Bar>>) -> SeriesGpu {
     rt::blocking(move || SeriesGpu::build(&bars)).await.expect("pyramid build task")
-}
-
-fn resolve_politician(db: &Db, query: &str) -> Option<Politician> {
-    if let Ok(id) = query.trim().parse::<i64>() {
-        return db.politician(id).ok().flatten();
-    }
-    // Prefer an exact last-name hit, then substring matches by activity.
-    let all = db.search_politicians(query.trim(), 50).ok()?;
-    let q = query.trim().to_ascii_lowercase();
-    all.iter()
-        .find(|p| p.politician.name.to_ascii_lowercase().split_whitespace().last() == Some(q.as_str()))
-        .or(all.first())
-        .map(|p| p.politician.clone())
-}
-
-async fn profile(s: &Shared, query: &str) -> Option<Profile> {
-    let (politician, trades, tracked) = {
-        let db = s.db.lock().await;
-        let p = resolve_politician(&db, query)?;
-        let trades = db.trades_for_politician(p.id).ok()?;
-        let tracked = db.is_tracked(p.id).unwrap_or(false);
-        (p, trades, tracked)
-    };
-    // Daily closes for each traded ticker (bounded) to estimate performance.
-    let mut tickers: Vec<String> = trades.iter().filter_map(|t| t.ticker.clone()).collect();
-    tickers.sort();
-    tickers.dedup();
-    tickers.truncate(40);
-    let oldest = trades.iter().map(|t| t.tx_date).min();
-    let days = oldest.map(|d| (chrono::Utc::now().date_naive() - d).num_days().max(30) as usize + 10).unwrap_or(400);
-    let mut prices: std::collections::HashMap<String, Vec<Bar>> = std::collections::HashMap::new();
-    let provider = s.provider.clone();
-    let fetches = tickers.into_iter().map(|t| {
-        let provider = provider.clone();
-        async move {
-            let r = provider.history(&format!("{t} US Equity"), Timeframe::M1, None, days.min(4000)).await;
-            (t, r)
-        }
-    });
-    for (t, r) in futures_join(fetches).await {
-        if let Ok(b) = r {
-            prices.insert(t, b);
-        }
-    }
-    let (perf, returns) = performance::estimate(
-        &trades,
-        |tk, date| {
-            let bars = prices.get(tk)?;
-            let ts = date.and_hms_opt(23, 59, 59)?.and_utc().timestamp();
-            let i = bars.partition_point(|b| b.ts <= ts).checked_sub(1)?;
-            Some(bars[i].close)
-        },
-        |tk| prices.get(tk).and_then(|b| b.last()).map(|b| b.close),
-    );
-    Some(Profile { politician, trades, perf, returns, tracked })
 }
 
 /// Run futures concurrently, at most 6 in flight (keeps data providers happy).
@@ -1266,7 +1098,6 @@ mod tests {
             series: Default::default(),
             sources: Default::default(),
             cache: std::sync::Mutex::new(None),
-            db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
             ctx: egui::Context::default(),
         };
@@ -1345,7 +1176,6 @@ mod tests {
             series: Default::default(),
             sources: Default::default(),
             cache: std::sync::Mutex::new(None),
-            db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
             ctx: egui::Context::default(),
         };
@@ -1395,7 +1225,6 @@ mod tests {
             series: Default::default(),
             sources: Default::default(),
             cache: std::sync::Mutex::new(None),
-            db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
             ctx: egui::Context::default(),
         });

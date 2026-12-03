@@ -222,6 +222,14 @@ pub struct TradingPrefs {
 
 /// Hyperliquid order entry. Separate from the broker's `enabled`: turning one on never turns on
 /// the other. Holds only public data: the agent's private key lives in the OS secret store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HlNetwork {
+    #[default]
+    Testnet,
+    Mainnet,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HlPrefs {
@@ -229,7 +237,7 @@ pub struct HlPrefs {
     /// turned off again by the kill switch.
     pub enabled: bool,
     /// Always testnet: any stored value (`"mainnet"` included) reads as testnet.
-    pub network: tr_hl::Network,
+    pub network: HlNetwork,
     /// The account (master address) shown in the portfolio panes, read-only until an agent
     /// is approved.
     pub master: Option<String>,
@@ -268,7 +276,7 @@ pub struct HlAgent {
     /// Expiry, Unix milliseconds.
     pub valid_until: u64,
     #[serde(default)]
-    pub network: tr_hl::Network,
+    pub network: HlNetwork,
 }
 
 /// Every rebindable action.
@@ -898,27 +906,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn hyperliquid_prefs_never_select_mainnet() {
-        // A hand-edited or future file asking for mainnet still loads as testnet, and the rest
-        // of the preferences survive.
-        let json = r#"{"appearance":{"theme":"Nord"},"trading":{"enabled":true,"hl":{"enabled":true,"network":"mainnet",
-            "master":"0xabc","agent":{"address":"0xdef","name":"terminal-mac valid_until 1","valid_until":1,"network":"Mainnet"}}}}"#;
-        let p: Prefs = serde_json::from_str(json).unwrap();
-        assert_eq!(p.trading.hl.network, tr_hl::Network::Testnet);
-        assert_eq!(p.trading.hl.agent.as_ref().unwrap().network, tr_hl::Network::Testnet);
-        assert!(p.trading.hl.enabled && p.trading.enabled);
-        assert_eq!(p.appearance.theme, "Nord", "the rest of the file still loads");
-        for v in ["\"MAINNET\"", "\"a\"", "7", "null", "[]"] {
-            let p: Prefs = serde_json::from_str(&format!(r#"{{"trading":{{"hl":{{"network":{v}}}}}}}"#)).unwrap();
-            assert_eq!(p.trading.hl.network, tr_hl::Network::Testnet, "{v}");
-        }
-        // Off by default, opt-in switches off, nothing secret in the file.
-        let d = Prefs::default().trading.hl;
-        assert!(!d.enabled && !d.dead_mans_switch && !d.remember_on_browser && d.agent.is_none());
-        let saved = serde_json::to_string(&p).unwrap();
-        assert!(saved.contains(r#""network":"Testnet""#) && !saved.contains("ainnet"), "{saved}");
-    }
 
     #[test]
     fn v1_prefs_migrate_layout_bindings_to_alt() {

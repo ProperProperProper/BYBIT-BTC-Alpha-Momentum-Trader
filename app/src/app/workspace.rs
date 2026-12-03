@@ -10,8 +10,8 @@ use egui::{
 };
 
 use super::{BookPane, NewsPane, Pane, PaneKind, TerminalApp};
+use crate::action::{Action, FeedFilter};
 use crate::anim;
-use crate::congress_view::{Action, FeedFilter};
 use crate::dock::{Dir, Node, PaneId, Zone};
 use crate::layout::Layout;
 use crate::layouts::{LayoutDoc, Link, SavedPane, WindowGeometry};
@@ -417,14 +417,8 @@ impl TerminalApp {
                 b.chart.load(&self.worker);
                 PaneKind::Backtest(b)
             }
-            PaneKind::Ticker { symbol, .. } => {
-                self.worker.send(Request::TickerTrades { pane: id, symbol: symbol.clone() });
-                PaneKind::Ticker { symbol, trades: Vec::new(), loading: true }
-            }
-            PaneKind::Profile { query, .. } => {
-                self.worker.send(Request::Profile { pane: id, query: query.clone() });
-                PaneKind::Profile { query, data: None, loading: true }
-            }
+            PaneKind::Ticker { symbol, .. } => PaneKind::Ticker { symbol, loading: false },
+            PaneKind::Profile { query, .. } => PaneKind::Profile { query, loading: false },
             k => k,
         }
     }
@@ -512,12 +506,10 @@ impl TerminalApp {
                     c.sync_strategy_timeframe(&self.worker, true);
                 }
             }
-            PaneKind::Ticker { symbol: s, trades, loading } => {
+            PaneKind::Ticker { symbol: s, loading } => {
                 if *s != key {
                     *s = key.clone();
-                    trades.clear();
-                    *loading = true;
-                    self.worker.send(Request::TickerTrades { pane: id, symbol: key });
+                    *loading = false;
                 }
             }
             PaneKind::News(n) => {

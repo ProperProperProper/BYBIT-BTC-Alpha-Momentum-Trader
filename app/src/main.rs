@@ -1,15 +1,14 @@
 //! Terminal: an automated, strategy-driven, and AI-driven quantitative trading platform
 //! and autonomous execution engine with GPU charts and 24x7 US-QFEX quantitative trading.
 
+mod action;
 mod anim;
 mod app;
 mod backtest_view;
 mod chart_view;
 mod command;
-mod congress_view;
 mod dock;
 mod equity_view;
-mod hl_worker;
 mod layout;
 mod layouts;
 mod markets_view;
@@ -19,7 +18,6 @@ mod storage;
 mod strategy_view;
 mod theme;
 mod themes;
-mod wallet_worker;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod widgets;

@@ -11,9 +11,9 @@ use tr_data::SearchHit;
 use web_time::Instant;
 
 use super::{PaneKind, TerminalApp};
+use crate::action::Action;
 use crate::anim;
 use crate::command::{self, Function};
-use crate::congress_view::Action;
 use crate::layout::Layout;
 use crate::markets_view;
 use crate::theme::{self, amber, mono, muted, text, ui_font};
@@ -134,17 +134,6 @@ impl TerminalApp {
             p.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(2.0, theme::down()));
         }
         x = badge.right() + 10.0;
-        // A Hyperliquid account in LIVE is on testnet: say so next to the badge.
-        if live_mode && self.hl_master().is_some() {
-            let t = p.layout_no_wrap("TESTNET".into(), mono(11.0), Color32::BLACK);
-            let pill = Rect::from_min_size(pos2(x - 4.0, cy - 10.0), vec2(t.size().x + 18.0, 20.0));
-            p.rect_filled(pill, 10.0, amber());
-            p.galley(pill.center() - t.size() / 2.0, t, Color32::BLACK);
-            ui.interact(pill, Id::new("hl-testnet-badge"), Sense::hover()).on_hover_text(
-                "The Hyperliquid account in LIVE is on testnet (test funds). This build cannot reach mainnet.",
-            );
-            x = pill.right() + 10.0;
-        }
 
         // Right-hand cluster, laid out from the right edge: one-line clock (UTC on hover).
         let now = chrono::Local::now();
@@ -156,7 +145,7 @@ impl TerminalApp {
             .on_hover_text(format!("{} UTC", chrono::Utc::now().format("%H:%M:%S")));
         right -= cw + 10.0;
 
-        let unread = self.alerts.iter().filter(|a| !a.seen).count();
+        let unread = 0usize;
         let buttons: [(Icon, &str, bool); 3] = [
             (Icon::Gauge, "Frame Timing (F12)", self.show_perf),
             (Icon::Bell, "Alerts (F4)", unread > 0),
@@ -731,7 +720,7 @@ impl TerminalApp {
             });
             let pf = self.shown_portfolio();
             let value_badge = pf.filter(|p| !p.accounts.is_empty()).map(|p| {
-                let t = p.totals(None, |pos| super::broker::live_price(&self.quotes, &self.hl.mids, pos));
+                let t = p.totals(None, |pos| super::broker::live_price(&self.quotes, &std::collections::HashMap::new(), pos));
                 compact_money(t.value)
             });
             let open_orders = pf.map_or(0, |p| p.orders.iter().filter(|o| o.is_open()).count());
