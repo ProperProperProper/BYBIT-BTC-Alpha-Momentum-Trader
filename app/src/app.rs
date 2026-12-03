@@ -1266,7 +1266,6 @@ impl TerminalApp {
                 Response::CongressRefreshed(summary) => {
                     self.congress_status = summary.to_string();
                     self.congress_checked = Some(chrono::Local::now());
-                    self.status = format!("Congress disclosures updated: {summary}");
                     self.refresh_congress_views();
                 }
             }

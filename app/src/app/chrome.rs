@@ -935,16 +935,35 @@ impl TerminalApp {
         } else {
             p.text(pos2(x, cy), Align2::LEFT_CENTER, command::hint(&self.cmd), mono(11.0), text());
         }
+        let snap = crate::strategy_view::paper_runner().get_snapshot();
+        let mut active_parts = Vec::new();
+        if snap.fetch_status.contains("Fetching")
+            || snap.fetch_status.contains("Failed")
+            || snap.candle_ingestion_progress.contains("Ingesting")
+        {
+            active_parts.push(format!("Fetch: {} ({})", snap.fetch_status, snap.candle_ingestion_progress));
+        }
+        if snap.backtest_cycle_status.contains("Running") {
+            active_parts.push(format!("Backtest: {}", snap.backtest_cycle_status));
+        }
+        if snap.status_message.contains("JEPA") {
+            active_parts.push("JEPA: Active".to_string());
+        }
+        let base_status = if active_parts.is_empty() {
+            if self.status.starts_with("Congress disclosures") { String::new() } else { self.status.clone() }
+        } else {
+            active_parts.join(" · ")
+        };
         let status = if self.show_perf {
             format!(
                 "UI {:.2} ms · frame {:.1} ms ({:.0} fps) · {}",
                 self.perf_cpu_ms,
                 self.perf_dt_ms,
                 1000.0 / self.perf_dt_ms.max(0.1),
-                self.status
+                base_status
             )
         } else {
-            self.status.clone()
+            base_status
         };
         p.text(pos2(rect.right() - 10.0, cy), Align2::RIGHT_CENTER, status, ui_font(11.5), muted());
     }
