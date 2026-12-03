@@ -32,6 +32,11 @@ pub struct BotSnapshot {
     pub last_alert: Option<SignalAlert>,
     pub recent_alerts: Vec<SignalAlert>,
     pub last_backtest_completed_ts: Option<i64>,
+    pub fetch_status: String,
+    pub active_universe_count: usize,
+    pub candle_ingestion_progress: String,
+    pub backtest_cycle_status: String,
+    pub top_six_candidates: Vec<crate::model::BacktestResult>,
     pub status_message: String,
     pub last_tick_ts: i64,
     pub tick_count: u64,
@@ -57,6 +62,11 @@ impl BotSnapshot {
             last_alert: bot.last_alert.clone(),
             recent_alerts: bot.recent_alerts.clone(),
             last_backtest_completed_ts: bot.last_backtest_completed_ts,
+            fetch_status: bot.fetch_status.clone(),
+            active_universe_count: bot.active_universe_count,
+            candle_ingestion_progress: bot.candle_ingestion_progress.clone(),
+            backtest_cycle_status: bot.backtest_cycle_status.clone(),
+            top_six_candidates: bot.top_six_candidates.clone(),
             status_message: bot.status_message.clone(),
             last_tick_ts: chrono::Utc::now().timestamp(),
             tick_count,
@@ -73,6 +83,7 @@ pub enum BotCommand {
     PromoteWinner { symbol: String, interval: usize, params: StrategyParams },
     SetParams(StrategyParams),
     TriggerBacktest,
+    DiscoverUniverse,
     ForceTick,
 }
 
@@ -150,7 +161,10 @@ impl PaperTradingRunner {
                                     }
                                     BotCommand::TriggerBacktest => {
                                         bot.last_backtest_completed_ts = None;
-                                        let _ = bot.tick().await;
+                                        let _ = bot.run_backtest_scheduler(true).await;
+                                    }
+                                    BotCommand::DiscoverUniverse => {
+                                        let _ = bot.run_discovery_scheduler(true).await;
                                     }
                                     BotCommand::ForceTick => {
                                         let _ = bot.tick().await;
@@ -204,6 +218,11 @@ impl PaperTradingRunner {
     /// Promotes an optimized winner into live paper trading.
     pub fn promote_winner(&self, symbol: &str, interval: usize, params: StrategyParams) {
         let _ = self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params });
+    }
+
+    /// Triggers manual QFEX active-symbol discovery.
+    pub fn trigger_discover_universe(&self) {
+        let _ = self.cmd_tx.send(BotCommand::DiscoverUniverse);
     }
 
     /// Triggers an immediate configured-interval backtest and optimization cycle.

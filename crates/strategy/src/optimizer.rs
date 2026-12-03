@@ -511,21 +511,8 @@ pub fn generate_ranked_proposals_with_history(
         (Some(dir), true) => crate::jepa::evaluate_jepa_with_dir(train_slice, Some(dir), symbol),
         _ => crate::jepa::evaluate_jepa(train_slice),
     };
-    let ai_seeds = data_dir
-        .map(|d| {
-            let seeds = crate::trading_agents::load_cached_ai_param_seeds(d, symbol, 7200);
-            let _ = crate::trading_agents::trigger_ai_param_seeds_if_stale(
-                d,
-                symbol,
-                train_slice,
-                jepa.as_ref(),
-                base,
-                &format!("Strategy Lab {} multi-fold walk-forward", format_interval_label(iv)),
-                1800,
-            );
-            seeds
-        })
-        .unwrap_or_default();
+    let ai_seeds =
+        data_dir.map(|d| crate::trading_agents::load_cached_ai_param_seeds(d, symbol, 7200)).unwrap_or_default();
 
     let pool = generate_jepa_informed_candidates((count * 8).max(32), base, jepa.as_ref(), &ai_seeds);
     if eval_bars.len() < 10 {

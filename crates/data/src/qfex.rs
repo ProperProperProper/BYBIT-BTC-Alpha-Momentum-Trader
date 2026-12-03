@@ -117,6 +117,16 @@ pub struct QfexBookSnapshot {
     pub ts: i64,
 }
 
+/// Parses `Retry-After` header seconds or computes exponential backoff (`1s, 2s, 4s...`).
+pub fn parse_retry_after(header_val: Option<&str>, attempt: u32) -> Duration {
+    if let Some(raw) = header_val
+        && let Ok(secs) = raw.trim().parse::<u64>()
+    {
+        return Duration::from_secs(secs.clamp(1, 60));
+    }
+    Duration::from_secs(1u64 << attempt.min(5))
+}
+
 /// QFEX REST & WebSocket API client for 24x7 market data and zero-leverage paper order routing.
 #[derive(Debug, Clone)]
 pub struct QfexClient {
@@ -124,6 +134,8 @@ pub struct QfexClient {
     base_url: String,
     creds: Option<QfexCredentials>,
     books: Arc<RwLock<HashMap<String, QfexBookSnapshot>>>,
+    last_request_at: Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
+    min_request_spacing: Duration,
 }
 
 impl Default for QfexClient {
@@ -145,7 +157,46 @@ impl QfexClient {
             .user_agent("US-QFEX-Alpha-Momentum-Trader/0.1")
             .build()
             .unwrap_or_else(|_| Client::new());
-        Self { http, base_url, creds: QfexCredentials::from_env(), books: Arc::new(RwLock::new(HashMap::new())) }
+        Self {
+            http,
+            base_url,
+            creds: QfexCredentials::from_env(),
+            books: Arc::new(RwLock::new(HashMap::new())),
+            last_request_at: Arc::new(tokio::sync::Mutex::new(None)),
+            min_request_spacing: Duration::from_secs(1),
+        }
+    }
+
+    async fn pace_request(&self) {
+        let mut guard = self.last_request_at.lock().await;
+        if let Some(prev) = *guard {
+            let elapsed = prev.elapsed();
+            if elapsed < self.min_request_spacing {
+                tokio::time::sleep(self.min_request_spacing - elapsed).await;
+            }
+        }
+        *guard = Some(tokio::time::Instant::now());
+    }
+
+    async fn send_get_with_retry(&self, url: &str, query: &[(&str, &str)]) -> Result<reqwest::Response> {
+        const MAX_RETRIES: u32 = 3;
+        for attempt in 0..=MAX_RETRIES {
+            self.pace_request().await;
+            let mut req = self.http.get(url);
+            if !query.is_empty() {
+                req = req.query(query);
+            }
+            let resp = self.apply_auth(req)?.send().await.with_context(|| format!("QFEX GET {url} failed"))?;
+            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt < MAX_RETRIES {
+                let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok());
+                let wait = parse_retry_after(retry_after, attempt);
+                tracing::warn!(attempt, wait_secs = wait.as_secs(), url, "QFEX 429 rate-limited; backing off");
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            return Ok(resp);
+        }
+        bail!("QFEX GET {url} exhausted retries after 429")
     }
 
     pub fn base_url(&self) -> &str {
@@ -186,14 +237,49 @@ impl QfexClient {
         let value =
             value.ok_or_else(|| last_error.unwrap_or_else(|| anyhow::anyhow!("QFEX instrument list unavailable")))?;
         if let Some(items) = value.get("data").and_then(Value::as_array) {
-            let mut active: Vec<String> = items.iter().filter_map(|item| {
-                let obj = item.as_object()?;
-                (obj.get("status").and_then(Value::as_str) == Some("ACTIVE"))
-                    .then(|| obj.get("symbol").and_then(Value::as_str).map(to_qfex_symbol))?
-            }).collect();
-            active.sort(); active.dedup();
-            let non_stocks = ["CL-USD","NATGAS-USD","GOLD-USD","SILVER-USD","URANIUM-USD","COPPER-USD","US100-USD","US500-USD","NIKKEI-USD","HSI-USD","TAIEX-USD","AUD-USD","EUR-USD","GBP-USD","USD-JPY","XLF-USD","XLE-USD","ASHR-USD","SMH-USD","COPX-USD","TLT-USD","ZROZ-USD","BITU-USD","SOXS-USD","UVXY-USD","FXF-USD","EWZ-USD","NIFTY-USD","BRENT-USD"];
-            let stocks: Vec<String> = active.into_iter().filter(|s| s.ends_with("-USD") && !non_stocks.contains(&s.as_str())).collect();
+            let mut active: Vec<String> = items
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    (obj.get("status").and_then(Value::as_str) == Some("ACTIVE"))
+                        .then(|| obj.get("symbol").and_then(Value::as_str).map(to_qfex_symbol))?
+                })
+                .collect();
+            active.sort();
+            active.dedup();
+            let non_stocks = [
+                "CL-USD",
+                "NATGAS-USD",
+                "GOLD-USD",
+                "SILVER-USD",
+                "URANIUM-USD",
+                "COPPER-USD",
+                "US100-USD",
+                "US500-USD",
+                "NIKKEI-USD",
+                "HSI-USD",
+                "TAIEX-USD",
+                "AUD-USD",
+                "EUR-USD",
+                "GBP-USD",
+                "USD-JPY",
+                "XLF-USD",
+                "XLE-USD",
+                "ASHR-USD",
+                "SMH-USD",
+                "COPX-USD",
+                "TLT-USD",
+                "ZROZ-USD",
+                "BITU-USD",
+                "SOXS-USD",
+                "UVXY-USD",
+                "FXF-USD",
+                "EWZ-USD",
+                "NIFTY-USD",
+                "BRENT-USD",
+            ];
+            let stocks: Vec<String> =
+                active.into_iter().filter(|s| s.ends_with("-USD") && !non_stocks.contains(&s.as_str())).collect();
             tracing::info!(count = stocks.len(), "QFEX ACTIVE single-stock universe fetched");
             return Ok(stocks);
         }
@@ -345,13 +431,12 @@ impl QfexClient {
         let from_dt = to_dt - chrono::Duration::seconds(capped_limit * step_secs);
         let from_iso = from_dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let to_iso = to_dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let req = self.http.get(&url).query(&[
-            ("resolution", resolution),
-            ("fromISO", from_iso.as_str()),
-            ("toISO", to_iso.as_str()),
-        ]);
-        let resp =
-            self.apply_auth(req)?.send().await.with_context(|| format!("QFEX GET /candles failed for {qfex_sym}"))?;
+        let resp = self
+            .send_get_with_retry(
+                &url,
+                &[("resolution", resolution), ("fromISO", from_iso.as_str()), ("toISO", to_iso.as_str())],
+            )
+            .await?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -750,5 +835,23 @@ mod tests {
         let snap = guard.get("NVDA-USD").unwrap();
         assert_eq!(snap.bids.len(), 2, "bbo must not wipe level2 depth");
         assert!((snap.mid - 151.71).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parse_retry_after_and_exponential_backoff() {
+        assert_eq!(parse_retry_after(Some("7"), 0), Duration::from_secs(7));
+        assert_eq!(parse_retry_after(Some("120"), 0), Duration::from_secs(60));
+        assert_eq!(parse_retry_after(None, 0), Duration::from_secs(1));
+        assert_eq!(parse_retry_after(None, 1), Duration::from_secs(2));
+        assert_eq!(parse_retry_after(None, 2), Duration::from_secs(4));
+    }
+
+    #[tokio::test]
+    async fn qfex_one_second_request_pacing() {
+        let client = QfexClient::new();
+        let t0 = tokio::time::Instant::now();
+        client.pace_request().await;
+        client.pace_request().await;
+        assert!(t0.elapsed() >= Duration::from_millis(950));
     }
 }

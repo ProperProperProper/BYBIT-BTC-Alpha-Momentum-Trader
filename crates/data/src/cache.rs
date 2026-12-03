@@ -32,7 +32,11 @@ impl BarCache {
             ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS qfex_symbols (
                 symbol TEXT PRIMARY KEY, status TEXT NOT NULL, fetched_at INTEGER NOT NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS active_universe (
+                symbol TEXT PRIMARY KEY,
+                updated_ts INTEGER NOT NULL
+            ) WITHOUT ROWID;",
         )?;
         Ok(Self { conn })
     }
@@ -40,7 +44,12 @@ impl BarCache {
     pub fn replace_qfex_symbols(&mut self, symbols: &[String], fetched_at: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM qfex_symbols", [])?;
-        for symbol in symbols { tx.execute("INSERT INTO qfex_symbols(symbol,status,fetched_at) VALUES (?1,'ACTIVE',?2)", params![symbol, fetched_at])?; }
+        for symbol in symbols {
+            tx.execute(
+                "INSERT INTO qfex_symbols(symbol,status,fetched_at) VALUES (?1,'ACTIVE',?2)",
+                params![symbol, fetched_at],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -73,6 +82,57 @@ impl BarCache {
             .collect::<rusqlite::Result<_>>()?;
         bars.reverse();
         Ok(bars)
+    }
+
+    /// Persists the active QFEX single-stock universe in SQLite, excluding legacy/unlisted tickers (`ANT`, `OMH`).
+    pub fn save_active_universe(&mut self, symbols: &[String]) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM active_universe", [])?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT INTO active_universe (symbol, updated_ts) VALUES (?1, ?2)
+                 ON CONFLICT (symbol) DO UPDATE SET updated_ts = excluded.updated_ts",
+            )?;
+            for sym in symbols {
+                let norm = crate::qfex::to_qfex_symbol(sym);
+                if norm == "ANT-USD" || norm == "OMH-USD" {
+                    continue;
+                }
+                st.execute(params![norm, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Loads the persisted active QFEX universe from SQLite, excluding `ANT-USD` and `OMH-USD`.
+    pub fn load_active_universe(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare_cached("SELECT symbol FROM active_universe ORDER BY symbol ASC")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows.flatten() {
+            let norm = crate::qfex::to_qfex_symbol(&r);
+            if norm != "ANT-USD" && norm != "OMH-USD" && !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod universe_tests {
+    use super::*;
+
+    #[test]
+    fn active_universe_persists_and_excludes_ant_omh() {
+        let mut cache = BarCache::open_in_memory().unwrap();
+        cache
+            .save_active_universe(&["NVDA-USD".into(), "ANT-USD".into(), "OMH-USD".into(), "MRNA-USD".into()])
+            .unwrap();
+        let loaded = cache.load_active_universe().unwrap();
+        assert_eq!(loaded, vec!["MRNA-USD".to_string(), "NVDA-USD".to_string()]);
     }
 }
 

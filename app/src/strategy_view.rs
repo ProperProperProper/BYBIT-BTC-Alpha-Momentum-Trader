@@ -35,7 +35,6 @@ pub struct StrategyPaneState {
     pub agent_report: Option<AgentReportResult>,
     pub agent_running: bool,
     pub agent_rx: AgentRxHandle,
-    pub last_agent_bar_time: Option<i64>,
     pub status_message: String,
     pub qfex_public_key: String,
     pub qfex_secret_key: String,
@@ -132,7 +131,6 @@ impl StrategyPaneState {
             agent_report: None,
             agent_running: false,
             agent_rx: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            last_agent_bar_time: None,
             status_message: format!("AI Strategy Lab Active · {INTERVALS_LABEL} from QFEX 1m for {active_symbol}"),
             qfex_public_key: std::env::var("QFEX_API_KEY").unwrap_or_default(),
             qfex_secret_key: std::env::var("QFEX_API_SECRET").unwrap_or_default(),
@@ -358,10 +356,9 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 let manual_trigger = ui
                     .add_enabled(!state.agent_running, egui::Button::new(RichText::new(agent_btn).color(amber())))
                     .clicked();
-                let mut auto_trigger = false;
                 // AI agents are never triggered by fetches, candles, or backtests.
-                // They are invoked only from the BUY/SELL signal decision path.
-                if manual_trigger || auto_trigger {
+                // They are invoked only from the BUY/SELL signal decision path (or manual click).
+                if manual_trigger {
                     state.agent_running = true;
                     state.agent_report = None;
                     let sym = state.symbol.clone();
@@ -501,11 +498,23 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     state.status_message = format!("Running {INTERVALS_LABEL} backtest & optimization for {}...", state.symbol);
                     state.runner.trigger_backtest();
                 }
-                if ui.button("🌐 Fetch QFEX Symbols & Test All").on_hover_text("Fetch the authenticated QFEX single-stock universe, test every symbol, and retain the top six at >=79% win rate").clicked() {
+                if ui.button("🌐 Fetch QFEX Symbols & Test All").on_hover_text("Fetch the authenticated QFEX single-stock universe, test every symbol, and retain the top six").clicked() {
                     state.status_message = "Fetching the QFEX single-stock universe and testing every symbol...".to_string();
-                    state.runner.trigger_backtest();
+                    state.runner.trigger_discover_universe();
                 }
             });
+            ui.label(RichText::new(format!(
+                "Fetch: {} · Active Symbols: {} · Ingestion: {} · Cycle: {}",
+                snap.fetch_status, snap.active_universe_count, snap.candle_ingestion_progress, snap.backtest_cycle_status
+            )).font(mono(10.0)).color(text()));
+            if !snap.top_six_candidates.is_empty() {
+                let top_str: Vec<String> = snap
+                    .top_six_candidates
+                    .iter()
+                    .map(|r| format!("{} ({} {:.1}% WR / {:+.2}%)", r.symbol, format_interval_label(r.interval), r.win_rate, r.total_return_pct))
+                    .collect();
+                ui.label(RichText::new(format!("Top-6 Candidates: {}", top_str.join(" · "))).font(mono(10.0)).color(up()));
+            }
             ui.label(RichText::new(format!("Status: {}", state.bot.status_message)).font(mono(10.0)).color(muted()));
         });
 
