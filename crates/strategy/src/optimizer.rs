@@ -62,12 +62,65 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     aggregated
 }
 
-/// Runs a research interval sweep across 1m..10m intervals using aggregated bars.
+/// Supported research/live strategy timeframes in minutes (`1m..=9m` plus `60` = `1h`).
+pub const STRATEGY_INTERVALS: [usize; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 60];
+
+/// Normalizes a strategy interval to a supported value (`1..=9` minutes or `60` for `1h`).
+pub fn normalize_strategy_interval(interval: usize) -> usize {
+    if interval >= 30 { 60 } else { interval.clamp(1, 9) }
+}
+
+/// Formats a strategy interval for display (`60` -> `"1h"`, `1..=9` -> `"Nm"`).
+pub fn format_interval_label(interval: usize) -> String {
+    let iv = normalize_strategy_interval(interval);
+    if iv == 60 { "1h".to_string() } else { format!("{iv}m") }
+}
+
+/// Merges two OHLCV bar series chronologically by timestamp, letting `overlay` overwrite matching bars.
+pub fn merge_bar_series(base: &[Bar], overlay: &[Bar]) -> Vec<Bar> {
+    let mut merged = base.to_vec();
+    for bar in overlay {
+        if let Some(existing) = merged.iter_mut().find(|b| b.ts == bar.ts) {
+            *existing = *bar;
+        } else {
+            merged.push(*bar);
+        }
+    }
+    merged.sort_by_key(|b| b.ts);
+    merged
+}
+
+/// Resolves bars for `interval`: `1h` (`60`) prefers native/cached `bars_1h` updated with aggregated `bars_1m`.
+pub fn resolve_interval_bars(bars_1m: &[Bar], bars_1h: Option<&[Bar]>, interval: usize) -> Vec<Bar> {
+    let iv = normalize_strategy_interval(interval);
+    let agg = aggregate_bars(bars_1m, iv);
+    if iv == 60
+        && let Some(hourly) = bars_1h
+        && !hourly.is_empty()
+    {
+        return merge_bar_series(hourly, &agg);
+    }
+    agg
+}
+
+/// Runs a research interval sweep across `1m..9m` and `1h` (`60m`) intervals.
 /// Distributes execution across multiple Apple Silicon E-cores using scoped parallel workers
 /// with Darwin background QoS to prevent single-core hotspots, thermal throttling, and fan spin-up.
 pub fn run_interval_sweep(
     symbol: &str,
     bars_1m: &[Bar],
+    intervals: &[usize],
+    params: &StrategyParams,
+    capital: f64,
+) -> Vec<BacktestResult> {
+    run_interval_sweep_with_hourly(symbol, bars_1m, None, intervals, params, capital)
+}
+
+/// Runs a research interval sweep across `1m..9m` and `1h` (`60m`), using native `bars_1h` when present.
+pub fn run_interval_sweep_with_hourly(
+    symbol: &str,
+    bars_1m: &[Bar],
+    bars_1h: Option<&[Bar]>,
     intervals: &[usize],
     params: &StrategyParams,
     capital: f64,
@@ -98,9 +151,10 @@ pub fn run_interval_sweep(
                 crate::governor::apply_cooling_qos();
 
                 let mut partial = Vec::new();
-                for &interval in &group {
-                    let aggregated = aggregate_bars(bars_1m, interval);
-                    let res = run_backtest(symbol, interval, &aggregated, params, capital, 0.95, 2.0, 0.0);
+                for &raw_interval in &group {
+                    let interval = normalize_strategy_interval(raw_interval);
+                    let eval_bars = resolve_interval_bars(bars_1m, bars_1h, interval);
+                    let res = run_backtest(symbol, interval, &eval_bars, params, capital, 0.95, 2.0, 0.0);
                     partial.push(res);
                     crate::governor::pace_for_cooling(thermal);
                 }
@@ -412,7 +466,22 @@ pub fn generate_ranked_proposals_with_dir(
     count: usize,
     data_dir: Option<&std::path::Path>,
 ) -> Vec<StrategyParams> {
-    let eval_bars = aggregate_bars(bars_1m, interval.clamp(1, 9));
+    generate_ranked_proposals_with_history(symbol, bars_1m, None, interval, base, count, data_dir)
+}
+
+/// Generates and ranks candidate parameter sets for `interval` (`1..=9` or `60`=`1h`),
+/// preferring cached/fetched `bars_1h` when evaluating `1h`.
+pub fn generate_ranked_proposals_with_history(
+    symbol: &str,
+    bars_1m: &[Bar],
+    bars_1h: Option<&[Bar]>,
+    interval: usize,
+    base: &StrategyParams,
+    count: usize,
+    data_dir: Option<&std::path::Path>,
+) -> Vec<StrategyParams> {
+    let iv = normalize_strategy_interval(interval);
+    let eval_bars = resolve_interval_bars(bars_1m, bars_1h, iv);
     let fold_bounds: Vec<(usize, Option<usize>)> = if eval_bars.len() >= 75 {
         let pts = [30usize, 44, 58, 72, 86, 100].into_iter().map(|p| (eval_bars.len() * p) / 100).collect::<Vec<_>>();
         pts.windows(2).map(|w| (w[0], (w[1] < eval_bars.len()).then_some(w[1]))).collect()
@@ -438,7 +507,7 @@ pub fn generate_ranked_proposals_with_dir(
                 train_slice,
                 jepa.as_ref(),
                 base,
-                "Strategy Lab multi-fold walk-forward",
+                &format!("Strategy Lab {} multi-fold walk-forward", format_interval_label(iv)),
                 1800,
             );
             seeds
@@ -461,7 +530,7 @@ pub fn generate_ranked_proposals_with_dir(
                     let end_ts = end_idx_opt.map(|ei| eval_bars[ei].ts);
                     let f = run_backtest_range_with_jepa_mask(
                         symbol,
-                        interval.clamp(1, 9),
+                        iv,
                         &eval_bars,
                         &cand,
                         running_cap,
@@ -475,11 +544,11 @@ pub fn generate_ranked_proposals_with_dir(
                     running_cap = f.ending_equity.max(0.01);
                     folds.push(f);
                 }
-                stitch_walk_forward_results(symbol, interval.clamp(1, 9), &cand, DEFAULT_TESTING_BALANCE, &folds)
+                stitch_walk_forward_results(symbol, iv, &cand, DEFAULT_TESTING_BALANCE, &folds)
             } else {
                 run_backtest_windowed_with_jepa_mask(
                     symbol,
-                    interval.clamp(1, 9),
+                    iv,
                     &eval_bars,
                     &cand,
                     DEFAULT_TESTING_BALANCE,

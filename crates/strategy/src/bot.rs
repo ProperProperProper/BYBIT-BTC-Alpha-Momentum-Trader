@@ -8,7 +8,10 @@ use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperPosition, SignalAlert, SignalAlertType,
     StrategyParams, SymbolPaperConfig, Trade,
 };
-use crate::optimizer::{aggregate_bars, generate_jepa_informed_candidates};
+use crate::optimizer::{
+    STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates, merge_bar_series,
+    normalize_strategy_interval, resolve_interval_bars,
+};
 use crate::storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system};
 use anyhow::{Result, bail};
 use std::collections::HashMap;
@@ -121,6 +124,8 @@ pub struct PaperTradingBot {
     pub last_alerted_bar_time: HashMap<String, i64>,
     /// Accumulated 1-minute candle history per symbol (seeded with 1,000 candles, appending new ones).
     pub candle_history: HashMap<String, Vec<Bar>>,
+    /// Accumulated 1-hour candle history per symbol (fetched natively via QFEX 1HOUR / Yahoo 1h).
+    pub candle_history_1h: HashMap<String, Vec<Bar>>,
     last_saved_1m_sig: HashMap<String, (i64, u64, u64)>,
     /// Unix timestamp (seconds) when the last backtest/optimization completed (re-runs every 60 min).
     pub last_backtest_completed_ts: Option<i64>,
@@ -160,6 +165,7 @@ impl PaperTradingBot {
             last_traded_bar_time: HashMap::new(),
             last_alerted_bar_time: HashMap::new(),
             candle_history: HashMap::new(),
+            candle_history_1h: HashMap::new(),
             last_saved_1m_sig: HashMap::new(),
             last_backtest_completed_ts: None,
             status_message: "Initialized".to_string(),
@@ -190,6 +196,16 @@ impl PaperTradingBot {
         self.yahoo.history(&us_ticker, Timeframe::M1, None, limit).await.unwrap_or_default()
     }
 
+    async fn fetch_1h_with_fallback(&self, sym: &str, limit: usize) -> Vec<Bar> {
+        let qfex_bars = self.qfex.fetch_hourly_history(sym, limit).await.unwrap_or_default();
+        if qfex_bars.len() >= 40 {
+            return qfex_bars;
+        }
+        let us_ticker = tr_data::from_qfex_symbol(sym);
+        let yahoo_bars = self.yahoo.history(&us_ticker, Timeframe::H1, None, limit).await.unwrap_or_default();
+        if qfex_bars.is_empty() { yahoo_bars } else { merge_bar_series(&yahoo_bars, &qfex_bars) }
+    }
+
     async fn fetch_last_price_with_fallback(&self, sym: &str) -> Result<f64> {
         if let Ok(px) = self.qfex.fetch_last_price(sym).await
             && px.is_finite()
@@ -208,19 +224,40 @@ impl PaperTradingBot {
         bail!("No QFEX or US equity quote available for {sym}")
     }
 
+    fn merge_candles_map(map: &mut HashMap<String, Vec<Bar>>, symbol: &str, new_bars: Vec<Bar>) -> Vec<Bar> {
+        let merged = {
+            let entry = map.entry(symbol.to_string()).or_default();
+            merge_bar_series(entry, &new_bars)
+        };
+        map.insert(symbol.to_string(), merged.clone());
+        merged
+    }
+
     /// Merges newly fetched candles into the accumulated `candle_history` for `symbol`,
     /// preserving all historical bars and appending/updating newer ones by timestamp.
     fn merge_candles(&mut self, symbol: &str, new_bars: Vec<Bar>) -> Vec<Bar> {
-        let entry = self.candle_history.entry(symbol.to_string()).or_default();
-        for bar in new_bars {
-            if let Some(existing) = entry.iter_mut().find(|b| b.ts == bar.ts) {
-                *existing = bar;
-            } else {
-                entry.push(bar);
-            }
+        Self::merge_candles_map(&mut self.candle_history, symbol, new_bars)
+    }
+
+    fn merge_candles_1h(&mut self, symbol: &str, new_bars: Vec<Bar>) -> Vec<Bar> {
+        Self::merge_candles_map(&mut self.candle_history_1h, symbol, new_bars)
+    }
+
+    fn load_effective_1h_bars(&self, symbol: &str, bars_1m: &[Bar]) -> Vec<Bar> {
+        let norm = tr_data::to_qfex_symbol(symbol);
+        let mem = self.candle_history_1h.get(&norm).or_else(|| self.candle_history_1h.get(symbol));
+        if let Some(h) = mem
+            && !h.is_empty()
+        {
+            return resolve_interval_bars(bars_1m, Some(h), 60);
         }
-        entry.sort_by_key(|b| b.ts);
-        entry.clone()
+        if let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+            && let Ok(db_1h) = cache.load(&norm, Timeframe::H1, 5000)
+            && !db_1h.is_empty()
+        {
+            return resolve_interval_bars(bars_1m, Some(&db_1h), 60);
+        }
+        aggregate_bars(bars_1m, 60)
     }
 
     fn state_path(&self) -> PathBuf {
@@ -275,7 +312,7 @@ impl PaperTradingBot {
             bail!("unsupported paper state version {}", state.version);
         }
         self.active_symbol = tr_data::to_qfex_symbol(&state.active_symbol);
-        self.active_interval = state.active_interval.clamp(1, 9);
+        self.active_interval = normalize_strategy_interval(state.active_interval);
         self.active_params = state.active_params;
         self.running = state.running;
         self.positions = state.positions;
@@ -328,7 +365,7 @@ impl PaperTradingBot {
         let sys = load_trading_system(&self.config_root)?;
         self.active_symbol = tr_data::to_qfex_symbol(&sys.active_symbol);
         let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
-        self.active_interval = strat.interval.clamp(1, 9);
+        self.active_interval = normalize_strategy_interval(strat.interval);
         self.active_params = strat.params;
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
@@ -336,7 +373,8 @@ impl PaperTradingBot {
         } else {
             "Flat".to_string()
         };
-        self.status_message = format!("Active: {} ({}m, {})", self.active_symbol, self.active_interval, pos_str);
+        let iv_lbl = format_interval_label(self.active_interval);
+        self.status_message = format!("Active: {} ({}, {})", self.active_symbol, iv_lbl, pos_str);
         Ok(())
     }
 
@@ -358,7 +396,7 @@ impl PaperTradingBot {
             let _ = save_trading_system(&self.config_root, &sys);
         }
 
-        // Load new symbol strategy or initialize default (5m within 1m..9m)
+        // Load new symbol strategy or initialize default (5m within 1m..9m, 1h)
         let strat = load_symbol_strategy(&self.config_root, &normalized).unwrap_or_else(|_| SymbolPaperConfig {
             symbol: normalized.clone(),
             interval: 5,
@@ -367,7 +405,7 @@ impl PaperTradingBot {
             run_id: format!("{}-INIT", normalized.replace('.', "-")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
-        self.active_interval = strat.interval.clamp(1, 9);
+        self.active_interval = normalize_strategy_interval(strat.interval);
         self.active_params = strat.params;
 
         self.sync_active_projections();
@@ -376,7 +414,8 @@ impl PaperTradingBot {
         } else {
             "Flat".to_string()
         };
-        self.status_message = format!("Switched to {} ({}m, {})", self.active_symbol, self.active_interval, pos_str);
+        let iv_lbl = format_interval_label(self.active_interval);
+        self.status_message = format!("Switched to {} ({}, {})", self.active_symbol, iv_lbl, pos_str);
         self.persist_state()?;
         Ok(())
     }
@@ -388,9 +427,10 @@ impl PaperTradingBot {
             bail!("HARD RULE: Cannot promote strategy for {} while holding an open position in it", symbol);
         }
 
+        let norm_iv = normalize_strategy_interval(interval);
         let config = SymbolPaperConfig {
             symbol: qfex_sym.clone(),
-            interval: interval.clamp(1, 9),
+            interval: norm_iv,
             mode: "PAPER".to_string(),
             params: params.clone(),
             run_id: format!("{}-SWEEP-{}", qfex_sym.replace('.', "-"), chrono::Utc::now().format("%Y%m%d-%H%M%S")),
@@ -403,7 +443,8 @@ impl PaperTradingBot {
             self.active_interval = config.interval;
             self.active_params = params;
             self.sync_active_projections();
-            self.status_message = format!("Promoted new strategy for {} ({}m)", qfex_sym, config.interval);
+            self.status_message =
+                format!("Promoted new strategy for {} ({})", qfex_sym, format_interval_label(config.interval));
         }
         Ok(())
     }
@@ -411,44 +452,61 @@ impl PaperTradingBot {
     /// Executes a causal next-bar/candle-close backtest using QFEX zero-leverage sizing & taker fees.
     pub fn run_backtest(&self, symbol: &str, bars: &[Bar], params: &StrategyParams) -> BacktestResult {
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
-        let iv = self.active_interval.clamp(1, 9);
-        let agg = aggregate_bars(bars, iv);
+        let iv = normalize_strategy_interval(self.active_interval);
+        let bars_1h = if iv == 60 { self.load_effective_1h_bars(symbol, bars) } else { Vec::new() };
+        let agg = resolve_interval_bars(bars, (!bars_1h.is_empty()).then_some(bars_1h.as_slice()), iv);
         let eval_bars = if agg.len() < 10 { bars } else { &agg };
         run_backtest(symbol, iv, eval_bars, params, capital, 0.95, 2.0, 0.0)
     }
 
-    /// Runs autonomous parameter optimization across 1m..9m intervals and bounded candidate parameter sets.
+    fn compute_wf_bounds_ts(eval_bars: &[Bar]) -> Vec<Option<i64>> {
+        let fold_fractions = [30usize, 44, 58, 72, 86, 100];
+        if eval_bars.len() >= 75 {
+            let idxs: Vec<usize> = fold_fractions.iter().map(|&pct| (eval_bars.len() * pct) / 100).collect();
+            idxs.into_iter()
+                .enumerate()
+                .map(|(i, idx)| if i == fold_fractions.len() - 1 { None } else { Some(eval_bars[idx].ts) })
+                .collect()
+        } else if eval_bars.len() >= 35 {
+            let split = ((eval_bars.len() * 65) / 100).max(20).min(eval_bars.len() - 10);
+            vec![Some(eval_bars[split].ts), None]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Runs autonomous parameter optimization across `1m..9m` and `1h` (`60m`) intervals.
     pub fn run_optimization(
         &mut self,
         symbol: &str,
         bars: &[Bar],
         candidate_count: usize,
     ) -> Result<(StrategyParams, BacktestResult)> {
+        let bars_1h = self.load_effective_1h_bars(symbol, bars);
+        self.run_optimization_with_hourly(
+            symbol,
+            bars,
+            (!bars_1h.is_empty()).then_some(bars_1h.as_slice()),
+            candidate_count,
+        )
+    }
+
+    /// Runs autonomous optimization across `1m..9m` and `1h` (`60m`), using native/cached `bars_1h` for `1h`.
+    pub fn run_optimization_with_hourly(
+        &mut self,
+        symbol: &str,
+        bars: &[Bar],
+        bars_1h: Option<&[Bar]>,
+        candidate_count: usize,
+    ) -> Result<(StrategyParams, BacktestResult)> {
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
-        let mut best_interval = self.active_interval.clamp(1, 9);
+        let mut best_interval = normalize_strategy_interval(self.active_interval);
         let mut best_params = self.active_params.clone();
 
-        // Beginning-to-end expanding multi-fold walk-forward validation:
-        // Steps chronologically from post-warmup [30%..100%] in 5 unseen forward folds:
-        // [0..30%)->[30..44%), [0..44%)->[44..58%), [0..58%)->[58..72%), [0..72%)->[72..86%), [0..86%)->[86..100%].
-        // Each fold selects its winner strictly on past data (< fold_start) and grades blindly inside [fold_start, fold_end).
-        let fold_fractions = [30usize, 44, 58, 72, 86, 100];
-        let wf_bounds_ts: Vec<Option<i64>> = if bars.len() >= 100 {
-            let idxs: Vec<usize> = fold_fractions.iter().map(|&pct| (bars.len() * pct) / 100).collect();
-            idxs.into_iter()
-                .enumerate()
-                .map(|(i, idx)| if i == fold_fractions.len() - 1 { None } else { Some(bars[idx].ts) })
-                .collect()
-        } else if bars.len() >= 60 {
-            let split = ((bars.len() * 65) / 100).max(20).min(bars.len() - 10);
-            vec![Some(bars[split].ts), None]
-        } else {
-            Vec::new()
-        };
-        let initial_cutoff_ts = wf_bounds_ts.first().copied().flatten();
-
-        let initial_bars = aggregate_bars(bars, best_interval);
+        let initial_bars = resolve_interval_bars(bars, bars_1h, best_interval);
         let baseline_eval_bars = if initial_bars.len() < 10 { bars } else { &initial_bars };
+        let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars);
+        let initial_cutoff_ts = baseline_wf_bounds.first().copied().flatten();
         let baseline_mask = crate::jepa::evaluate_jepa_causal_mask(baseline_eval_bars);
         let mut best_result = run_backtest_windowed_with_jepa_mask(
             symbol,
@@ -475,9 +533,9 @@ impl PaperTradingBot {
         let jepa_opt = crate::jepa::evaluate_jepa(train_seed_slice);
         let ai_seeds = crate::trading_agents::load_cached_ai_param_seeds(&self.config_root, symbol, 7200);
         let stats_summary = format!(
-            "wf_iv={}m folds={} trades={} wr={:.1}% ret={:+.2}% pf={:.2}",
-            best_interval,
-            wf_bounds_ts.len().saturating_sub(1).max(1),
+            "wf_iv={} folds={} trades={} wr={:.1}% ret={:+.2}% pf={:.2}",
+            format_interval_label(best_interval),
+            baseline_wf_bounds.len().saturating_sub(1).max(1),
             best_result.total_trades,
             best_result.win_rate,
             best_result.total_return_pct,
@@ -492,24 +550,42 @@ impl PaperTradingBot {
             &stats_summary,
             1800,
         );
-        let candidates = generate_jepa_informed_candidates(count, &self.active_params, jepa_opt.as_ref(), &ai_seeds);
-        let intervals = [1usize, 2, 3, 4, 5, 6, 7, 8, 9];
+        let base_candidates =
+            generate_jepa_informed_candidates(count, &self.active_params, jepa_opt.as_ref(), &ai_seeds);
         let mut any_interval_evaluated = false;
 
-        for &iv in &intervals {
-            let eval_bars = aggregate_bars(bars, iv);
+        for &iv in &STRATEGY_INTERVALS {
+            let eval_bars = resolve_interval_bars(bars, bars_1h, iv);
             if eval_bars.len() < 10 {
                 continue;
             }
             any_interval_evaluated = true;
+            let iv_wf_bounds = Self::compute_wf_bounds_ts(&eval_bars);
             let eval_jepa_mask = crate::jepa::evaluate_jepa_causal_mask(&eval_bars);
 
-            if wf_bounds_ts.len() >= 2 && eval_bars.len() >= 40 {
-                let mut fold_results = Vec::with_capacity(wf_bounds_ts.len() - 1);
+            // Recompute per-interval JEPA forecast on `1h` so hourly regime bias reflects hourly structure cleanly
+            let interval_candidates;
+            let candidates = if iv == 60 {
+                let cut = iv_wf_bounds
+                    .first()
+                    .copied()
+                    .flatten()
+                    .map_or(eval_bars.len(), |ts| eval_bars.partition_point(|b| b.ts < ts));
+                let warmup = if cut >= 6 { &eval_bars[..cut] } else { &eval_bars };
+                let hourly_jepa = crate::jepa::evaluate_jepa(warmup);
+                interval_candidates =
+                    generate_jepa_informed_candidates(count, &self.active_params, hourly_jepa.as_ref(), &ai_seeds);
+                &interval_candidates
+            } else {
+                &base_candidates
+            };
+
+            if iv_wf_bounds.len() >= 2 && eval_bars.len() >= 35 {
+                let mut fold_results = Vec::with_capacity(iv_wf_bounds.len() - 1);
                 let mut running_cap = capital;
                 let mut latest_fold_params = self.active_params.clone();
 
-                for pair in wf_bounds_ts.windows(2) {
+                for pair in iv_wf_bounds.windows(2) {
                     let Some(start_ts) = pair[0] else { continue };
                     let end_ts = pair[1];
                     let train_count = eval_bars.partition_point(|b| b.ts < start_ts);
@@ -524,7 +600,7 @@ impl PaperTradingBot {
                     let mut best_in_sample_score = f64::NEG_INFINITY;
                     let mut best_in_sample_qual = false;
 
-                    for cand in &candidates {
+                    for cand in candidates {
                         let tr_res = run_backtest_with_jepa_mask(
                             symbol, iv, train_bars, cand, capital, 0.95, 2.0, 0.0, train_mask,
                         );
@@ -577,7 +653,7 @@ impl PaperTradingBot {
             }
 
             // Fallback only for very short bar slices
-            for cand in &candidates {
+            for cand in candidates {
                 let res =
                     run_backtest_with_jepa_mask(symbol, iv, &eval_bars, cand, capital, 0.95, 2.0, 0.0, &eval_jepa_mask);
                 if res.total_trades >= 3 {
@@ -596,7 +672,7 @@ impl PaperTradingBot {
 
         if !any_interval_evaluated && !bars.is_empty() {
             let eval_jepa_mask = crate::jepa::evaluate_jepa_causal_mask(bars);
-            for cand in &candidates {
+            for cand in &base_candidates {
                 let res = run_backtest_with_jepa_mask(
                     symbol,
                     best_interval,
@@ -657,14 +733,16 @@ impl PaperTradingBot {
             }
         }
 
-        let agg_bars = aggregate_bars(bars, result.interval);
+        let h1_bars = if result.interval == 60 { self.load_effective_1h_bars(symbol, bars) } else { Vec::new() };
+        let agg_bars =
+            resolve_interval_bars(bars, (!h1_bars.is_empty()).then_some(h1_bars.as_slice()), result.interval);
         let jepa_tag = crate::jepa::evaluate_jepa_with_dir(&agg_bars, Some(&self.config_root), symbol)
             .map(|j| format!(" | JEPA: {} ({:.0}%)", j.direction, j.confidence * 100.0))
             .unwrap_or_default();
         self.status_message = format!(
-            "🤖 Bot auto-optimized {} ({}m) [QUALIFIED]: Win Rate {:.1}%, Return {:+.2}%, PF {:.2} (TP: {:.1}%, SL: {:.1}%){}",
+            "🤖 Bot auto-optimized {} ({}) [QUALIFIED]: Win Rate {:.1}%, Return {:+.2}%, PF {:.2} (TP: {:.1}%, SL: {:.1}%){}",
             symbol,
-            result.interval,
+            format_interval_label(result.interval),
             result.win_rate,
             result.total_return_pct,
             result.profit_factor,
@@ -765,6 +843,9 @@ impl PaperTradingBot {
             (8, Timeframe::M8),
             (9, Timeframe::M9),
         ];
+        let norm = tr_data::to_qfex_symbol(sym);
+        let hourly =
+            self.candle_history_1h.get(&norm).or_else(|| self.candle_history_1h.get(sym)).cloned().unwrap_or_default();
         if let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
             for (iv, tf) in tfs {
                 let agg = aggregate_bars(accumulated, iv);
@@ -774,23 +855,47 @@ impl PaperTradingBot {
                 };
                 let _ = cache.store(sym, tf, slice);
             }
+            let eff_1h = resolve_interval_bars(accumulated, (!hourly.is_empty()).then_some(hourly.as_slice()), 60);
+            if !eff_1h.is_empty() {
+                let slice = match tail_limit {
+                    Some(n) => &eff_1h[eff_1h.len().saturating_sub(n)..],
+                    None => eff_1h.as_slice(),
+                };
+                let _ = cache.store(sym, Timeframe::H1, slice);
+            }
             self.last_saved_1m_sig.insert(sym.to_string(), sig);
         }
     }
 
-    fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>) {
-        // Load existing DB candles first so optimization always tests full DB + new QFEX candles.
-        if let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
-            && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
-            && !db_bars.is_empty()
-        {
-            self.merge_candles(sym, db_bars);
+    fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>, bars_1h: Vec<Bar>) {
+        // Load existing DB candles first (both 1m and 1h) so optimization always tests full DB + fresh pulls.
+        if let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
+            if let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
+                && !db_bars.is_empty()
+            {
+                self.merge_candles(sym, db_bars);
+            }
+            if let Ok(db_1h) = cache.load(sym, Timeframe::H1, 5000)
+                && !db_1h.is_empty()
+            {
+                self.merge_candles_1h(sym, db_1h);
+            }
+        }
+        if !bars_1h.is_empty() {
+            self.merge_candles_1h(sym, bars_1h);
         }
         let accumulated = self.merge_candles(sym, bars_1m);
-        if accumulated.is_empty() {
+        let has_hourly = !self.candle_history_1h.get(sym).is_none_or(|v| v.is_empty());
+        if accumulated.is_empty() && !has_hourly {
             return;
         }
-        self.persist_all_intervals(sym, &accumulated, None);
+        if !accumulated.is_empty() {
+            self.persist_all_intervals(sym, &accumulated, None);
+        } else if let Some(h1) = self.candle_history_1h.get(sym)
+            && let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+        {
+            let _ = cache.store(sym, Timeframe::H1, h1);
+        }
         if !self.has_open_position(sym) {
             let prev_interval = self.active_interval;
             let prev_params = self.active_params.clone();
@@ -826,7 +931,8 @@ impl PaperTradingBot {
             }
             for sym in sweep_symbols {
                 let bars_1m = self.fetch_1m_with_fallback(&sym, 1000).await;
-                self.process_sweep_symbol(&sym, &active_norm, bars_1m);
+                let bars_1h = self.fetch_1h_with_fallback(&sym, 1000).await;
+                self.process_sweep_symbol(&sym, &active_norm, bars_1m, bars_1h);
             }
             self.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
             let _ = self.persist_state();
@@ -870,17 +976,22 @@ impl PaperTradingBot {
             }
 
             let (strat_interval, strat_params) = if sym == active_norm {
-                (self.active_interval.clamp(1, 9), self.active_params.clone())
+                (normalize_strategy_interval(self.active_interval), self.active_params.clone())
             } else if let Ok(s) = load_symbol_strategy(&self.config_root, &sym) {
-                (s.interval.clamp(1, 9), s.params)
+                (normalize_strategy_interval(s.interval), s.params)
             } else {
                 (5, StrategyParams::default())
             };
+            let strat_iv_label = format_interval_label(strat_interval);
 
             let bars_1m = self.fetch_1m_with_fallback(&sym, 1000).await;
             let accumulated = self.merge_candles(&sym, bars_1m);
             self.persist_all_intervals(&sym, &accumulated, Some(32));
-            let bars = aggregate_bars(&accumulated, strat_interval);
+            let bars = if strat_interval == 60 {
+                self.load_effective_1h_bars(&sym, &accumulated)
+            } else {
+                aggregate_bars(&accumulated, strat_interval)
+            };
             if bars.is_empty() {
                 continue;
             }
@@ -959,15 +1070,15 @@ impl PaperTradingBot {
                     publish_remote_alert(&alert);
 
                     let notif_title = format!("🚨 QFEX SELL SIGNAL: {}", sym);
-                    let notif_sub = format!("QFEX 24x7 Paper · Zero Leverage ({}m)", strat_interval);
+                    let notif_sub = format!("QFEX 24x7 Paper · Zero Leverage ({})", strat_iv_label);
                     let notif_body = format!(
                         "ENTRY: ${:.2} -> EXIT: ${:.2} USD | PnL: ${:+.2} ({:+.2}%) | {}",
                         pos.entry_price, exit_price, net, return_pct, reason
                     );
                     tr_macos::send_desktop_notification(&notif_title, &notif_sub, &notif_body, Some("Sosumi"));
                     let modal_body = format!(
-                        "🔴 QFEX SELL SIGNAL TRIGGERED\n\n• Symbol: {}\n• ENTRY PRICE: ${:.2} USD\n• EXIT PRICE: ${:.2} USD\n• Net PnL: ${:+.2} ({:+.2}%)\n• Reason: {}\n• Execution: QFEX 24x7 Zero-Leverage ({}m)",
-                        sym, pos.entry_price, exit_price, net, return_pct, reason, strat_interval
+                        "🔴 QFEX SELL SIGNAL TRIGGERED\n\n• Symbol: {}\n• ENTRY PRICE: ${:.2} USD\n• EXIT PRICE: ${:.2} USD\n• Net PnL: ${:+.2} ({:+.2}%)\n• Reason: {}\n• Execution: QFEX 24x7 Zero-Leverage ({})",
+                        sym, pos.entry_price, exit_price, net, return_pct, reason, strat_iv_label
                     );
                     tr_macos::show_system_modal_alert(&notif_title, &modal_body, false);
                     tr_macos::play_loud_alarm_sequence(false);
@@ -1024,11 +1135,11 @@ impl PaperTradingBot {
                     })
                     .unwrap_or_else(|| "JEPA: N/A".to_string());
                 let bg_ctx = format!(
-                    "Strategy: DRBT-Grid | Symbol: {} | Interval: {}m | Phase: {:?}\n\
+                    "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Phase: {:?}\n\
                      Params: lookback={}, intervals={}, SL={:.1}%, TP={:.1}%, TrailAct={:.1}%, TrailStop={:.1}%\n\
-                     {}\nRecent {}m Bars: {}\nLastPx: {:.2}",
+                     {}\nRecent {} Bars: {}\nLastPx: {:.2}",
                     sym,
-                    strat_interval,
+                    strat_iv_label,
                     self.session_phase,
                     strat_params.grid_lookback,
                     strat_params.grid_intervals,
@@ -1037,7 +1148,7 @@ impl PaperTradingBot {
                     strat_params.trailing_activation_pct * 100.0,
                     strat_params.trailing_stop_pct * 100.0,
                     jepa_ctx,
-                    strat_interval,
+                    strat_iv_label,
                     candles_ctx,
                     current_price
                 );
@@ -1048,7 +1159,7 @@ impl PaperTradingBot {
                     &bars,
                     jepa_forecast.as_ref(),
                     &strat_params,
-                    &format!("live_iv={}m last_px={:.2}", strat_interval, current_price),
+                    &format!("live_iv={} last_px={:.2}", strat_iv_label, current_price),
                     1800,
                 );
 
@@ -1131,15 +1242,15 @@ impl PaperTradingBot {
                             publish_remote_alert(&alert);
 
                             let notif_title = format!("🚨 QFEX BUY SIGNAL: {}", sym);
-                            let notif_sub = format!("QFEX 24x7 Paper · Zero Leverage ({}m)", strat_interval);
+                            let notif_sub = format!("QFEX 24x7 Paper · Zero Leverage ({})", strat_iv_label);
                             let notif_body = format!(
                                 "ENTRY PRICE: ${:.2} USD | Qty: {:.3} shs | Notional: ${:.2} USD | {}",
                                 entry_price, qty, notional, sig.entry_mode
                             );
                             tr_macos::send_desktop_notification(&notif_title, &notif_sub, &notif_body, Some("Hero"));
                             let modal_body = format!(
-                                "🟢 QFEX BUY SIGNAL TRIGGERED\n\n• Symbol: {}\n• ENTRY PRICE: ${:.2} USD\n• Sized Quantity: {:.3} shares\n• Total Notional: ${:.2} USD\n• Reason: {}\n• Execution: QFEX 24x7 Zero-Leverage ({}m)",
-                                sym, entry_price, qty, notional, sig.entry_mode, strat_interval
+                                "🟢 QFEX BUY SIGNAL TRIGGERED\n\n• Symbol: {}\n• ENTRY PRICE: ${:.2} USD\n• Sized Quantity: {:.3} shares\n• Total Notional: ${:.2} USD\n• Reason: {}\n• Execution: QFEX 24x7 Zero-Leverage ({})",
+                                sym, entry_price, qty, notional, sig.entry_mode, strat_iv_label
                             );
                             tr_macos::show_system_modal_alert(&notif_title, &modal_body, true);
                             tr_macos::play_loud_alarm_sequence(true);
@@ -1425,17 +1536,23 @@ mod tests {
         assert_eq!(res.symbol, "MRNA-USD");
         assert!(res.ending_equity > 0.0);
 
-        // 2. Bot runs 1m..9m beginning-to-end expanding multi-fold walk-forward optimization
+        // 2. Bot runs 1m..9m + 1h beginning-to-end expanding multi-fold walk-forward optimization
         let (_winning_params, opt_res) = bot.run_optimization("MRNA-USD", &bars, 16).unwrap();
         assert_eq!(opt_res.symbol, "MRNA-USD");
-        assert!((1..=9).contains(&bot.active_interval));
-        let oos_cutoff = bars[(bars.len() * 30) / 100].ts;
-        let mut prev_entry_ts = 0_i64;
-        for tr in &opt_res.trades {
-            let entry_ts: i64 = tr.entry_time.parse().unwrap();
-            assert!(entry_ts >= oos_cutoff, "Walk-forward winner reported pre-warmup trade: {entry_ts} < {oos_cutoff}");
-            assert!(entry_ts >= prev_entry_ts, "Stitched walk-forward trades must be chronological");
-            prev_entry_ts = entry_ts;
+        assert!(STRATEGY_INTERVALS.contains(&bot.active_interval));
+        let eval_bars = resolve_interval_bars(&bars, None, opt_res.interval);
+        if eval_bars.len() >= 35 {
+            let oos_cutoff = eval_bars[(eval_bars.len() * 30) / 100].ts;
+            let mut prev_entry_ts = 0_i64;
+            for tr in &opt_res.trades {
+                let entry_ts: i64 = tr.entry_time.parse().unwrap();
+                assert!(
+                    entry_ts >= oos_cutoff,
+                    "Walk-forward winner reported pre-warmup trade: {entry_ts} < {oos_cutoff}"
+                );
+                assert!(entry_ts >= prev_entry_ts, "Stitched walk-forward trades must be chronological");
+                prev_entry_ts = entry_ts;
+            }
         }
 
         // 3. Bot auto-optimizes and promotes (or culls if insufficient trades on synthetic fixture)
@@ -1673,12 +1790,12 @@ mod tests {
         }
 
         // 1. Non-active symbol with strong bars: must NOT clobber active_interval or active_params.
-        bot.process_sweep_symbol("NVDA-USD", "MRNA-USD", up_bars.clone());
+        bot.process_sweep_symbol("NVDA-USD", "MRNA-USD", up_bars.clone(), Vec::new());
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
 
         // 2. Non-active symbol with declining bars: must NOT clobber state or cull active_symbols.
-        bot.process_sweep_symbol("SNDK-USD", "MRNA-USD", down_bars.clone());
+        bot.process_sweep_symbol("SNDK-USD", "MRNA-USD", down_bars.clone(), Vec::new());
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
         let reloaded_sys = load_trading_system(&temp_dir).unwrap();
@@ -1688,7 +1805,7 @@ mod tests {
         );
 
         // 3. Active symbol with declining bars: must preserve active_interval & active_params.
-        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", down_bars);
+        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", down_bars, Vec::new());
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
 
@@ -1704,9 +1821,43 @@ mod tests {
                 trailing_armed: false,
             },
         );
-        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", up_bars);
+        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", up_bars, Vec::new());
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn optimization_supports_1h_interval_and_persists_h1_cache() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tr_bot_1h_test_{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let mut bot = PaperTradingBot::new(temp_dir.clone());
+
+        let base_ts = 1_795_000_000_i64;
+        let mut bars_1h = Vec::new();
+        for i in 0..240 {
+            let phase = ((i % 24) as f64) / 24.0 * std::f64::consts::TAU;
+            let mid = 150.0 + (i as f64) * 0.15 + phase.sin() * 2.5;
+            bars_1h.push(Bar {
+                ts: base_ts + i * 3600,
+                open: mid - 0.5,
+                high: mid + 1.2,
+                low: mid - 1.2,
+                close: mid + 0.6,
+                volume: 10_000.0,
+            });
+        }
+        bot.process_sweep_symbol("NVDA-USD", "NVDA-USD", Vec::new(), bars_1h.clone());
+        let cache = tr_data::BarCache::open(temp_dir.join("bars.sqlite3")).unwrap();
+        let stored_1h = cache.load("NVDA-USD", Timeframe::H1, 500).unwrap();
+        assert_eq!(stored_1h.len(), bars_1h.len());
+        let (_p, res) = bot.run_optimization_with_hourly("NVDA-USD", &[], Some(&bars_1h), 16).unwrap();
+        assert_eq!(res.interval, 60);
+        assert_eq!(format_interval_label(res.interval), "1h");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

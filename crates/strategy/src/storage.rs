@@ -114,7 +114,7 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
         let content = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
         let mut config: SymbolPaperConfig =
             serde_json::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
-        config.interval = config.interval.clamp(1, 9);
+        config.interval = crate::optimizer::normalize_strategy_interval(config.interval);
         Ok(config)
     } else {
         Ok(SymbolPaperConfig {

@@ -165,7 +165,7 @@ impl Default for TradingSystemConfig {
                 "APP-USD".into(),
             ],
             market: "QFEX".to_string(),
-            minute_intervals: vec![1, 2, 3, 4, 5, 6, 7, 8, 9],
+            minute_intervals: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 60],
             mode: "PAPER".to_string(),
             portfolio_allocation: 0.95,
             research_workers: 2,

@@ -3,7 +3,8 @@ use tr_core::{Bar, Timeframe};
 use tr_data::markets::Markets;
 use tr_data::{MarketData, QfexClient, from_qfex_symbol};
 use tr_strategy::{
-    DEFAULT_TESTING_BALANCE, PaperTradingBot, StrategyParams, load_symbol_strategy, load_trading_system, run_backtest,
+    DEFAULT_TESTING_BALANCE, PaperTradingBot, STRATEGY_INTERVALS, StrategyParams, load_symbol_strategy,
+    load_trading_system, run_backtest,
 };
 
 const WATCHLIST: &[&str] = &["MRNA-USD", "ANT-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "OMH-USD", "APP-USD"];
@@ -128,15 +129,15 @@ fn us_qfex_paper_bot_loads_watchlist_and_runs_optimization() {
         let loaded = load_symbol_strategy(&strategies_root, symbol)
             .unwrap_or_else(|e| panic!("missing strategy config for {symbol}: {e}"));
         assert!(
-            (1..=9).contains(&loaded.interval),
-            "strategy interval for {symbol} must be in 1m..=9m, got {}",
+            STRATEGY_INTERVALS.contains(&loaded.interval),
+            "strategy interval for {symbol} must be in 1m..=9m or 1h (60), got {}",
             loaded.interval
         );
     }
 
     let sys = load_trading_system(&workspace_root).expect("load trading_system.json");
     assert_eq!(sys.market, "QFEX");
-    assert_eq!(sys.minute_intervals, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(sys.minute_intervals, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 60]);
     for sym in WATCHLIST {
         assert!(sys.active_symbols.iter().any(|s| s == sym), "missing watchlist symbol {sym} in trading_system.json");
     }
@@ -159,8 +160,8 @@ fn us_qfex_paper_bot_loads_watchlist_and_runs_optimization() {
         bot.total_super_balance
     );
     assert!(
-        (1..=9).contains(&bot.active_interval),
-        "bot active_interval must be in 1m..=9m, got {}",
+        STRATEGY_INTERVALS.contains(&bot.active_interval),
+        "bot active_interval must be in 1m..=9m or 1h (60), got {}",
         bot.active_interval
     );
 
@@ -171,7 +172,7 @@ fn us_qfex_paper_bot_loads_watchlist_and_runs_optimization() {
 
     let (opt_params, opt_res) =
         bot.run_optimization("MRNA-USD", &bars_1m, 24).expect("run_optimization should succeed");
-    assert!((1..=9).contains(&opt_res.interval));
+    assert!(STRATEGY_INTERVALS.contains(&opt_res.interval));
     assert!(opt_params.grid_lookback >= 5);
 
     let _client = QfexClient::new();

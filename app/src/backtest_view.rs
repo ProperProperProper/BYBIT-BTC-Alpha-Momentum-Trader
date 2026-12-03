@@ -37,6 +37,7 @@ impl BacktestPaneState {
                 7 => Timeframe::M7,
                 8 => Timeframe::M8,
                 9 => Timeframe::M9,
+                60 => Timeframe::H1,
                 _ => Timeframe::M5,
             }
         } else {
@@ -46,8 +47,8 @@ impl BacktestPaneState {
         chart.is_backtest_chart = true;
         chart.show_strategy_markers = true;
 
-        let interval = (tf.minutes() as usize).clamp(1, 9);
-        let intv_str = format!("{interval}m");
+        let interval = tr_strategy::normalize_strategy_interval(tf.minutes() as usize);
+        let intv_str = tr_strategy::format_interval_label(interval);
         Self {
             symbol: key,
             interval,
