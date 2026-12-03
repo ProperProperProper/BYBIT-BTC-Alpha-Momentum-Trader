@@ -1,0 +1,18 @@
+{
+  "symbol": "AU.MQG",
+  "interval": 360,
+  "mode": "SIMULATE",
+  "params": {
+    "grid_lookback": 12,
+    "grid_intervals": 6,
+    "entry_mode": "any_grid_cross",
+    "exit_mode": "top_breakdown",
+    "open_delay_minutes": 0,
+    "stop_loss_pct": 0.038,
+    "take_profit_pct": 0.058,
+    "trailing_activation_pct": 0.0,
+    "trailing_stop_pct": 0.0
+  },
+  "run_id": "AU-MQG-MOMENTUM-OPT-20261129",
+  "updated_at": "2026-12-02T21:06:54.401980+00:00"
+}

@@ -1,0 +1,29 @@
+{
+  "active_symbol": "MRNA-USD",
+  "active_symbols": [
+    "MRNA-USD",
+    "ANT-USD",
+    "NVDA-USD",
+    "MU-USD",
+    "SNDK-USD",
+    "OMH-USD",
+    "APP-USD"
+  ],
+  "market": "QFEX",
+  "minute_intervals": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "mode": "PAPER",
+  "leverage": 1.0,
+  "portfolio_allocation": 0.95,
+  "research_workers": 2,
+  "max_cpu_percent": 78.0
+}

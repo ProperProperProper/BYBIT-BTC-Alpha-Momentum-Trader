@@ -1,0 +1,16 @@
+/target
+*.sqlite3
+*.sqlite3-*
+/.env
+# Credentials and secrets: never commit local copies, keys, or tokens.
+/.env*
+*.env
+*.env.*
+secrets/
+*.key
+*.pem
+*.secret
+*token*
+broker*.json
+credentials.json
+

@@ -1,0 +1,18 @@
+{
+  "symbol": "AU.WBC",
+  "interval": 360,
+  "mode": "SIMULATE",
+  "params": {
+    "grid_lookback": 10,
+    "grid_intervals": 2,
+    "entry_mode": "top_breakout",
+    "exit_mode": "bottom_breakdown",
+    "open_delay_minutes": 0,
+    "stop_loss_pct": 0.042,
+    "take_profit_pct": 0.076,
+    "trailing_activation_pct": 0.0,
+    "trailing_stop_pct": 0.0
+  },
+  "run_id": "AU-WBC-MOMENTUM-OPT-20261129",
+  "updated_at": "2026-12-02T21:09:16.671413+00:00"
+}

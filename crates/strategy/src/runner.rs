@@ -1,0 +1,204 @@
+//! Unattended Autonomous Background Paper Trading Runner
+//!
+//! Provides a dedicated asynchronous engine that runs continuous ticking loops
+//! on background threads without blocking user interfaces or synchronous operations.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::bot::PaperTradingBot;
+use crate::model::{MarketSessionPhase, PaperPosition, SignalAlert, StrategyParams, Trade};
+use tr_data::AsxClient;
+
+/// Snapshot of the autonomous bot state for UI rendering and status inspection.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BotSnapshot {
+    pub running: bool,
+    pub active_symbol: String,
+    pub active_interval: usize,
+    pub active_params: StrategyParams,
+    pub session_phase: MarketSessionPhase,
+    pub paper_balance: f64,
+    pub total_super_balance: f64,
+    pub core_super_balance: f64,
+    pub position_qty: f64,
+    pub entry_price: f64,
+    pub peak_price: f64,
+    pub trailing_armed: bool,
+    pub positions: HashMap<String, PaperPosition>,
+    pub trade_history: Vec<Trade>,
+    pub last_alert: Option<SignalAlert>,
+    pub recent_alerts: Vec<SignalAlert>,
+    pub status_message: String,
+    pub last_tick_ts: i64,
+    pub tick_count: u64,
+}
+
+impl BotSnapshot {
+    pub fn from_bot(bot: &PaperTradingBot, tick_count: u64) -> Self {
+        Self {
+            running: bot.running,
+            active_symbol: bot.active_symbol.clone(),
+            active_interval: bot.active_interval,
+            active_params: bot.active_params.clone(),
+            session_phase: bot.session_phase,
+            paper_balance: bot.paper_balance,
+            total_super_balance: bot.total_super_balance,
+            core_super_balance: bot.core_super_balance,
+            position_qty: bot.position_qty,
+            entry_price: bot.entry_price,
+            peak_price: bot.peak_price,
+            trailing_armed: bot.trailing_armed,
+            positions: bot.positions.clone(),
+            trade_history: bot.trade_history.clone(),
+            last_alert: bot.last_alert.clone(),
+            recent_alerts: bot.recent_alerts.clone(),
+            status_message: bot.status_message.clone(),
+            last_tick_ts: chrono::Utc::now().timestamp(),
+            tick_count,
+        }
+    }
+}
+
+/// Commands sent to the background unattended bot runner.
+#[derive(Debug, Clone)]
+pub enum BotCommand {
+    Start,
+    Stop,
+    SwitchSymbol(String),
+    PromoteWinner { symbol: String, interval: usize, params: StrategyParams },
+    SetParams(StrategyParams),
+    ForceTick,
+}
+
+/// Controller handle for the background unattended paper trading engine.
+#[derive(Debug, Clone)]
+pub struct PaperTradingRunner {
+    pub cmd_tx: UnboundedSender<BotCommand>,
+    pub snapshot: Arc<RwLock<BotSnapshot>>,
+}
+
+impl PaperTradingRunner {
+    /// Spawns the autonomous paper trading loop on a dedicated OS thread with its own Tokio runtime.
+    pub fn spawn(client: AsxClient, config_root: PathBuf, tick_interval_secs: u64) -> Self {
+        let (cmd_tx, mut cmd_rx): (UnboundedSender<BotCommand>, UnboundedReceiver<BotCommand>) = unbounded_channel();
+
+        let mut bot = PaperTradingBot::new(client, config_root);
+        let _ = bot.reload_config();
+        if let Err(e) = bot.persist_state() {
+            tracing::error!("Failed to initialize persistent paper state: {e:#}");
+        }
+
+        let initial_snapshot = BotSnapshot::from_bot(&bot, 0);
+        let snapshot = Arc::new(RwLock::new(initial_snapshot));
+        let snapshot_clone = snapshot.clone();
+
+        let _ = std::thread::Builder::new()
+            .name("asx-paper-bot-runner".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("failed to build tokio runtime for paper runner");
+
+                rt.block_on(async move {
+                    let mut tick_timer = tokio::time::interval(Duration::from_secs(tick_interval_secs.max(1)));
+                    let mut tick_count: u64 = 0;
+
+                    tracing::info!("Unattended Paper Trading Runner active (tick interval: {}s)", tick_interval_secs);
+
+                    loop {
+                        tokio::select! {
+                            Some(cmd) = cmd_rx.recv() => {
+                                match cmd {
+                                    BotCommand::Start => {
+                                        bot.start();
+                                        tracing::info!("Unattended Runner: Bot started on {}", bot.active_symbol);
+                                    }
+                                    BotCommand::Stop => {
+                                        bot.stop();
+                                        tracing::info!("Unattended Runner: Bot stopped");
+                                    }
+                                    BotCommand::SwitchSymbol(sym) => {
+                                        if let Err(e) = bot.switch_symbol(&sym) {
+                                            tracing::error!("Failed to switch symbol to {}: {}", sym, e);
+                                        } else {
+                                            tracing::info!("Unattended Runner: Switched symbol to {}", sym);
+                                        }
+                                    }
+                                    BotCommand::PromoteWinner { symbol, interval, params } => {
+                                        if let Err(e) = bot.promote_winner(&symbol, interval, params) {
+                                            tracing::warn!("Failed to promote winner for {}: {}", symbol, e);
+                                        } else {
+                                            tracing::info!("Unattended Runner: Promoted winner for {} ({}m)", symbol, interval);
+                                        }
+                                    }
+                                    BotCommand::SetParams(params) => {
+                                        bot.active_params = params;
+                                        if let Err(e) = bot.persist_state() {
+                                            tracing::error!("Failed to persist paper parameters: {e:#}");
+                                        }
+                                    }
+                                    BotCommand::ForceTick => {
+                                        let _ = bot.tick().await;
+                                    }
+                                }
+                                let snap = BotSnapshot::from_bot(&bot, tick_count);
+                                if let Ok(mut lock) = snapshot_clone.write() {
+                                    *lock = snap;
+                                }
+                            }
+                            _ = tick_timer.tick() => {
+                                tick_count += 1;
+                                if bot.running {
+                                    if let Err(e) = bot.tick().await {
+                                        tracing::warn!("Bot tick error: {}", e);
+                                    }
+                                }
+
+                                let snap = BotSnapshot::from_bot(&bot, tick_count);
+                                if let Ok(mut lock) = snapshot_clone.write() {
+                                    *lock = snap;
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+
+        Self { cmd_tx, snapshot }
+    }
+
+    /// Reads the latest atomic snapshot of the paper trading engine.
+    pub fn get_snapshot(&self) -> BotSnapshot {
+        self.snapshot.read().unwrap().clone()
+    }
+
+    /// Sends a command to start the unattended bot.
+    pub fn start(&self) {
+        let _ = self.cmd_tx.send(BotCommand::Start);
+    }
+
+    /// Sends a command to pause/stop the bot.
+    pub fn stop(&self) {
+        let _ = self.cmd_tx.send(BotCommand::Stop);
+    }
+
+    /// Switches the active symbol.
+    pub fn switch_symbol(&self, symbol: &str) {
+        let _ = self.cmd_tx.send(BotCommand::SwitchSymbol(symbol.to_string()));
+    }
+
+    /// Promotes an optimized winner into live paper trading.
+    pub fn promote_winner(&self, symbol: &str, interval: usize, params: StrategyParams) {
+        let _ = self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params });
+    }
+
+    /// Triggers an immediate execution evaluation tick without waiting for the timer.
+    pub fn force_tick(&self) {
+        let _ = self.cmd_tx.send(BotCommand::ForceTick);
+    }
+}

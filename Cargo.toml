@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/broker", "crates/hl", "crates/turnkey", "crates/congress", "crates/data", "crates/chart", "crates/macos", "crates/proto", "crates/strategy", "app", "server", "xtask"]
+default-members = ["app"]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ProperProperProper/ASX-Alpha-Momentum-Trader"
+homepage = "https://github.com/ProperProperProper/ASX-Alpha-Momentum-Trader"
+description = "Automated, strategy-driven ASX quantitative trading platform and autonomous execution engine in Rust with GPU charting and AI-assisted optimization"
+keywords = ["algorithmic-trading", "quantitative-finance", "asx", "trading-bot"]
+categories = ["finance", "gui", "science"]
+publish = false
+
+[workspace.dependencies]
+tr-core = { path = "crates/core" }
+tr-broker = { path = "crates/broker" }
+tr-hl = { path = "crates/hl" }
+tr-turnkey = { path = "crates/turnkey" }
+tr-congress = { path = "crates/congress" }
+tr-data = { path = "crates/data" }
+tr-chart = { path = "crates/chart" }
+tr-macos = { path = "crates/macos" }
+tr-proto = { path = "crates/proto" }
+tr-strategy = { path = "crates/strategy" }
+anyhow = "1"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+regex = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "cookies", "json", "gzip", "form", "query"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+criterion = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# The browser build (scripts/build-web.sh): one fully optimised unit, no debug info, so the
+# .wasm is as small as it gets before wasm-opt.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = true

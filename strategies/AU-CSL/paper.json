@@ -1,0 +1,18 @@
+{
+  "symbol": "AU.CSL",
+  "interval": 360,
+  "mode": "SIMULATE",
+  "params": {
+    "grid_lookback": 8,
+    "grid_intervals": 3,
+    "entry_mode": "any_grid_cross",
+    "exit_mode": "lower_half_breakdown",
+    "open_delay_minutes": 0,
+    "stop_loss_pct": 0.054,
+    "take_profit_pct": 0.058,
+    "trailing_activation_pct": 0.0406,
+    "trailing_stop_pct": 0.0378
+  },
+  "run_id": "AU-CSL-MOMENTUM-OPT-20261129",
+  "updated_at": "2026-12-02T21:04:44.918417+00:00"
+}
