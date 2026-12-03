@@ -862,6 +862,9 @@ impl PaperTradingBot {
                 && let Ok(discovered) = self.qfex.fetch_single_stock_symbols().await
                 && !discovered.is_empty()
             {
+                if let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
+                    let _ = cache.replace_qfex_symbols(&discovered, now_ts);
+                }
                 sweep_symbols = discovered;
             }
             if let Ok(sys) = load_trading_system(&self.config_root) {

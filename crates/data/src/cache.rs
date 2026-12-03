@@ -29,9 +29,20 @@ impl BarCache {
                 symbol TEXT NOT NULL, tf TEXT NOT NULL, ts INTEGER NOT NULL,
                 o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL, v REAL NOT NULL,
                 PRIMARY KEY (symbol, tf, ts)
-            ) WITHOUT ROWID;",
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS qfex_symbols (
+                symbol TEXT PRIMARY KEY, status TEXT NOT NULL, fetched_at INTEGER NOT NULL
+            );",
         )?;
         Ok(Self { conn })
+    }
+
+    pub fn replace_qfex_symbols(&mut self, symbols: &[String], fetched_at: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM qfex_symbols", [])?;
+        for symbol in symbols { tx.execute("INSERT INTO qfex_symbols(symbol,status,fetched_at) VALUES (?1,'ACTIVE',?2)", params![symbol, fetched_at])?; }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn store(&mut self, symbol: &str, tf: Timeframe, bars: &[Bar]) -> Result<()> {

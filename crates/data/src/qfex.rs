@@ -185,6 +185,18 @@ impl QfexClient {
         }
         let value =
             value.ok_or_else(|| last_error.unwrap_or_else(|| anyhow::anyhow!("QFEX instrument list unavailable")))?;
+        if let Some(items) = value.get("data").and_then(Value::as_array) {
+            let mut active: Vec<String> = items.iter().filter_map(|item| {
+                let obj = item.as_object()?;
+                (obj.get("status").and_then(Value::as_str) == Some("ACTIVE"))
+                    .then(|| obj.get("symbol").and_then(Value::as_str).map(to_qfex_symbol))?
+            }).collect();
+            active.sort(); active.dedup();
+            let non_stocks = ["CL-USD","NATGAS-USD","GOLD-USD","SILVER-USD","URANIUM-USD","COPPER-USD","US100-USD","US500-USD","NIKKEI-USD","HSI-USD","TAIEX-USD","AUD-USD","EUR-USD","GBP-USD","USD-JPY","XLF-USD","XLE-USD","ASHR-USD","SMH-USD","COPX-USD","TLT-USD","ZROZ-USD","BITU-USD","SOXS-USD","UVXY-USD","FXF-USD","EWZ-USD","NIFTY-USD","BRENT-USD"];
+            let stocks: Vec<String> = active.into_iter().filter(|s| s.ends_with("-USD") && !non_stocks.contains(&s.as_str())).collect();
+            tracing::info!(count = stocks.len(), "QFEX ACTIVE single-stock universe fetched");
+            return Ok(stocks);
+        }
         let mut out = Vec::new();
         fn walk(v: &Value, out: &mut Vec<String>) {
             match v {
