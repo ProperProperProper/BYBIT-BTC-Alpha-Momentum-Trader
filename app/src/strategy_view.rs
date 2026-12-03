@@ -53,13 +53,11 @@ impl StrategyPaneState {
         let runner = paper_runner();
         runner.switch_symbol(&active_symbol);
 
-        let available_symbols = vec![
-            "MRNA-USD".to_string(),
-            "NVDA-USD".to_string(),
-            "MU-USD".to_string(),
-            "SNDK-USD".to_string(),
-            "APP-USD".to_string(),
-        ];
+        let available_symbols = tr_strategy::load_trading_system(&root)
+            .map(|s| s.active_symbols)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vec![active_symbol.clone()]);
 
         let strat = tr_strategy::load_symbol_strategy(&root, &active_symbol).unwrap_or_else(|_| SymbolPaperConfig {
             symbol: active_symbol.clone(),
@@ -71,7 +69,7 @@ impl StrategyPaneState {
         });
 
         // Run the baseline walk-forward sweep using only canonical 1m input.
-        let bars_1m = load_real_history(&active_symbol, 1000);
+        let bars_1m = load_real_history(&active_symbol, 10_000);
         let loaded_bars_count = bars_1m.len();
         let active_iv = normalize_strategy_interval(strat.interval);
         let intervals: Vec<usize> = STRATEGY_INTERVALS.to_vec();
@@ -245,10 +243,13 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
     let backtest_updated = snap.last_backtest_completed_ts != state.bot.last_backtest_completed_ts;
     state.bot.last_backtest_completed_ts = snap.last_backtest_completed_ts;
     state.bot.status_message = snap.status_message.clone();
-    if !snap.top_six_candidates.is_empty() && (state.sweep_results.is_empty() || backtest_updated) {
-        state.sweep_results = snap.top_six_candidates.clone();
+    if !snap.top_six_candidates.is_empty() {
         let top_syms: Vec<String> = snap.top_six_candidates.iter().map(|r| r.symbol.clone()).collect();
-        actions.push(Action::SyncWatchlist(top_syms));
+        if state.sweep_results.is_empty() || backtest_updated || state.available_symbols != top_syms {
+            state.sweep_results = snap.top_six_candidates.clone();
+            state.available_symbols = top_syms.clone();
+            actions.push(Action::SyncWatchlist(top_syms));
+        }
     }
 
     egui::CollapsingHeader::new("QFEX API Credentials (24x7 Paper / Zero Leverage)")

@@ -627,7 +627,7 @@ impl TerminalApp {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("AI Exits:").font(ui_font(10.0)).color(theme::muted()));
-                ui.label(RichText::new("Intrabar Trailing Stop (0.8% arm) · TP 2.7%").font(mono(9.5)).color(theme::text()));
+                ui.label(RichText::new("Signal-Gated JEPA/AI + Hard SL / Trailing Stop").font(mono(9.5)).color(theme::text()));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Sweep Engine:").font(ui_font(10.0)).color(theme::muted()));
