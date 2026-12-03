@@ -162,7 +162,7 @@ impl QfexClient {
     pub async fn fetch_single_stock_symbols(&self) -> Result<Vec<String>> {
         let mut value: Option<Value> = None;
         let mut last_error = None;
-        for path in ["/symbols", "/instruments", "/markets", "/contracts", "/v1/instruments", "/v1/markets", "/v1/contracts", "/api/v1/instruments"] {
+        for path in ["/refdata", "/symbols", "/instruments", "/markets", "/contracts", "/v1/instruments", "/v1/markets", "/v1/contracts", "/api/v1/instruments"] {
             let req = self.http.get(format!("{}{}", self.base_url, path));
             match self.apply_auth(req)?.send().await {
                 Ok(res) if res.status().is_success() => { value = Some(res.json().await?); break; }
@@ -176,8 +176,9 @@ impl QfexClient {
             match v {
                 Value::Array(a) => for x in a { walk(x, out); },
                 Value::Object(m) => {
-                    if let Some(class) = m.get("type").or_else(|| m.get("asset_class")).or_else(|| m.get("kind"))
+                    if m.contains_key("symbol") { if let Some(class) = m.get("asset_class").or_else(|| m.get("kind"))
                         && class.as_str().is_some_and(|s| !s.to_ascii_lowercase().contains("stock") && !s.to_ascii_lowercase().contains("equity")) { return; }
+                    }
                     for key in ["symbol", "ticker", "code"] {
                         if let Some(s) = m.get(key).and_then(Value::as_str) { out.push(to_qfex_symbol(s)); return; }
                     }
@@ -189,7 +190,8 @@ impl QfexClient {
         }
         walk(&value, &mut out);
         out.sort(); out.dedup();
-        let stocks: Vec<String> = out.into_iter().filter(|s| s.ends_with("-USD") && !s.contains(':')).collect();
+        let non_stocks = ["CL-USD","NATGAS-USD","GOLD-USD","SILVER-USD","URANIUM-USD","COPPER-USD","US100-USD","US500-USD","NIKKEI-USD","HSI-USD","TAIEX-USD","AUD-USD","EUR-USD","GBP-USD","USD-JPY","XLF-USD","XLE-USD","ASHR-USD","SPY-USD","SMH-USD","COPX-USD","USDE-USD","TLT-USD","ZROZ-USD","BITU-USD","SOXS-USD","UVXY-USD","FXF-USD","BUG-USD","EWZ-USD","NIFTY-USD","BRENT-USD"];
+        let stocks: Vec<String> = out.into_iter().filter(|s| s.ends_with("-USD") && !s.contains(':') && !non_stocks.contains(&s.as_str())).collect();
         tracing::info!(count = stocks.len(), "QFEX single-stock universe fetched");
         Ok(stocks)
     }
