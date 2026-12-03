@@ -744,6 +744,7 @@ impl TerminalApp {
                     .filter(|k| {
                         let u = k.to_ascii_uppercase();
                         !u.starts_with("AU.") && !u.ends_with(" AU EQUITY") && !u.contains(".AX")
+                            && !matches!(tr_data::to_qfex_symbol(&u).as_str(), "ANT-USD" | "OMH-USD")
                     })
                     .collect();
                 filtered.dedup();
