@@ -230,3 +230,50 @@
 - `app/chrome.rs`: Renders Watchlist and **Backtest Results & Winning Strats** sidebar (`symbol_promoted_stats`), mapping every interval (`M4..M59, H1, H6`) to its exact `Timeframe`.
 - `strategy_view.rs` (`strategy_panel`): Syncs `snap.top_six_candidates` into `sweep_results` and emits `Action::SyncWatchlist`.
 - `worker.rs` (`initial_limit`, `default_limit`): Requests `5,000` bars for all strategy timeframes.
+
+---
+
+## 7. Deep-Dive Mathematical & Execution Specifications
+
+### 7.1 DRBT-Grid Donchian & Cross Formulas
+Given `bars[i - grid_lookback .. i]` on any timeframe `T ∈ {4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, 1h}`:
+- `hh = max(high)`, `ll = min(low)`, `span = (hh - ll).max(1e-9)`.
+- Grid levels `L_k = ll + (k / grid_intervals) * span` for `k ∈ 0..=grid_intervals`.
+- **Causal Open-Cross:** A `long_signal` fires on bar `i` when `bar[i].open` crosses above a qualifying grid level `L_k` (e.g. `LowerHalfCross`: `k <= grid_intervals / 2`; `AnyGridCross`: any `k`).
+- **Exit Cross:** A `close_signal` fires when `bar[i].open` crosses below the configured exit level (`TopBreakdown` or `AnyGridCrossDown`).
+
+### 7.2 Position Sizing, Slippage & Fee Math
+- **Available Cash:** `available_cash = self.paper_balance.max(0.0)`.
+- **Entry Price (with 2 bps slippage):** `entry_price = current_price * 1.0002`.
+- **Unit Cost (with 10 bps QFEX taker fee):** `unit_cost = entry_price + (entry_price * 0.0010)`.
+- **Fractional Lot Size (`0.001` step, `1.0x` zero leverage):**
+  `qty = ((available_cash / unit_cost) * 1000.0).floor() / 1000.0`.
+- **Exit PnL:**
+  - `exit_price = current_price * 0.9998`
+  - `costs = entry_notional * 0.0010 + exit_notional * 0.0010`
+  - `net_pnl = (exit_price - entry_price) * qty - costs`
+  - `paper_balance += qty * exit_price - exit_comm`
+
+### 7.3 JEPA 8-D Latent Model (`jepa.rs`)
+- **Feature Vector `x_t ∈ ℝ^8`:**
+  1. `log_ret = ln(close_t / close_{t-1})`
+  2. `range = (high_t - low_t) / close_{t-1}`
+  3. `body = (close_t - open_t) / close_{t-1}`
+  4. `upper_wick = (high_t - max(open_t, close_t)) / close_{t-1}`
+  5. `lower_wick = (min(open_t, close_t) - low_t) / close_{t-1}`
+  6. `vol_ratio = clamp(volume_t / avg_vol, 0..5) / 5 - 0.2`
+  7. `dct_c1 = tanh(low-freq DCT-II of last 10 log_rets)`
+  8. `dct_c2 = tanh(high-freq DCT-II of last 10 log_rets)`
+- **Regularization:** Elastic identity pull + VICReg-style variance floor prevents representation collapse on flat/constant bars.
+- **Gates:**
+  - **Entry:** Veto if `AI == SELL` or `(JEPA == BEARISH && confidence >= 0.55)`.
+  - **Exit:** Hard `STOP_LOSS` / `TRAILING_STOP` never overridden. `TAKE_PROFIT` / `OPEN_CROSSED_GRID_DOWN` extend if `(JEPA == BULLISH && confidence >= 0.60)` or `(AI == BUY && JEPA != BEARISH)`, arming `trailing_armed = true` and updating `peak_price`.
+
+### 7.4 Troubleshooting & Recovery
+- **QFEX `429` / `503`:** Handled automatically by `send_get_with_retry` (`Retry-After` + exponential backoff). Backfill resumes from `earliest_bar_ts` on the next tick.
+- **Check DB Progress:**
+  ```sh
+  sqlite3 ~/Library/Application\ Support/us-qfex-trader/bars.sqlite3 \
+    "SELECT COUNT(DISTINCT symbol), COUNT(*), datetime(MAX(ts), 'unixepoch') FROM bars WHERE tf = '1m';"
+  ```
+- **Free Build Cache:** `cargo clean` frees `target/` (~17–19 GB) without affecting `/Applications/US-QFEX Alpha Momentum Trader.app`.
