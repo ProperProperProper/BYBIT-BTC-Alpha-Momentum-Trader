@@ -84,28 +84,7 @@ pub struct AgentReport {
     pub decision: String,
 }
 
-/// Fetches recent daily OHLCV summary from Yahoo Finance for `ticker`.
-pub fn fetch_yahoo_price_summary(ticker: &str) -> Option<String> {
-    let client =
-        reqwest::blocking::Client::builder().timeout(Duration::from_secs(8)).user_agent("Mozilla/5.0").build().ok()?;
-    let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range=1mo&interval=1d");
-    let v: Value = client.get(&url).send().ok()?.json().ok()?;
-    let result = &v["chart"]["result"][0];
-    let meta = &result["meta"];
-    let price = meta["regularMarketPrice"].as_f64()?;
-    let prev = meta["chartPreviousClose"].as_f64().unwrap_or(price);
-    let chg_pct = if prev > 0.0 { ((price - prev) / prev) * 100.0 } else { 0.0 };
-    let closes = result["indicators"]["quote"][0]["close"].as_array()?;
-    let valid_closes: Vec<f64> = closes.iter().filter_map(|c| c.as_f64()).collect();
-    let high_1m = valid_closes.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let low_1m = valid_closes.iter().cloned().fold(f64::INFINITY, f64::min);
-    Some(format!(
-        "Live Price: {price:.2} (1M chg: {chg_pct:+.2}%, 1M range: {low_1m:.2} - {high_1m:.2}, bars: {})",
-        valid_closes.len()
-    ))
-}
-
-/// Fetches recent Yahoo Finance RSS headlines for `ticker`.
+/// Fetches recent Yahoo Finance headlines without using Yahoo price/candle data.
 pub fn fetch_yahoo_headlines(ticker: &str, max_items: usize) -> Vec<String> {
     let Ok(client) =
         reqwest::blocking::Client::builder().timeout(Duration::from_secs(8)).user_agent("Mozilla/5.0").build()
@@ -499,7 +478,6 @@ pub fn run_native_agents_with_dir(
 ) -> Result<AgentReport, String> {
     let ticker = to_us_ticker(symbol);
     let qfex_sym = tr_data::to_qfex_symbol(symbol);
-    let price_summary = fetch_yahoo_price_summary(&ticker).unwrap_or_else(|| "Live price unavailable".to_string());
     let headlines = fetch_yahoo_headlines(&ticker, 5);
     let news_block = if headlines.is_empty() {
         "No recent headlines".to_string()
@@ -513,8 +491,8 @@ pub fn run_native_agents_with_dir(
     let adapter_lessons = load_adapter_lessons(&adapter_path, &qfex_sym, 2);
     let lessons_block = if adapter_lessons.is_empty() { "None".to_string() } else { adapter_lessons };
 
-    // Analysts inspect only fresh market data, JEPA state, and active configured params (never stale HOLD echoes).
-    let fresh_context = format!("{market_context}\n{price_summary}\nRecent Headlines:\n{news_block}");
+    // Numerical market context is QFEX-only; Yahoo contributes headlines, never candles.
+    let fresh_context = format!("{market_context}\nRecent Headlines:\n{news_block}");
 
     let technical = chat_completion(
         cfg,
@@ -714,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "live end-to-end test calling Yahoo + Keychain/NVIDIA NIM"]
+    #[ignore = "live end-to-end test calling QFEX context + Yahoo news + Keychain/NVIDIA NIM"]
     fn live_native_agents_smoke_test() {
         let cfg = AgentLlmConfig::default();
         assert!(cfg.api_key.is_some(), "Expected NVIDIA_API_KEY in env or Keychain");

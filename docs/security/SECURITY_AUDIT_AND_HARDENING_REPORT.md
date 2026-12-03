@@ -10,7 +10,7 @@
 
 This document details the comprehensive security audit, architectural transition, and network hardening performed on the codebase. 
 
-The application runs as an isolated, privacy-first desktop trading terminal communicating strictly with QFEX market data endpoints (`wss://mds.qfex.com` / REST), US Yahoo Finance fallback, and local loopback execution/storage. External web scrapers, remote management protocols, auto-updaters, webhooks, and telemetry tracking have been permanently removed or actively blocked.
+The application runs as an isolated, privacy-first desktop trading terminal sourcing equity candles strictly from QFEX market data endpoints (`wss://mds.qfex.com` / REST), with no Yahoo candle fallback and with local loopback execution/storage. External web scrapers, remote management protocols, auto-updaters, webhooks, and telemetry tracking have been permanently removed or actively blocked.
 
 ---
 
@@ -62,7 +62,7 @@ Enforced at the market data abstraction layer (`crates/data/src/markets.rs`):
   ```
 
 ### Step 4: Disconnection & Neutralization of Third-Party Feeds
-* **Multi-source Router**: `crates/data/src/markets.rs` routes US equities and QFEX perpetuals via `QfexClient` with US Yahoo fallback.
+* **Dedicated Candle Router**: `crates/data/src/markets.rs` routes US-equity and QFEX perpetual candles only through `QfexClient`; Yahoo remains available only for non-candle features such as search, news, options, and quotes.
 * **Congressional Web Scrapers**: In `crates/congress/src/refresh.rs`, external scraping was disabled; `HttpSource` was converted to a local no-op.
 * **Broker & Hyperliquid Endpoints**: Base URLs in `crates/broker/src/client.rs` and `crates/hl/src/network.rs` were restricted to loopback with security validation.
 

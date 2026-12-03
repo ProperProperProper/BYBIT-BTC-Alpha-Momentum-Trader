@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Fetches historical 1m candles for the US-QFEX watchlist (MRNA-USD, ANT-USD, NVDA-USD, MU-USD, SNDK-USD, OMH-USD, APP-USD).
-Uses QFEX REST candles API first, with Yahoo Finance US equity fallback when a ticker is not listed on QFEX.
+Uses only the QFEX REST candles API; unavailable symbols are reported instead of
+being backfilled with data from another venue.
 Persists cleanly to us-qfex-trader's bars.sqlite3.
 """
 
@@ -132,43 +133,6 @@ def fetch_qfex_bars(symbol: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def fetch_yahoo_us_bars(symbol: str) -> pd.DataFrame:
-    """Fallback: fetches 1m bars from Yahoo Finance for US equities."""
-    ticker = symbol.removesuffix("-USD").removeprefix("US.")
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range=5d&interval=1m"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-
-    result = data.get("chart", {}).get("result", [])
-    if not result:
-        return pd.DataFrame()
-
-    timestamps = result[0].get("timestamp", [])
-    indicators = result[0].get("indicators", {}).get("quote", [{}])[0]
-    opens = indicators.get("open", [])
-    highs = indicators.get("high", [])
-    lows = indicators.get("low", [])
-    closes = indicators.get("close", [])
-    volumes = indicators.get("volume", [])
-
-    rows = []
-    for ts, o, h, l, c, v in zip(timestamps, opens, highs, lows, closes, volumes):
-        if None not in (ts, o, h, l, c):
-            rows.append(
-                {
-                    "time_key": pd.to_datetime(ts, unit="s"),
-                    "open": o,
-                    "high": h,
-                    "low": l,
-                    "close": c,
-                    "volume": v or 0.0,
-                }
-            )
-
-    return pd.DataFrame(rows)
-
-
 def main():
     print("Fetching US-QFEX Alpha Momentum 1m history...")
     total_candles = 0
@@ -177,17 +141,13 @@ def main():
         print(f"[{idx}/{len(SYMBOLS)}] Fetching 1m history for {symbol}...")
         try:
             raw_data = fetch_qfex_bars(symbol)
-            source = "QFEX"
             if raw_data.empty:
-                raw_data = fetch_yahoo_us_bars(symbol)
-                source = "Yahoo US fallback"
-            if raw_data.empty:
-                print(f"  FAILED to fetch {symbol}")
+                print(f"  FAILED to fetch {symbol} from QFEX")
                 continue
 
             clean_df = clean_candle_frame(raw_data)
             n_term = store_in_terminal_db(clean_df, symbol)
-            print(f"  {symbol} ({source}): {n_term} candles stored.")
+            print(f"  {symbol} (QFEX): {n_term} candles stored.")
             total_candles += n_term
         except Exception as e:
             print(f"  Error fetching {symbol}: {e}")

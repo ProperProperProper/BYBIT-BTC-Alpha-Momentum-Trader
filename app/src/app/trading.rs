@@ -1744,8 +1744,8 @@ impl TerminalApp {
 
     /// Settings › Brokerage access line.
     pub(super) fn brokerage_access_note(&self) -> String {
-        "QFEX 24x7 US Equity Mode: Terminal connects directly to QFEX REST/MDS (`api.qfex.com`, `wss://mds.qfex.com`) \
-         with US Yahoo Finance fallback and strict 1.0x zero-leverage paper execution."
+        "Pure QFEX 24x7 US Equity Candle Mode: Terminal sources candles strictly from QFEX REST/MDS \
+         (`api.qfex.com`, `wss://mds.qfex.com`) with zero Yahoo candle fallback and strict 1.0x zero-leverage paper execution."
             .into()
     }
 

@@ -17,9 +17,7 @@ use anyhow::{Result, bail};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tr_core::{Bar, Timeframe};
-use tr_data::MarketData;
 use tr_data::QfexClient;
-use tr_data::yahoo::YahooProvider;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct PersistedPaperState {
@@ -101,7 +99,6 @@ pub struct PortfolioCullReport {
 #[derive(Debug, Clone)]
 pub struct PaperTradingBot {
     pub qfex: QfexClient,
-    yahoo: std::sync::Arc<YahooProvider>,
     pub config_root: PathBuf,
     pub active_symbol: String,
     pub active_interval: usize,
@@ -124,7 +121,7 @@ pub struct PaperTradingBot {
     pub last_alerted_bar_time: HashMap<String, i64>,
     /// Accumulated 1-minute candle history per symbol (seeded with 1,000 candles, appending new ones).
     pub candle_history: HashMap<String, Vec<Bar>>,
-    /// Accumulated 1-hour candle history per symbol (fetched natively via QFEX 1HOUR / Yahoo 1h).
+    /// Accumulated 1-hour candle history per symbol (fetched natively via QFEX 1HOUR).
     pub candle_history_1h: HashMap<String, Vec<Bar>>,
     last_saved_1m_sig: HashMap<String, (i64, u64, u64)>,
     /// Unix timestamp (seconds) when the last backtest/optimization completed (re-runs every 60 min).
@@ -141,10 +138,8 @@ impl PaperTradingBot {
     const MAX_RECENT_ALERTS: usize = 500;
 
     pub fn new(config_root: PathBuf) -> Self {
-        let yahoo = std::sync::Arc::new(YahooProvider::new().expect("YahooProvider init"));
         let mut bot = Self {
             qfex: QfexClient::new(),
-            yahoo,
             config_root,
             active_symbol: "MRNA-USD".to_string(),
             active_interval: 9,
@@ -186,42 +181,20 @@ impl PaperTradingBot {
         bot
     }
 
-    async fn fetch_1m_with_fallback(&self, sym: &str, limit: usize) -> Vec<Bar> {
-        if let Ok(bars) = self.qfex.fetch_candles(sym, "1m", limit).await
-            && !bars.is_empty()
-        {
-            return bars;
-        }
-        let us_ticker = tr_data::from_qfex_symbol(sym);
-        self.yahoo.history(&us_ticker, Timeframe::M1, None, limit).await.unwrap_or_default()
+    async fn fetch_1m_qfex(&self, sym: &str, limit: usize) -> Vec<Bar> {
+        self.qfex.fetch_candles(sym, "1m", limit).await.unwrap_or_default()
     }
 
-    async fn fetch_1h_with_fallback(&self, sym: &str, limit: usize) -> Vec<Bar> {
-        let qfex_bars = self.qfex.fetch_hourly_history(sym, limit).await.unwrap_or_default();
-        if qfex_bars.len() >= 40 {
-            return qfex_bars;
-        }
-        let us_ticker = tr_data::from_qfex_symbol(sym);
-        let yahoo_bars = self.yahoo.history(&us_ticker, Timeframe::H1, None, limit).await.unwrap_or_default();
-        if qfex_bars.is_empty() { yahoo_bars } else { merge_bar_series(&yahoo_bars, &qfex_bars) }
+    async fn fetch_1h_qfex(&self, sym: &str, limit: usize) -> Vec<Bar> {
+        self.qfex.fetch_hourly_history(sym, limit).await.unwrap_or_default()
     }
 
-    async fn fetch_last_price_with_fallback(&self, sym: &str) -> Result<f64> {
-        if let Ok(px) = self.qfex.fetch_last_price(sym).await
-            && px.is_finite()
-            && px > 0.0
-        {
+    async fn fetch_last_price_qfex(&self, sym: &str) -> Result<f64> {
+        let px = self.qfex.fetch_last_price(sym).await?;
+        if px.is_finite() && px > 0.0 {
             return Ok(px);
         }
-        let us_ticker = tr_data::from_qfex_symbol(sym);
-        if let Ok(bars) = self.yahoo.history(&us_ticker, Timeframe::M1, None, 2).await
-            && let Some(last) = bars.last()
-            && last.close.is_finite()
-            && last.close > 0.0
-        {
-            return Ok(last.close);
-        }
-        bail!("No QFEX or US equity quote available for {sym}")
+        bail!("QFEX quote unavailable for {sym}")
     }
 
     fn merge_candles_map(map: &mut HashMap<String, Vec<Bar>>, symbol: &str, new_bars: Vec<Bar>) -> Vec<Bar> {
@@ -930,8 +903,8 @@ impl PaperTradingBot {
                 sweep_symbols.push(active_norm.clone());
             }
             for sym in sweep_symbols {
-                let bars_1m = self.fetch_1m_with_fallback(&sym, 1000).await;
-                let bars_1h = self.fetch_1h_with_fallback(&sym, 1000).await;
+                let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
+                let bars_1h = self.fetch_1h_qfex(&sym, 1000).await;
                 self.process_sweep_symbol(&sym, &active_norm, bars_1m, bars_1h);
             }
             self.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
@@ -962,7 +935,7 @@ impl PaperTradingBot {
         let mut executed_event = None;
 
         for sym in symbols_to_check {
-            let current_price = match self.fetch_last_price_with_fallback(&sym).await {
+            let current_price = match self.fetch_last_price_qfex(&sym).await {
                 Ok(px) => px,
                 Err(e) => {
                     if sym == active_norm {
@@ -984,7 +957,7 @@ impl PaperTradingBot {
             };
             let strat_iv_label = format_interval_label(strat_interval);
 
-            let bars_1m = self.fetch_1m_with_fallback(&sym, 1000).await;
+            let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
             let accumulated = self.merge_candles(&sym, bars_1m);
             self.persist_all_intervals(&sym, &accumulated, Some(32));
             let bars = if strat_interval == 60 {

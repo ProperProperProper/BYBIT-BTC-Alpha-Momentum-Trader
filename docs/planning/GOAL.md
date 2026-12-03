@@ -10,7 +10,7 @@ See [`docs/analysis/US_QFEX_ALPHA_MOMENTUM_THESIS.md`](../analysis/US_QFEX_ALPHA
 - **Execution Rules**: Zero leverage (`1.0x`), strictly max `1` open position per symbol, candle-close signal execution with causal next-bar/intrabar risk exits, and `1m..=9m` parameter sweeps persisted per symbol in `backtest_stats.json`.
 
 ## Security Hardening Mandates
-1. **Isolated & Dedicated Feeds**: Routes US equities and QFEX perpetual contracts through `QfexClient` (`wss://mds.qfex.com` + QFEX REST) with US Yahoo Finance fallback and SQLite persistence (`bars.sqlite3`).
+1. **Isolated & Dedicated Candle Feeds**: Routes US-equity and QFEX perpetual candles strictly through `QfexClient` (`wss://mds.qfex.com` + QFEX REST), with no Yahoo candle fallback, and SQLite persistence (`bars.sqlite3`).
 2. **Watchlist-Focused Execution**: Only pure US/QFEX tickers run live paper trading and backtesting.
 3. **Loopback-Only Validator**: Non-loopback restricted services and legacy non-US tickers are blocked.
 4. **No Email / Webhooks**: Zero outgoing email dispatching or webhooks; notifications render locally in-app.

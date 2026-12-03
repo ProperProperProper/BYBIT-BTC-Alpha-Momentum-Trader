@@ -555,7 +555,7 @@ impl TerminalApp {
         section(ui, "QFEX Market Feed Configuration");
         note(
             ui,
-            "Terminal connects to QFEX 24x7 market data (with US Yahoo Finance fallback) and local zero-leverage paper execution engine.",
+            "Terminal sources US-equity candles strictly from QFEX (zero Yahoo candle fallback) and uses a local zero-leverage paper execution engine.",
         );
         let field_ro = |ui: &mut egui::Ui, label: &str, value: &str| {
             ui.horizontal(|ui| {
@@ -563,7 +563,7 @@ impl TerminalApp {
                 ui.label(RichText::new(value).font(mono(12.0)).color(theme::accent()));
             });
         };
-        field_ro(ui, "Market Feed Provider", "QFEX REST/MDS (wss://mds.qfex.com) + US Yahoo Fallback");
+        field_ro(ui, "Candle Feed Provider", "Pure QFEX REST/MDS (api.qfex.com, wss://mds.qfex.com)");
         field_ro(ui, "Paper Execution Engine", "QFEX Paper Engine ($100.00 USD · Strict 1.0x Zero Leverage)");
         field_ro(ui, "Firewall Gating", "Active: SSH, FTP, SMTP, and Webhooks blocked");
 

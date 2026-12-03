@@ -1,8 +1,7 @@
-//! US Equities & QFEX 24x7 Market Data Provider.
+//! Pure QFEX 24x7 Market Data Provider for US Equities.
 //!
 //! Routes US equities and QFEX perpetual stock contracts (`MRNA-USD`, `NVDA-USD`, etc.)
-//! to QFEX REST + `wss://mds.qfex.com`, with Yahoo Finance US fallback for US tickers
-//! not yet listed on QFEX (such as `ANT-USD` -> `ANT`, `OMH-USD` -> `OMH`), plus
+//! strictly to QFEX REST + `wss://mds.qfex.com` (zero Yahoo equity candle fallback), plus
 //! Binance/Coinbase for crypto and Treasury.gov/FRED for US Treasury yields.
 
 use anyhow::{Result, bail};
@@ -137,14 +136,13 @@ impl MarketData for Markets {
             AssetClass::Crypto => return self.crypto.history(&sec, tf, end, limit).await,
             AssetClass::Govt => return self.treasury.history(&sec, tf, end, limit).await,
             AssetClass::Index | AssetClass::Fx | AssetClass::Cmdty => {
-                return self.yahoo.history(symbol, tf, end, limit).await;
+                bail!("Yahoo candle history is disabled for '{symbol}'; QFEX does not provide this asset")
             }
             _ => {}
         }
 
-        // US Equities & QFEX perpetual contracts:
-        // For 1m..9m intervals, fetch 1m bars from QFEX (or Yahoo US fallback), merge with
-        // SQLite 1m cache, and resample to the requested minute interval.
+        // Pure QFEX 24x7 US Equities:
+        // For 1m..9m intervals, fetch 1m bars strictly from QFEX, merge with SQLite 1m cache, and resample.
         let need_1m = matches!(
             tf,
             Timeframe::M1
@@ -161,11 +159,7 @@ impl MarketData for Markets {
             let mut all_1m = self.cache_load(symbol, Timeframe::M1, 5000);
             let fetch_limit = (limit.saturating_mul(tf.minutes() as usize)).clamp(100, 1000);
 
-            let mut fresh = self.qfex.fetch_candles(symbol, "1m", fetch_limit).await.unwrap_or_default();
-            if fresh.is_empty() {
-                let us_ticker = from_qfex_symbol(symbol);
-                fresh = self.yahoo.history(&us_ticker, Timeframe::M1, end, fetch_limit).await.unwrap_or_default();
-            }
+            let fresh = self.qfex.fetch_candles(symbol, "1m", fetch_limit).await.unwrap_or_default();
             if !fresh.is_empty() {
                 self.cache_store(symbol, Timeframe::M1, &fresh);
                 all_1m.extend(fresh);
@@ -177,6 +171,22 @@ impl MarketData for Markets {
                 let resampled = tf.resample(&all_1m);
                 return Ok(crate::clip(resampled, end, limit));
             }
+            bail!("QFEX: no 1m candles returned for '{symbol}' (no Yahoo fallback)");
+        }
+
+        if tf == Timeframe::H1 {
+            let mut all_1h = self.cache_load(symbol, Timeframe::H1, 5000);
+            let fresh = self.qfex.fetch_hourly_history(symbol, limit.min(1000)).await.unwrap_or_default();
+            if !fresh.is_empty() {
+                self.cache_store(symbol, Timeframe::H1, &fresh);
+                all_1h.extend(fresh);
+                all_1h.sort_by_key(|b| b.ts);
+                all_1h.dedup_by_key(|b| b.ts);
+            }
+            if !all_1h.is_empty() {
+                return Ok(crate::clip(all_1h, end, limit));
+            }
+            bail!("QFEX: no 1h candles returned for '{symbol}' (no Yahoo fallback)");
         }
 
         let interval = match tf {
@@ -191,17 +201,12 @@ impl MarketData for Markets {
             return Ok(crate::clip(bars, end, limit));
         }
 
-        let us_ticker = from_qfex_symbol(symbol);
-        let yahoo_bars = self.yahoo.history(&us_ticker, tf, end, limit).await?;
-        if yahoo_bars.is_empty() {
-            bail!("QFEX/US Market Data: no candles returned for '{symbol}'");
-        }
-        Ok(yahoo_bars)
+        bail!("QFEX Market Data: no {interval} candles returned for '{symbol}'")
     }
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
         let mut out = Vec::new();
-        let mut yahoo_fallback = Vec::new();
+        let mut yahoo_macro = Vec::new();
         let mut crypto_syms = Vec::new();
         let now = chrono::Utc::now().timestamp();
 
@@ -215,21 +220,37 @@ impl MarketData for Markets {
                 continue;
             }
             if matches!(sec.class, AssetClass::Equity | AssetClass::Etf) {
+                let mut h1 = self.cache_load(key, Timeframe::H1, 25);
+                let h1_stale = h1.last().is_none_or(|b| now - b.ts > 3600);
+                if (h1.len() < 24 || h1_stale)
+                    && let Ok(fresh_1h) = self.qfex.fetch_hourly_history(key, 25).await
+                    && !fresh_1h.is_empty()
+                {
+                    self.cache_store(key, Timeframe::H1, &fresh_1h);
+                    h1.extend(fresh_1h);
+                    h1.sort_by_key(|b| b.ts);
+                    h1.dedup_by_key(|b| b.ts);
+                }
+
+                let target_24h_ts = now - 86_400;
+                let ref_24h = h1
+                    .iter()
+                    .find(|b| b.ts >= target_24h_ts)
+                    .or_else(|| h1.first())
+                    .map(|b| b.open)
+                    .filter(|&p| p > 0.0);
+                let spark_1h: Vec<f64> = h1.iter().rev().take(24).rev().map(|b| b.close).collect();
+
                 if let Some(snap) = self.qfex.get_order_book(key).await
                     && snap.mid > 0.0
                 {
-                    let prev_close = self
-                        .cache_load(key, Timeframe::M1, 60)
-                        .first()
-                        .map(|b| b.open)
-                        .filter(|&p| p > 0.0)
-                        .unwrap_or(snap.mid);
+                    let prev_close = ref_24h.unwrap_or(snap.mid);
                     out.push(Quote {
                         symbol: key.clone(),
                         last: snap.mid,
                         prev_close,
                         ts: if snap.ts > 0 { snap.ts } else { now },
-                        spark: Vec::new(),
+                        spark: spark_1h,
                     });
                     continue;
                 }
@@ -237,14 +258,14 @@ impl MarketData for Markets {
                     && let Some(last_bar) = bars.last()
                 {
                     self.cache_store(key, Timeframe::M1, &bars);
-                    let prev_close = bars.first().map(|b| b.open).filter(|&p| p > 0.0).unwrap_or(last_bar.open);
-                    let spark: Vec<f64> = bars.iter().map(|b| b.close).collect();
+                    let prev_close =
+                        ref_24h.or_else(|| bars.first().map(|b| b.open).filter(|&p| p > 0.0)).unwrap_or(last_bar.open);
+                    let spark = if spark_1h.len() >= 2 { spark_1h } else { bars.iter().map(|b| b.close).collect() };
                     out.push(Quote { symbol: key.clone(), last: last_bar.close, prev_close, ts: last_bar.ts, spark });
-                    continue;
                 }
-                yahoo_fallback.push(key.clone());
+                // Pure QFEX candles: missing QFEX price data stays missing.
             } else {
-                yahoo_fallback.push(key.clone());
+                yahoo_macro.push(key.clone());
             }
         }
 
@@ -254,27 +275,10 @@ impl MarketData for Markets {
             out.extend(cq);
         }
 
-        if !yahoo_fallback.is_empty() {
-            let mut key_by_yahoo: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-            let mut yahoo_keys = Vec::with_capacity(yahoo_fallback.len());
-            for orig in &yahoo_fallback {
-                let sec = security(orig);
-                let y_key = if matches!(sec.class, AssetClass::Equity | AssetClass::Etf) {
-                    from_qfex_symbol(orig)
-                } else {
-                    orig.clone()
-                };
-                key_by_yahoo.insert(y_key.clone(), orig.clone());
-                yahoo_keys.push(y_key);
-            }
-            if let Ok(mut yq) = self.yahoo.quotes(&yahoo_keys).await {
-                for q in &mut yq {
-                    if let Some(orig) = key_by_yahoo.get(&q.symbol) {
-                        q.symbol = orig.clone();
-                    }
-                }
-                out.extend(yq);
-            }
+        if !yahoo_macro.is_empty()
+            && let Ok(yq) = self.yahoo.quotes(&yahoo_macro).await
+        {
+            out.extend(yq);
         }
 
         Ok(out)

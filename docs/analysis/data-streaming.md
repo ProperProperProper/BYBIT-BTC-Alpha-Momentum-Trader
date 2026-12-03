@@ -1,7 +1,7 @@
 # Data Streaming (Historical Analysis)
 
 > **Notice for US-QFEX-Alpha-Momentum-Trader**:
-> This document records external streaming patterns observed during reverse-engineering research. In **US-QFEX-Alpha-Momentum-Trader**, market data is handled cleanly through QFEX WebSocket/REST (`wss://mds.qfex.com`), Yahoo Finance US fallback, and the local paper execution engine.
+> This document records external streaming patterns observed during reverse-engineering research. In **US-QFEX-Alpha-Momentum-Trader**, equity candle data is handled strictly through QFEX WebSocket/REST (`wss://mds.qfex.com`) and the local paper execution engine, with no Yahoo candle fallback.
 
 ## Observed (`ev_5888cfc1`)
 
