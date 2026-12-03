@@ -867,6 +867,7 @@ impl PaperTradingBot {
                 }
                 self.active_universe_count = filtered.len();
                 self.last_discovery_ts = Some(now_ts);
+                self.ingestion_cursor = 0;
                 self.pending_full_universe_test = true;
                 self.fetch_status = format!("Fetched {} QFEX symbols", filtered.len());
                 Ok(filtered)
@@ -878,7 +879,7 @@ impl PaperTradingBot {
         }
     }
 
-    /// Scheduler 2: Continuous, rate-limited 1-minute candle ingestion for persisted universe symbols.
+    /// Scheduler 2: Rate-limited 1-minute candle ingestion for persisted universe symbols (one full pass per discovery).
     pub async fn run_candle_ingestion_scheduler(&mut self) -> Result<()> {
         let universe = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
             .and_then(|c| c.load_active_universe())
@@ -888,9 +889,13 @@ impl PaperTradingBot {
             self.candle_ingestion_progress = "Idle (no universe)".to_string();
             return Ok(());
         }
+        if self.ingestion_cursor >= universe.len() {
+            self.candle_ingestion_progress = format!("Synced {}/{}", universe.len(), universe.len());
+            return Ok(());
+        }
 
-        let idx = self.ingestion_cursor % universe.len();
-        self.ingestion_cursor = self.ingestion_cursor.wrapping_add(1);
+        let idx = self.ingestion_cursor;
+        self.ingestion_cursor += 1;
         let sym = universe[idx].clone();
         self.candle_ingestion_progress = format!("Ingesting {}/{} ({})", idx + 1, universe.len(), sym);
 
@@ -898,6 +903,9 @@ impl PaperTradingBot {
         if !bars_1m.is_empty() {
             let accumulated = self.merge_candles(&sym, bars_1m);
             self.persist_all_intervals(&sym, &accumulated, None);
+        }
+        if self.ingestion_cursor >= universe.len() {
+            self.candle_ingestion_progress = format!("Synced {}/{}", universe.len(), universe.len());
         }
         Ok(())
     }
