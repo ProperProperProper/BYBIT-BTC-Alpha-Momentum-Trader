@@ -167,6 +167,9 @@ pub fn run_interval_sweep_with_hourly(
                 for &raw_interval in &group {
                     let interval = normalize_strategy_interval(raw_interval);
                     let eval_bars = resolve_interval_bars(bars_1m, None, interval);
+                    if eval_bars.len() < 120 {
+                        continue;
+                    }
                     let res = run_backtest(symbol, interval, &eval_bars, params, capital, 0.95, 2.0, 0.0);
                     partial.push(res);
                     crate::governor::pace_for_cooling(thermal);

@@ -921,7 +921,7 @@ impl PaperTradingBot {
         if !bars_1m.is_empty() {
             if !self.candle_history.contains_key(&sym)
                 && let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
-                && let Ok(db_bars) = cache.load(&sym, Timeframe::M1, 5000)
+                && let Ok(db_bars) = cache.load(&sym, Timeframe::M1, 10_000)
                 && !db_bars.is_empty()
             {
                 self.merge_candles(&sym, db_bars);
