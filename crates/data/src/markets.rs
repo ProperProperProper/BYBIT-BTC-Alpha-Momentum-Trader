@@ -20,7 +20,7 @@ use crate::{
 };
 
 pub const DEFAULT_QFEX_WATCHLIST: [&str; 7] =
-    ["MRNA-USD", "ANT-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "OMH-USD", "APP-USD"];
+    ["MRNA-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "APP-USD"];
 
 fn is_non_us_legacy_symbol(symbol: &str) -> bool {
     let upper = symbol.trim().to_ascii_uppercase();

@@ -437,7 +437,7 @@ fn default_true() -> bool {
     true
 }
 
-const DEFAULT_WATCHLIST: [&str; 7] = ["MRNA-USD", "ANT-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "OMH-USD", "APP-USD"];
+const DEFAULT_WATCHLIST: [&str; 5] = ["MRNA-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "APP-USD"];
 
 /// Convert a pre-docking settings file into a layout document.
 fn migrate_legacy(s: &Settings, defaults: &prefs::PanelDefaults) -> Option<LayoutDoc> {

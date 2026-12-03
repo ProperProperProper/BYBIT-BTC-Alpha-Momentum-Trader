@@ -158,11 +158,9 @@ impl Default for TradingSystemConfig {
             active_symbol: "MRNA-USD".to_string(),
             active_symbols: vec![
                 "MRNA-USD".into(),
-                "ANT-USD".into(),
                 "NVDA-USD".into(),
                 "MU-USD".into(),
                 "SNDK-USD".into(),
-                "OMH-USD".into(),
                 "APP-USD".into(),
             ],
             market: "QFEX".to_string(),
