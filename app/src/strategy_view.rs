@@ -179,6 +179,19 @@ fn seed_strategy_config(root: &std::path::Path) {
             tracing::error!("Failed to seed strategy config {}: {e}", path.display());
         }
     }
+    // Migrate older installs: these symbols are no longer eligible for QFEX paper trading.
+    if let Ok(mut system) = tr_strategy::load_trading_system(root) {
+        system.active_symbols.retain(|s| {
+            let n = tr_data::to_qfex_symbol(s);
+            n != "OMH-USD" && n != "ANT-USD"
+        });
+        if tr_data::to_qfex_symbol(&system.active_symbol) == "OMH-USD"
+            || tr_data::to_qfex_symbol(&system.active_symbol) == "ANT-USD" {
+            system.active_symbol = system.active_symbols.first().cloned().unwrap_or_else(|| "MRNA-USD".into());
+        }
+        system.minute_intervals = STRATEGY_INTERVALS.to_vec();
+        let _ = tr_strategy::save_trading_system(root, &system);
+    }
 }
 
 fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<Action>) {
