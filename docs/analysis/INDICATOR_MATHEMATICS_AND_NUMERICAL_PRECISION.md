@@ -1,6 +1,6 @@
 # Indicator Mathematics & Numerical Precision Architecture
 
-**Project**: `ProperProperProper/ASX-Alpha-Momentum-Trader`  
+**Project**: `ProperProperProper/US-QFEX-Alpha-Momentum-Trader`  
 **Crate**: [`crates/core/src/indicators`](../crates/core/src/indicators)  
 **Status**: 100% Pure Rust Mathematical Implementation  
 

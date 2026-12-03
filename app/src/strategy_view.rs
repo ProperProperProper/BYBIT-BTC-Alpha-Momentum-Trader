@@ -3,7 +3,7 @@
 use egui::{Color32, RichText, Stroke, Ui};
 use tr_strategy::{
     BacktestResult, EntryMode, ExitMode, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig,
-    aggregate_bars, evaluate_promotion_gate, generate_candidates, run_backtest, run_interval_sweep,
+    aggregate_bars, evaluate_promotion_gate, generate_ranked_proposals_with_dir, run_backtest, run_interval_sweep,
 };
 
 use crate::congress_view::Action;
@@ -100,7 +100,8 @@ impl StrategyPaneState {
             evaluate_promotion_gate(winner, &baseline_res, eval_sessions)
         });
 
-        let ai_proposals = generate_candidates(8, &strat.params);
+        let ai_proposals =
+            generate_ranked_proposals_with_dir(&active_symbol, &bars_1m, strat.interval, &strat.params, 8, Some(&root));
 
         Self {
             symbol: active_symbol.clone(),
@@ -366,7 +367,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         .map(|b| format!("O={:.2} H={:.2} L={:.2} C={:.2} V={:.0}", b.open, b.high, b.low, b.close, b.volume))
                         .collect::<Vec<_>>()
                         .join(" | ");
-                    let jepa_str = tr_strategy::jepa::evaluate_jepa(&agg)
+                    let jepa_dir = crate::worker::data_dir();
+                    let jepa_str = tr_strategy::jepa::evaluate_jepa_with_dir(&agg, Some(&jepa_dir), &sym)
                         .map(|j| {
                             format!(
                                 "JEPA Latent State: {} (score={:+.4}, surprise={:.4}, conf={:.0}%)",
@@ -439,6 +441,23 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         ui.label(RichText::new(format!("🤖 AI AGENTS ERROR: {err}")).font(mono(10.0)).color(down()));
                     }
                 }
+            });
+        } else if let Some((stance, decision, ts)) =
+            tr_strategy::trading_agents::latest_agent_decision(&crate::worker::data_dir(), &state.symbol, 3600)
+        {
+            ui.add_space(dp(4.0));
+            ui.group(|ui| {
+                let col = match stance {
+                    tr_strategy::trading_agents::AgentStance::Buy => up(),
+                    tr_strategy::trading_agents::AgentStance::Sell => down(),
+                    tr_strategy::trading_agents::AgentStance::Hold => amber(),
+                };
+                let age_min = ((chrono::Utc::now().timestamp() - ts).max(0)) / 60;
+                ui.label(
+                    RichText::new(format!("🤖 AI AGENTS CACHED ({} · {}m ago): {}", state.symbol, age_min, decision))
+                        .font(mono(10.0))
+                        .color(col),
+                );
             });
         }
 
@@ -729,9 +748,22 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             }
 
             if ui.button(RichText::new("🤖 AI PARAMETER PROPOSALS").color(up())).clicked() {
-                let candidates = generate_candidates(8, &state.active_params);
+                let bars_1m = load_real_history(&state.symbol, 1000);
+                let dir = crate::worker::data_dir();
+                let candidates = generate_ranked_proposals_with_dir(
+                    &state.symbol,
+                    &bars_1m,
+                    state.active_interval,
+                    &state.active_params,
+                    8,
+                    Some(&dir),
+                );
                 state.ai_proposals = candidates;
-                state.status_message = format!("Generated {} AI-assisted candidate parameter sets (1m–9m grid search)", state.ai_proposals.len());
+                state.status_message = format!(
+                    "Generated {} AI+JEPA seeded backtest-ranked parameter sets ({}m)",
+                    state.ai_proposals.len(),
+                    state.active_interval
+                );
             }
         });
 

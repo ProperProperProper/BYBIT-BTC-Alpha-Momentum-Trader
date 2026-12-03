@@ -508,6 +508,8 @@ impl TerminalApp {
                     c.show_strategy_markers = false;
                     c.set_symbol(&key, &self.worker);
                     c.sync_order_fills(None);
+                } else if !c.is_backtest_chart {
+                    c.sync_strategy_timeframe(&self.worker, true);
                 }
             }
             PaneKind::Ticker { symbol: s, trades, loading } => {

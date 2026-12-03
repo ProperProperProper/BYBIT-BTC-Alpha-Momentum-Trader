@@ -606,44 +606,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asx-terminal"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "eframe",
- "egui",
- "egui-wgpu",
- "epaint_default_fonts",
- "futures",
- "js-sys",
- "qrcode",
- "raw-window-handle",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "tr-broker",
- "tr-chart",
- "tr-congress",
- "tr-core",
- "tr-data",
- "tr-hl",
- "tr-macos",
- "tr-strategy",
- "tr-turnkey",
- "tracing",
- "tracing-subscriber",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
- "wgpu",
- "zeroize",
-]
-
-[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7064,6 +7026,44 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "us-qfex-trader"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "eframe",
+ "egui",
+ "egui-wgpu",
+ "epaint_default_fonts",
+ "futures",
+ "js-sys",
+ "qrcode",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tr-broker",
+ "tr-chart",
+ "tr-congress",
+ "tr-core",
+ "tr-data",
+ "tr-hl",
+ "tr-macos",
+ "tr-strategy",
+ "tr-turnkey",
+ "tracing",
+ "tracing-subscriber",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "wgpu",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,11 +1,11 @@
-use crate::backtest::run_backtest;
+use crate::backtest::{run_backtest, run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_mask};
 use crate::exits::RiskTracker;
 use crate::grid::{evaluate_signals, get_market_session_phase, is_entry_allowed, utc_to_us_eastern};
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperPosition, SignalAlert, SignalAlertType,
     StrategyParams, SymbolPaperConfig, Trade,
 };
-use crate::optimizer::{aggregate_bars, generate_candidates};
+use crate::optimizer::{aggregate_bars, generate_jepa_informed_candidates};
 use crate::storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system};
 use anyhow::{Result, bail};
 use std::collections::HashMap;
@@ -118,6 +118,7 @@ pub struct PaperTradingBot {
     pub last_alerted_bar_time: HashMap<String, i64>,
     /// Accumulated 1-minute candle history per symbol (seeded with 1,000 candles, appending new ones).
     pub candle_history: HashMap<String, Vec<Bar>>,
+    last_saved_1m_sig: HashMap<String, (i64, u64, u64)>,
     /// Unix timestamp (seconds) when the last backtest/optimization completed (re-runs every 60 min).
     pub last_backtest_completed_ts: Option<i64>,
     pub status_message: String,
@@ -156,6 +157,7 @@ impl PaperTradingBot {
             last_traded_bar_time: HashMap::new(),
             last_alerted_bar_time: HashMap::new(),
             candle_history: HashMap::new(),
+            last_saved_1m_sig: HashMap::new(),
             last_backtest_completed_ts: None,
             status_message: "Initialized".to_string(),
         };
@@ -422,20 +424,61 @@ impl PaperTradingBot {
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
         let mut best_interval = self.active_interval.clamp(1, 9);
         let mut best_params = self.active_params.clone();
+
+        // Chronological walk-forward split: optimize strictly on the first 65% in-sample window
+        // and verify/score finalists blindly on the remaining unseen 35% forward bars.
+        let walk_forward_cutoff_ts = if bars.len() >= 60 {
+            let train_1m_len = ((bars.len() * 65) / 100).max(20).min(bars.len() - 10);
+            Some(bars[train_1m_len].ts)
+        } else {
+            None
+        };
+
         let initial_bars = aggregate_bars(bars, best_interval);
-        let mut best_result = run_backtest(
+        let baseline_eval_bars = if initial_bars.len() < 10 { bars } else { &initial_bars };
+        let baseline_mask = crate::jepa::evaluate_jepa_causal_mask(baseline_eval_bars);
+        let mut best_result = run_backtest_windowed_with_jepa_mask(
             symbol,
             best_interval,
-            if initial_bars.len() < 10 { bars } else { &initial_bars },
+            baseline_eval_bars,
             &best_params,
             capital,
             0.95,
             2.0,
             0.0,
+            &baseline_mask,
+            walk_forward_cutoff_ts,
         );
 
-        let count = candidate_count.clamp(16, 256);
-        let candidates = generate_candidates(count, &self.active_params);
+        let count = candidate_count.clamp(16, 4_096);
+        let train_seed_slice = match walk_forward_cutoff_ts {
+            Some(cutoff) => {
+                let n = baseline_eval_bars.partition_point(|b| b.ts < cutoff);
+                if n >= 6 { &baseline_eval_bars[..n] } else { baseline_eval_bars }
+            }
+            None => baseline_eval_bars,
+        };
+        // Restrict AI/JEPA optimization seed synthesis to in-sample history only (no OOS leakage).
+        let jepa_opt = crate::jepa::evaluate_jepa(train_seed_slice);
+        let ai_seeds = crate::trading_agents::load_cached_ai_param_seeds(&self.config_root, symbol, 7200);
+        let stats_summary = format!(
+            "wf_iv={}m oos_trades={} wr={:.1}% ret={:+.2}% pf={:.2}",
+            best_interval,
+            best_result.total_trades,
+            best_result.win_rate,
+            best_result.total_return_pct,
+            best_result.profit_factor
+        );
+        let _ = crate::trading_agents::trigger_ai_param_seeds_if_stale(
+            &self.config_root,
+            symbol,
+            train_seed_slice,
+            jepa_opt.as_ref(),
+            &self.active_params,
+            &stats_summary,
+            1800,
+        );
+        let candidates = generate_jepa_informed_candidates(count, &self.active_params, jepa_opt.as_ref(), &ai_seeds);
         let intervals = [1usize, 2, 3, 4, 5, 6, 7, 8, 9];
         let mut any_interval_evaluated = false;
 
@@ -445,8 +488,74 @@ impl PaperTradingBot {
                 continue;
             }
             any_interval_evaluated = true;
+            let eval_jepa_mask = crate::jepa::evaluate_jepa_causal_mask(&eval_bars);
+
+            if let Some(cutoff) = walk_forward_cutoff_ts
+                && eval_bars.len() >= 25
+            {
+                let train_count = eval_bars.partition_point(|b| b.ts < cutoff);
+                let oos_count = eval_bars.len().saturating_sub(train_count);
+                if train_count >= 15 && oos_count >= 8 {
+                    let train_bars = &eval_bars[..train_count];
+                    let train_mask = &eval_jepa_mask[..train_count];
+                    let mut in_sample_scored: Vec<(bool, f64, &StrategyParams)> = candidates
+                        .iter()
+                        .map(|cand| {
+                            let tr_res = run_backtest_with_jepa_mask(
+                                symbol, iv, train_bars, cand, capital, 0.95, 2.0, 0.0, train_mask,
+                            );
+                            let q = tr_res.total_trades >= 2 && tr_res.win_rate >= 80.0;
+                            let score = if tr_res.total_trades >= 2 {
+                                tr_res.total_return_pct
+                            } else {
+                                -1000.0 + tr_res.total_trades as f64
+                            };
+                            (q, score, cand)
+                        })
+                        .collect();
+                    in_sample_scored.sort_by(|a, b| {
+                        b.0.cmp(&a.0).then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+                    });
+
+                    // Evaluate top 8 in-sample trained finalists + baseline blindly on unseen OOS slice (`ts >= cutoff`).
+                    let mut oos_finalists: Vec<&StrategyParams> =
+                        in_sample_scored.into_iter().take(8).map(|(_, _, p)| p).collect();
+                    oos_finalists.push(&self.active_params);
+
+                    for cand in oos_finalists {
+                        let oos_res = run_backtest_windowed_with_jepa_mask(
+                            symbol,
+                            iv,
+                            &eval_bars,
+                            cand,
+                            capital,
+                            0.95,
+                            2.0,
+                            0.0,
+                            &eval_jepa_mask,
+                            Some(cutoff),
+                        );
+                        if oos_res.total_trades >= 3 {
+                            let qualifies = oos_res.win_rate >= 80.0;
+                            let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 80.0;
+                            if (qualifies && !current_qualifies)
+                                || (qualifies == current_qualifies
+                                    && oos_res.total_return_pct > best_result.total_return_pct)
+                            {
+                                best_interval = iv;
+                                best_params = cand.clone();
+                                best_result = oos_res;
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // Fallback when bar series is too short for a 65/35 walk-forward split
             for cand in &candidates {
-                let res = run_backtest(symbol, iv, &eval_bars, cand, capital, 0.95, 2.0, 0.0);
+                let res =
+                    run_backtest_with_jepa_mask(symbol, iv, &eval_bars, cand, capital, 0.95, 2.0, 0.0, &eval_jepa_mask);
                 if res.total_trades >= 3 {
                     let qualifies = res.win_rate >= 80.0;
                     let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 80.0;
@@ -462,8 +571,19 @@ impl PaperTradingBot {
         }
 
         if !any_interval_evaluated && !bars.is_empty() {
+            let eval_jepa_mask = crate::jepa::evaluate_jepa_causal_mask(bars);
             for cand in &candidates {
-                let res = run_backtest(symbol, best_interval, bars, cand, capital, 0.95, 2.0, 0.0);
+                let res = run_backtest_with_jepa_mask(
+                    symbol,
+                    best_interval,
+                    bars,
+                    cand,
+                    capital,
+                    0.95,
+                    2.0,
+                    0.0,
+                    &eval_jepa_mask,
+                );
                 if res.total_trades >= 3 && res.total_return_pct > best_result.total_return_pct {
                     best_params = cand.clone();
                     best_result = res;
@@ -483,7 +603,11 @@ impl PaperTradingBot {
     /// the symbol in `trading_system.json` so all watchlist symbols continue to be monitored 24x7.
     pub fn auto_optimize_and_promote(&mut self, symbol: &str, bars: &[Bar]) -> Result<BacktestResult> {
         let prev_interval = self.active_interval;
-        let (winning_params, result) = self.run_optimization(symbol, bars, 64)?;
+        let candidate_budget = if cfg!(test) { 64 } else { 512 };
+        let (winning_params, result) = self.run_optimization(symbol, bars, candidate_budget)?;
+        if result.total_trades > 0 {
+            let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
+        }
         let qual = crate::optimizer::evaluate_alpha_strat_qualification(&result);
 
         if !qual.qualified {
@@ -510,7 +634,7 @@ impl PaperTradingBot {
         }
 
         let agg_bars = aggregate_bars(bars, result.interval);
-        let jepa_tag = crate::jepa::evaluate_jepa(&agg_bars)
+        let jepa_tag = crate::jepa::evaluate_jepa_with_dir(&agg_bars, Some(&self.config_root), symbol)
             .map(|j| format!(" | JEPA: {} ({:.0}%)", j.direction, j.confidence * 100.0))
             .unwrap_or_default();
         self.status_message = format!(
@@ -542,6 +666,9 @@ impl PaperTradingBot {
                 }
                 match self.run_optimization(sym, bars, 48) {
                     Ok((winning_params, result)) => {
+                        if result.total_trades > 0 {
+                            let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &result);
+                        }
                         let qual = crate::optimizer::evaluate_alpha_strat_qualification(&result);
                         if qual.qualified {
                             let _ = self.promote_winner(sym, result.interval, winning_params);
@@ -595,8 +722,12 @@ impl PaperTradingBot {
         report.qualified.into_iter().map(|r| (r.symbol.clone(), r)).collect()
     }
 
-    fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>) {
-        if bars_1m.is_empty() {
+    fn persist_all_intervals(&mut self, sym: &str, accumulated: &[Bar], tail_limit: Option<usize>) {
+        let Some(last) = accumulated.last() else {
+            return;
+        };
+        let sig = (last.ts, last.close.to_bits(), last.volume.to_bits());
+        if tail_limit.is_some() && self.last_saved_1m_sig.get(sym) == Some(&sig) {
             return;
         }
         let tfs = [
@@ -610,13 +741,32 @@ impl PaperTradingBot {
             (8, Timeframe::M8),
             (9, Timeframe::M9),
         ];
-        let accumulated = self.merge_candles(sym, bars_1m);
         if let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
             for (iv, tf) in tfs {
-                let agg = aggregate_bars(&accumulated, iv);
-                let _ = cache.store(sym, tf, &agg);
+                let agg = aggregate_bars(accumulated, iv);
+                let slice = match tail_limit {
+                    Some(n) => &agg[agg.len().saturating_sub(n)..],
+                    None => agg.as_slice(),
+                };
+                let _ = cache.store(sym, tf, slice);
             }
+            self.last_saved_1m_sig.insert(sym.to_string(), sig);
         }
+    }
+
+    fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>) {
+        // Load existing DB candles first so optimization always tests full DB + new QFEX candles.
+        if let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+            && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
+            && !db_bars.is_empty()
+        {
+            self.merge_candles(sym, db_bars);
+        }
+        let accumulated = self.merge_candles(sym, bars_1m);
+        if accumulated.is_empty() {
+            return;
+        }
+        self.persist_all_intervals(sym, &accumulated, None);
         if !self.has_open_position(sym) {
             let prev_interval = self.active_interval;
             let prev_params = self.active_params.clone();
@@ -705,6 +855,7 @@ impl PaperTradingBot {
 
             let bars_1m = self.fetch_1m_with_fallback(&sym, 1000).await;
             let accumulated = self.merge_candles(&sym, bars_1m);
+            self.persist_all_intervals(&sym, &accumulated, Some(32));
             let bars = aggregate_bars(&accumulated, strat_interval);
             if bars.is_empty() {
                 continue;
@@ -820,9 +971,76 @@ impl PaperTradingBot {
                 let bar_time = latest_signal.map(|s| s.bar_time).unwrap_or(0);
                 let already_traded_bar = bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&bar_time);
 
-                let jepa_allows_entry = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym)
-                    .map(|j| j.direction != "BEARISH")
+                let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym);
+                let jepa_allows_entry = jepa_forecast.as_ref().map(|j| j.direction != "BEARISH").unwrap_or(true);
+                let jepa_dir_str = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
+
+                let candles_ctx = bars
+                    .iter()
+                    .rev()
+                    .take(6)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .map(|b| {
+                        format!("O={:.2} H={:.2} L={:.2} C={:.2} V={:.0}", b.open, b.high, b.low, b.close, b.volume)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                let jepa_ctx = jepa_forecast
+                    .as_ref()
+                    .map(|j| {
+                        format!(
+                            "JEPA: {} (score={:+.4}, surprise={:.4}, conf={:.0}%)",
+                            j.direction,
+                            j.predicted_return_score,
+                            j.regime_surprise,
+                            j.confidence * 100.0
+                        )
+                    })
+                    .unwrap_or_else(|| "JEPA: N/A".to_string());
+                let bg_ctx = format!(
+                    "Strategy: DRBT-Grid | Symbol: {} | Interval: {}m | Phase: {:?}\n\
+                     Params: lookback={}, intervals={}, SL={:.1}%, TP={:.1}%, TrailAct={:.1}%, TrailStop={:.1}%\n\
+                     {}\nRecent {}m Bars: {}\nLastPx: {:.2}",
+                    sym,
+                    strat_interval,
+                    self.session_phase,
+                    strat_params.grid_lookback,
+                    strat_params.grid_intervals,
+                    strat_params.stop_loss_pct * 100.0,
+                    strat_params.take_profit_pct * 100.0,
+                    strat_params.trailing_activation_pct * 100.0,
+                    strat_params.trailing_stop_pct * 100.0,
+                    jepa_ctx,
+                    strat_interval,
+                    candles_ctx,
+                    current_price
+                );
+                let _ = crate::trading_agents::trigger_background_agent_if_stale(&self.config_root, &sym, bg_ctx, 900);
+                let _ = crate::trading_agents::trigger_ai_param_seeds_if_stale(
+                    &self.config_root,
+                    &sym,
+                    &bars,
+                    jepa_forecast.as_ref(),
+                    &strat_params,
+                    &format!("live_iv={}m last_px={:.2}", strat_interval, current_price),
+                    1800,
+                );
+
+                let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
+                let ai_allows_entry = cached_agent
+                    .as_ref()
+                    .map(|(stance, _, _)| *stance != crate::trading_agents::AgentStance::Sell)
                     .unwrap_or(true);
+                let ai_stance_str = cached_agent
+                    .as_ref()
+                    .map(|(stance, _, _)| match stance {
+                        crate::trading_agents::AgentStance::Buy => "BUY",
+                        crate::trading_agents::AgentStance::Hold => "HOLD",
+                        crate::trading_agents::AgentStance::Sell => "SELL",
+                    })
+                    .unwrap_or("N/A");
 
                 if !self.has_open_position(&sym)
                     && !already_traded_bar
@@ -830,6 +1048,7 @@ impl PaperTradingBot {
                     && sig.long_signal
                     && is_entry_allowed(chrono::Utc::now().timestamp(), strat_params.open_delay_minutes)
                     && jepa_allows_entry
+                    && ai_allows_entry
                 {
                     let entry_price = current_price * (1.0 + 0.0002);
                     let available_cash = self.paper_balance.max(0.0);
@@ -879,7 +1098,7 @@ impl PaperTradingBot {
                                 qty,
                                 pnl_aud: None,
                                 return_pct: None,
-                                reason: sig.entry_mode.clone(),
+                                reason: format!("{} [JEPA:{} | AI:{}]", sig.entry_mode, jepa_dir_str, ai_stance_str),
                             };
                             self.record_alert(alert.clone());
 
@@ -948,9 +1167,7 @@ pub fn publish_remote_alert(alert: &SignalAlert) {
         }
     };
 
-    let topic = std::env::var("QFEX_ALERT_TOPIC")
-        .or_else(|_| std::env::var("ASX_ALERT_TOPIC"))
-        .unwrap_or_else(|_| "qfex_trade_alerts_stream_primary".to_string());
+    let topic = std::env::var("QFEX_ALERT_TOPIC").unwrap_or_else(|_| "qfex_trade_alerts_stream_primary".to_string());
     let url = format!("https://ntfy.sh/{}", topic.trim());
     let alert_copy = alert.clone();
 
@@ -1185,10 +1402,18 @@ mod tests {
         assert_eq!(res.symbol, "MRNA-USD");
         assert!(res.ending_equity > 0.0);
 
-        // 2. Bot runs 1m..9m optimization
+        // 2. Bot runs 1m..9m blind walk-forward optimization (scores only unseen >= 65% cutoff trades)
         let (_winning_params, opt_res) = bot.run_optimization("MRNA-USD", &bars, 16).unwrap();
         assert_eq!(opt_res.symbol, "MRNA-USD");
         assert!((1..=9).contains(&bot.active_interval));
+        let oos_cutoff = bars[(bars.len() * 65) / 100].ts;
+        for tr in &opt_res.trades {
+            let entry_ts: i64 = tr.entry_time.parse().unwrap();
+            assert!(
+                entry_ts >= oos_cutoff,
+                "Walk-forward winner reported pre-cutoff in-sample trade: {entry_ts} < {oos_cutoff}"
+            );
+        }
 
         // 3. Bot auto-optimizes and promotes (or culls if insufficient trades on synthetic fixture)
         if let Ok(auto_res) = bot.auto_optimize_and_promote("MRNA-USD", &bars) {

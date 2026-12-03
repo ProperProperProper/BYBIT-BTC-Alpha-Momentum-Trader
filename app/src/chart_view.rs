@@ -136,6 +136,38 @@ pub struct ChartState {
     /// What `PERP` would switch this chart to (its live HIP-3 perp, or a perp's listed
     /// instrument), set by the app each frame.
     pub switch_to: Option<&'static str>,
+    /// Last strategy timeframe adopted automatically for the current symbol, so strategy promotions
+    /// update the chart without overriding manual timeframe switches unless the strategy itself changes.
+    synced_strategy_tf: Option<Timeframe>,
+}
+
+pub fn interval_to_timeframe(interval: usize) -> Timeframe {
+    match interval.clamp(1, 9) {
+        1 => Timeframe::M1,
+        2 => Timeframe::M2,
+        3 => Timeframe::M3,
+        4 => Timeframe::M4,
+        5 => Timeframe::M5,
+        6 => Timeframe::M6,
+        7 => Timeframe::M7,
+        8 => Timeframe::M8,
+        9 => Timeframe::M9,
+        _ => Timeframe::M5,
+    }
+}
+
+/// Resolves the active promoted/backtested timeframe (`1m..=9m`) for `symbol` if configured.
+pub fn active_strategy_timeframe(symbol: &str) -> Option<Timeframe> {
+    let sec = tr_data::security(symbol);
+    let qfex_sym = tr_data::to_qfex_symbol(&sec.ticker);
+    let root = crate::worker::data_dir();
+    if let Ok(cfg) = tr_strategy::load_symbol_strategy(&root, &qfex_sym)
+        .or_else(|_| tr_strategy::load_symbol_strategy(&std::path::PathBuf::from("."), &qfex_sym))
+    {
+        return Some(interval_to_timeframe(cfg.interval));
+    }
+    let (interval, _ret, _wr, _pf, trades, _pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
+    (trades > 0).then(|| interval_to_timeframe(interval))
 }
 
 impl ChartState {
@@ -190,6 +222,33 @@ impl ChartState {
             hover_enabled: true,
             controls_in_strip: false,
             switch_to: None,
+            synced_strategy_tf: None,
+        }
+    }
+
+    /// Initializes timeframe to the active promoted strategy's interval before loading initial bars.
+    pub fn adopt_strategy_timeframe(&mut self) {
+        if !self.is_backtest_chart
+            && let Some(strat_tf) = active_strategy_timeframe(&self.sec.ticker)
+        {
+            self.tf = strat_tf;
+            self.synced_strategy_tf = Some(strat_tf);
+        }
+    }
+
+    /// Updates a watchlist chart's timeframe when its active strategy promotes a new interval,
+    /// or when `force` is true (e.g. clicking the symbol in the watchlist).
+    pub fn sync_strategy_timeframe(&mut self, w: &Worker, force: bool) {
+        if self.is_backtest_chart {
+            return;
+        }
+        if let Some(strat_tf) = active_strategy_timeframe(&self.sec.ticker)
+            && (force || self.synced_strategy_tf != Some(strat_tf))
+        {
+            self.synced_strategy_tf = Some(strat_tf);
+            if self.tf != strat_tf {
+                self.set_timeframe(strat_tf, w);
+            }
         }
     }
 
@@ -238,6 +297,8 @@ impl ChartState {
         self.symbol = sec.key();
         self.sec = sec;
         self.draw = DrawState::default();
+        self.synced_strategy_tf = None;
+        self.adopt_strategy_timeframe();
         self.load(w);
     }
 
@@ -2090,5 +2151,16 @@ mod tests {
         let utc_fill_ts = 1795789806; // 14:30 UTC
         let matched = c.match_bar_ts(utc_fill_ts);
         assert_eq!(matched, utc_fill_ts - 18_000, "14:30 UTC correctly shifts -5h to 09:30 EST within bar range");
+    }
+
+    #[test]
+    fn interval_to_timeframe_maps_one_through_nine_minutes() {
+        assert_eq!(interval_to_timeframe(1), Timeframe::M1);
+        assert_eq!(interval_to_timeframe(4), Timeframe::M4);
+        assert_eq!(interval_to_timeframe(6), Timeframe::M6);
+        assert_eq!(interval_to_timeframe(8), Timeframe::M8);
+        assert_eq!(interval_to_timeframe(9), Timeframe::M9);
+        assert_eq!(interval_to_timeframe(0), Timeframe::M1);
+        assert_eq!(interval_to_timeframe(99), Timeframe::M9);
     }
 }

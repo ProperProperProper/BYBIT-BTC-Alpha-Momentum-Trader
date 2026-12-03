@@ -1,8 +1,8 @@
 # Terminal data server: design (Historical Reference)
 
-> **Notice**: **ASX-Alpha-Momentum-Trader** runs directly as a standalone desktop trading station with local market data and paper execution. Central relay servers and external feeds have been superseded by direct local connectivity. This document is retained for historical architectural reference.
+> **Notice**: **US-QFEX-Alpha-Momentum-Trader** runs directly as a standalone desktop trading station with QFEX market data and local paper execution. Central relay servers have been superseded by direct connectivity. This document is retained for historical architectural reference.
 
-Status: **Superseded by Local ASX Alpha Integration**
+Status: **Superseded by US-QFEX Alpha Integration**
 Author: Grok Bot, for Micky. Research date: 2026-10-29. Times are UTC unless marked.
 
 Terminal today fetches all of its own data: public feeds, Treasury.gov, Senate eFD and the House Clerk, and local broker adapters. Each desktop process opens its own connections. The browser build serves sample data wherever a source blocks cross-origin requests (`TODO(web proxy)` in `crates/data/src/web.rs` and `crates/congress/src/db_web.rs`). This doc proposes the replacement Micky asked for: **one Rust server that every client (desktop, web, later mobile) connects to, so market data and user state sync in real time**. Hyperliquid is the first market-data source, and the design leaves a clean provider interface for licensed equities and options later.

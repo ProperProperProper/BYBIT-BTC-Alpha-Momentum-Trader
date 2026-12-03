@@ -1,5 +1,6 @@
-use crate::backtest::run_backtest;
-use crate::model::{BacktestResult, EntryMode, ExitMode, PromotionGate, StrategyParams};
+use crate::backtest::{run_backtest, run_backtest_windowed_with_jepa_mask};
+use crate::jepa::JepaForecast;
+use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams};
 use rand::Rng;
 use tr_core::Bar;
 
@@ -307,42 +308,156 @@ pub fn evaluate_promotion_gate(
     }
 }
 
-/// Generates AI proposals, querying local AI gateway if online or using bounded intelligent candidate generator.
-pub async fn fetch_ai_proposals(
-    symbol: &str,
-    interval: usize,
-    gateway_url: &str,
+/// Generates candidate parameter sets biased by JEPA's latent regime (`direction`, `regime_surprise`,
+/// `surprise_p90`, `confidence`) and seeded by persisted AI (NIM+JEPA) proposals plus local perturbations.
+pub fn generate_jepa_informed_candidates(
+    count: usize,
     base: &StrategyParams,
+    jepa: Option<&JepaForecast>,
+    ai_seeds: &[StrategyParams],
 ) -> Vec<StrategyParams> {
-    // Attempt local AI Gateway query
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(4)).build().unwrap_or_default();
-
-    let prompt = format!(
-        "Return bounded quantitative parameter suggestions for {} {}m candle open grid strategy: grid_lookback 5..120, grid_intervals 2..20, trailing_activation_pct 0.0..0.04, trailing_stop_pct 0.0..0.04",
-        symbol, interval
-    );
-
-    let body = serde_json::json!({
-        "prompt": prompt,
-        "max_tokens": 128,
-        "qos": "background"
-    });
-
-    if let Ok(resp) = client.post(gateway_url).json(&body).send().await
-        && resp.status().is_success()
-    {
-        // Local AI gateway answered
-        if let Ok(val) = resp.json::<serde_json::Value>().await
-            && let Some(text) = val.get("response").and_then(|r| r.as_str())
-            && let Ok(parsed) = serde_json::from_str::<Vec<StrategyParams>>(text)
-            && !parsed.is_empty()
-        {
-            return parsed;
-        }
+    let mut rng = rand::rng();
+    let mut out = Vec::with_capacity(count);
+    for seed in ai_seeds.iter().take(count) {
+        out.push(seed.clone());
     }
+    let high_surprise = jepa.is_some_and(|j| j.regime_surprise > j.surprise_p90.max(0.08));
+    let bullish = jepa.is_some_and(|j| j.direction == "BULLISH" && j.confidence >= 0.45);
+    let bearish = jepa.is_some_and(|j| j.direction == "BEARISH");
 
-    // Bounded stochastic proposals aligned with local research models
-    generate_candidates(4, base)
+    let entry_modes = if bullish {
+        [EntryMode::TopBreakout, EntryMode::UpperHalfCross, EntryMode::TopBreakout, EntryMode::AnyGridCross]
+    } else if bearish {
+        [EntryMode::LowerHalfCross, EntryMode::UpperHalfCross, EntryMode::TopBreakout, EntryMode::LowerHalfCross]
+    } else {
+        [EntryMode::AnyGridCross, EntryMode::TopBreakout, EntryMode::UpperHalfCross, EntryMode::LowerHalfCross]
+    };
+    let exit_modes =
+        [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
+    let sl_opts: &[f64] = if high_surprise {
+        &[0.010, 0.012, 0.014, 0.016, 0.018, 0.020, 0.024]
+    } else {
+        &[0.012, 0.016, 0.020, 0.024, 0.028, 0.032, 0.040, 0.050]
+    };
+    let tp_opts: &[f64] = if bullish && !high_surprise {
+        &[0.016, 0.020, 0.025, 0.030, 0.040, 0.050, 0.060, 0.080]
+    } else if bearish || high_surprise {
+        &[0.008, 0.010, 0.012, 0.015, 0.018, 0.022, 0.026]
+    } else {
+        &[0.010, 0.014, 0.018, 0.022, 0.028, 0.035, 0.045]
+    };
+    let trail_opts = [0.0, 0.004, 0.008, 0.012, 0.016, 0.020, 0.030, 0.040];
+    let delay_opts = [0usize, 5, 10, 15];
+    let interval_opts = [2usize, 3, 4, 5, 6, 8];
+
+    while out.len() < count {
+        let anchor = if !ai_seeds.is_empty() && rng.random_bool(0.45) {
+            &ai_seeds[rng.random_range(0..ai_seeds.len())]
+        } else {
+            base
+        };
+        let (min_lb, max_lb) = if high_surprise { (5usize, 35usize) } else { (5usize, 120usize) };
+        let lookback_offset: i32 = rng.random_range(-20..20);
+        let grid_lookback =
+            (anchor.grid_lookback as i32 + lookback_offset).clamp(min_lb as i32, max_lb as i32) as usize;
+        let trailing_activation_pct = if high_surprise {
+            trail_opts[rng.random_range(1..trail_opts.len())]
+        } else {
+            trail_opts[rng.random_range(0..trail_opts.len())]
+        };
+        let trailing_stop_pct =
+            if trailing_activation_pct > 0.0 { trail_opts[rng.random_range(1..trail_opts.len())] } else { 0.0 };
+
+        out.push(StrategyParams {
+            grid_lookback,
+            grid_intervals: interval_opts[rng.random_range(0..interval_opts.len())],
+            entry_mode: entry_modes[rng.random_range(0..entry_modes.len())],
+            exit_mode: exit_modes[rng.random_range(0..exit_modes.len())],
+            open_delay_minutes: delay_opts[rng.random_range(0..delay_opts.len())],
+            stop_loss_pct: sl_opts[rng.random_range(0..sl_opts.len())],
+            take_profit_pct: tp_opts[rng.random_range(0..tp_opts.len())],
+            trailing_activation_pct,
+            trailing_stop_pct,
+        });
+    }
+    out
+}
+
+/// Generates and ranks candidate parameter sets by running causal JEPA-filtered backtests
+/// over real `bars_1m` history for the target `interval`, incorporating cached NVIDIA NIM + JEPA
+/// parameter seeds if `data_dir` is provided.
+pub fn generate_ranked_proposals(
+    symbol: &str,
+    bars_1m: &[Bar],
+    interval: usize,
+    base: &StrategyParams,
+    count: usize,
+) -> Vec<StrategyParams> {
+    generate_ranked_proposals_with_dir(symbol, bars_1m, interval, base, count, None)
+}
+
+pub fn generate_ranked_proposals_with_dir(
+    symbol: &str,
+    bars_1m: &[Bar],
+    interval: usize,
+    base: &StrategyParams,
+    count: usize,
+    data_dir: Option<&std::path::Path>,
+) -> Vec<StrategyParams> {
+    let eval_bars = aggregate_bars(bars_1m, interval.clamp(1, 9));
+    let oos_split = if eval_bars.len() >= 35 { Some((eval_bars.len() * 65) / 100) } else { None };
+    let train_slice = match oos_split {
+        Some(s) => &eval_bars[..s],
+        None => &eval_bars,
+    };
+    let jepa = match (data_dir, oos_split) {
+        (Some(dir), None) => crate::jepa::evaluate_jepa_with_dir(train_slice, Some(dir), symbol),
+        _ => crate::jepa::evaluate_jepa(train_slice),
+    };
+    let ai_seeds = data_dir
+        .map(|d| {
+            let seeds = crate::trading_agents::load_cached_ai_param_seeds(d, symbol, 7200);
+            let _ = crate::trading_agents::trigger_ai_param_seeds_if_stale(
+                d,
+                symbol,
+                train_slice,
+                jepa.as_ref(),
+                base,
+                "Strategy Lab walk-forward train slice",
+                1800,
+            );
+            seeds
+        })
+        .unwrap_or_default();
+
+    let pool = generate_jepa_informed_candidates((count * 8).max(32), base, jepa.as_ref(), &ai_seeds);
+    if eval_bars.len() < 10 {
+        return pool.into_iter().take(count).collect();
+    }
+    let jepa_mask = crate::jepa::evaluate_jepa_causal_mask(&eval_bars);
+    let cutoff = oos_split.map(|s| eval_bars[s].ts);
+    let mut scored: Vec<(bool, f64, StrategyParams)> = pool
+        .into_iter()
+        .map(|cand| {
+            let res = run_backtest_windowed_with_jepa_mask(
+                symbol,
+                interval.clamp(1, 9),
+                &eval_bars,
+                &cand,
+                DEFAULT_TESTING_BALANCE,
+                0.95,
+                2.0,
+                0.0,
+                &jepa_mask,
+                cutoff,
+            );
+            let qualifies = res.total_trades >= 3 && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
+            let score = if res.total_trades >= 3 { res.total_return_pct + res.win_rate * 0.05 } else { -1000.0 };
+            (qualifies, score, cand)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)));
+    scored.into_iter().take(count).map(|(_, _, p)| p).collect()
 }
 
 #[cfg(test)]

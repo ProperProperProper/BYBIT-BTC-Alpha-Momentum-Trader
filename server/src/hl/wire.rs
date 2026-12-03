@@ -102,7 +102,7 @@ pub fn interval(tf: Timeframe) -> &'static str {
 
 fn static_interval(s: &str) -> Option<&'static str> {
     // Do not derive protocol parsing from `Timeframe::ALL`: that list is the UI's
-    // currently exposed ASX timeframes and can legitimately omit intervals that the
+    // currently exposed timeframes and can legitimately omit intervals that the
     // gateway still receives from Hyperliquid subscriptions and recorded sessions.
     match s {
         "1m" => Some("1m"),

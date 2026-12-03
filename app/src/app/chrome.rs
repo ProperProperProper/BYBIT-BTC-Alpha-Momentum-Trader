@@ -659,7 +659,7 @@ impl TerminalApp {
             for key in &self.watchlist {
                 let sec = tr_data::security(key);
                 let (interval, return_pct, win_rate, pf, trades, cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
-                if win_rate < 80.0 {
+                if trades == 0 {
                     continue;
                 }
 
@@ -696,19 +696,21 @@ impl TerminalApp {
                 let intv_x = r.left() + 48.0;
                 pt.text(pos2(intv_x, r.top() + 7.0), Align2::LEFT_TOP, &interval_badge, mono(10.0), theme::amber());
 
-                let ret_str = if r.width() >= 260.0 {
-                    format!("+${:.0} ({:+.1}%)", cum_pnl, return_pct)
+                let pnl_col = if cum_pnl >= 0.0 { theme::up() } else { theme::down() };
+                let pnl_signed = if cum_pnl >= 0.0 {
+                    format!("+${cum_pnl:.2}")
                 } else {
-                    format!("+${:.0}k ({:+.0}%)", cum_pnl / 1000.0, return_pct)
+                    format!("-${:.2}", cum_pnl.abs())
                 };
-                pt.text(pos2(r.right() - 6.0, r.top() + 6.0), Align2::RIGHT_TOP, ret_str, mono(10.5), theme::up());
+                let ret_str = format!("{pnl_signed} ({return_pct:+.1}%)");
+                pt.text(pos2(r.right() - 6.0, r.top() + 6.0), Align2::RIGHT_TOP, ret_str, mono(10.5), pnl_col);
 
                 // Bottom Line: Stats on left, Cumulative PnL on right if wider
                 let sub_left = format!("Win: {:.0}% · PF: {:.2} · {} trades", win_rate, pf, trades);
                 pt.text(pos2(r.left() + 6.0, r.bottom() - 6.0), Align2::LEFT_BOTTOM, sub_left, ui_font(9.5), theme::muted());
 
                 if r.width() >= 270.0 {
-                    let sub_right = format!("PnL: +${:.0}", cum_pnl);
+                    let sub_right = format!("PnL: {pnl_signed}");
                     pt.text(pos2(r.right() - 6.0, r.bottom() - 6.0), Align2::RIGHT_BOTTOM, sub_right, mono(9.5), theme::muted());
                 }
 
@@ -716,8 +718,8 @@ impl TerminalApp {
                     out.push(SidebarCmd::Action(Action::ShowStratChart(key.clone(), tf)));
                 }
                 resp.on_hover_text(format!(
-                    "{} Backtest Result (★ {}m):\n• Cumulative Net PnL: +${:.2} USD\n• Total Return: {:+.2}%\n• Ending Equity: ${:.2} USD (Starting Balance: $100.00 USD)\n• Win Rate: {:.1}% ({} trades)\n• Profit Factor: {:.2}\nClick to view Backtest chart with Buy/Sell markers",
-                    sec.ticker, interval, cum_pnl, return_pct, tr_strategy::DEFAULT_TESTING_BALANCE + cum_pnl, win_rate, trades, pf
+                    "{} Backtest Result (★ {}m):\n• Cumulative Net PnL: {} USD\n• Total Return: {:+.2}%\n• Ending Equity: ${:.2} USD (Starting Balance: $100.00 USD)\n• Win Rate: {:.1}% ({} trades)\n• Profit Factor: {:.2}\nClick to view Backtest chart with Buy/Sell markers",
+                    sec.ticker, interval, pnl_signed, return_pct, tr_strategy::DEFAULT_TESTING_BALANCE + cum_pnl, win_rate, trades, pf
                 ));
             }
 

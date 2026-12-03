@@ -8,7 +8,7 @@ use tr_strategy::BacktestResult;
 use crate::chart_view::ChartState;
 use crate::congress_view::Action;
 use crate::dock::PaneId;
-use crate::theme::{amber, dp, mono, muted, text, ui_font, up};
+use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 use crate::worker::Worker;
 
 pub struct BacktestPaneState {
@@ -92,11 +92,13 @@ impl BacktestPaneState {
             ui.label(RichText::new(format!("★ {}", intv_str)).font(mono(11.0)).color(up()));
             ui.label(RichText::new("·").color(muted()));
             let (_intv, return_pct, _wr, _pf, _trades, cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
+            let pnl_signed = if cum_pnl >= 0.0 { format!("+${cum_pnl:.2}") } else { format!("-${:.2}", cum_pnl.abs()) };
+            let pnl_col = if cum_pnl >= 0.0 { up() } else { down() };
             ui.label(
-                RichText::new(format!("Cum PnL: +${:.2} (+{:.1}%)", cum_pnl, return_pct))
+                RichText::new(format!("Cum PnL: {pnl_signed} ({return_pct:+.1}%)"))
                     .font(mono(11.0))
                     .strong()
-                    .color(up()),
+                    .color(pnl_col),
             );
             ui.label(RichText::new("·").color(muted()));
             ui.label(RichText::new("Simulated Trades").font(mono(10.0)).color(amber())).on_hover_text(&self.status);

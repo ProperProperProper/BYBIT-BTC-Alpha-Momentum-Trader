@@ -24,12 +24,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod alpaca;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod asx;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod cache;
 pub mod crypto;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod markets;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod paper;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod qfex;
 pub mod remote;
@@ -53,12 +53,9 @@ use tokio::sync::mpsc;
 use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use asx::{
-    AsxAccount, AsxClient, AsxQuote, PaperFunds, PaperOrder, PaperPosition, TradeEnv, clean_ticker, symbol_market_id,
-    validate_loopback_only,
-};
-#[cfg(not(target_arch = "wasm32"))]
 pub use cache::BarCache;
+#[cfg(not(target_arch = "wasm32"))]
+pub use paper::{PaperFunds, PaperOrder, PaperPosition, TradeEnv, validate_loopback_only};
 #[cfg(not(target_arch = "wasm32"))]
 pub use qfex::{
     QFEX_STOCK_MAKER_FEE_RATE, QFEX_STOCK_TAKER_FEE_RATE, QfexClient, QfexCredentials, QfexOrderAck,

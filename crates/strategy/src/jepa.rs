@@ -46,28 +46,95 @@ fn encode_bar(bar: &Bar, prev_close: f64, avg_vol: f64, dct: (f64, f64)) -> [f64
     [ret.tanh(), range.tanh(), body.tanh(), upper_wick.tanh(), lower_wick.tanh(), vol_ratio, dct.0, dct.1]
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct PersistedJepaWeights {
+    #[serde(default)]
     weights: HashMap<String, [[f64; LATENT_DIM]; LATENT_DIM]>,
+    #[serde(default)]
+    last_trained_ts: HashMap<String, i64>,
 }
 
-fn load_weights(dir: &Path, symbol: &str) -> Option<[[f64; LATENT_DIM]; LATENT_DIM]> {
-    let raw = std::fs::read_to_string(dir.join("jepa_weights.json")).ok()?;
-    let parsed: PersistedJepaWeights = serde_json::from_str(&raw).ok()?;
-    parsed.weights.get(symbol).copied()
+fn identity_anchor() -> [[f64; LATENT_DIM]; LATENT_DIM] {
+    let mut init = [[0.0_f64; LATENT_DIM]; LATENT_DIM];
+    for (i, row) in init.iter_mut().enumerate() {
+        row[i] = 0.5;
+    }
+    init
 }
 
-fn save_weights(dir: &Path, symbol: &str, w: &[[f64; LATENT_DIM]; LATENT_DIM]) {
+fn load_weights(dir: &Path, symbol: &str) -> (Option<[[f64; LATENT_DIM]; LATENT_DIM]>, Option<i64>) {
+    let Ok(raw) = std::fs::read_to_string(dir.join("jepa_weights.json")) else {
+        return (None, None);
+    };
+    let Ok(parsed) = serde_json::from_str::<PersistedJepaWeights>(&raw) else {
+        return (None, None);
+    };
+    (parsed.weights.get(symbol).copied(), parsed.last_trained_ts.get(symbol).copied())
+}
+
+fn save_weights(dir: &Path, symbol: &str, w: &[[f64; LATENT_DIM]; LATENT_DIM], last_ts: i64) {
     let path = dir.join("jepa_weights.json");
-    let mut parsed: PersistedJepaWeights = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(PersistedJepaWeights { weights: HashMap::new() });
+    let mut parsed: PersistedJepaWeights =
+        std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     parsed.weights.insert(symbol.to_string(), *w);
+    parsed.last_trained_ts.insert(symbol.to_string(), last_ts);
     let _ = std::fs::create_dir_all(dir);
     if let Ok(json) = serde_json::to_string_pretty(&parsed) {
         let _ = std::fs::write(path, json);
     }
+}
+
+fn compute_latents(bars: &[Bar]) -> Vec<[f64; LATENT_DIM]> {
+    let avg_vol = bars.iter().map(|b| b.volume).sum::<f64>() / bars.len().max(1) as f64;
+    let mut log_rets = Vec::with_capacity(bars.len().saturating_sub(1));
+    for i in 1..bars.len() {
+        let prev = bars[i - 1].close.max(1e-6);
+        log_rets.push((bars[i].close / prev).max(1e-6).ln());
+    }
+    let mut latents = Vec::with_capacity(bars.len().saturating_sub(1));
+    for i in 1..bars.len() {
+        let start = i.saturating_sub(10);
+        let dct = dct_rhythm(&log_rets[start..i]);
+        latents.push(encode_bar(&bars[i], bars[i - 1].close, avg_vol, dct));
+    }
+    latents
+}
+
+fn step_jepa_online(
+    w: &mut [[f64; LATENT_DIM]; LATENT_DIM],
+    x: &[f64; LATENT_DIM],
+    y: &[f64; LATENT_DIM],
+    update_weights: bool,
+    pred_sum: &mut f64,
+    pred_sq_sum: &mut f64,
+    n_preds: &mut usize,
+) -> f64 {
+    let lr = 0.05;
+    let l2_decay = 0.0001;
+    let anchor = 0.5;
+    let mut sq_err = 0.0;
+    for i in 0..LATENT_DIM {
+        let mut s = 0.0;
+        for j in 0..LATENT_DIM {
+            s += w[i][j] * x[j];
+        }
+        if i == 0 {
+            *pred_sum += s;
+            *pred_sq_sum += s * s;
+            *n_preds += 1;
+        }
+        let err = y[i] - s;
+        sq_err += err * err;
+        if update_weights {
+            for j in 0..LATENT_DIM {
+                // Elastic anchor toward 0.5*I + L2 regularization prevents rank-1 collapse
+                let target_w = if i == j { anchor } else { 0.0 };
+                w[i][j] += lr * (err * x[j] - l2_decay * (w[i][j] - target_w));
+                w[i][j] = w[i][j].clamp(-2.0, 2.0);
+            }
+        }
+    }
+    (sq_err / LATENT_DIM as f64).sqrt()
 }
 
 /// Trains a lightweight online latent predictor $z_{t+1} \approx W z_t$ over `bars`
@@ -76,70 +143,48 @@ pub fn evaluate_jepa(bars: &[Bar]) -> Option<JepaForecast> {
     evaluate_jepa_with_dir(bars, None, "")
 }
 
-/// Persistent, recursively-learning JEPA evaluator: loads prior $W$ for `symbol` from `dir/jepa_weights.json`,
-/// updates online, and persists the refined weights.
+/// Persistent, incrementally-learning JEPA evaluator: loads prior $W$ and `last_trained_ts` for `symbol`
+/// from `dir/jepa_weights.json`, updates $W$ only on unseen closed bars (`ts > last_trained_ts`),
+/// and persists updated weights.
 pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) -> Option<JepaForecast> {
     if bars.len() < 6 {
         return None;
     }
 
-    let avg_vol = bars.iter().map(|b| b.volume).sum::<f64>() / bars.len() as f64;
-    let mut log_rets = Vec::with_capacity(bars.len() - 1);
-    for i in 1..bars.len() {
-        let prev = bars[i - 1].close.max(1e-6);
-        log_rets.push((bars[i].close / prev).max(1e-6).ln());
-    }
-    let mut latents = Vec::with_capacity(bars.len() - 1);
-    for i in 1..bars.len() {
-        let end = i;
-        let start = end.saturating_sub(10);
-        let dct = dct_rhythm(&log_rets[start..end]);
-        latents.push(encode_bar(&bars[i], bars[i - 1].close, avg_vol, dct));
-    }
+    let norm_sym = if symbol.is_empty() { String::new() } else { tr_data::to_qfex_symbol(symbol) };
+    let latents = compute_latents(bars);
+    let (loaded_w, last_ts) = if let Some(d) = dir
+        && !norm_sym.is_empty()
+    {
+        load_weights(d, &norm_sym)
+    } else {
+        (None, None)
+    };
+    let mut w = loaded_w.unwrap_or_else(identity_anchor);
 
-    // Load persisted weights if available, otherwise initialize to 0.5*I
-    let mut w = dir.and_then(|d| load_weights(d, symbol)).unwrap_or_else(|| {
-        let mut init = [[0.0_f64; LATENT_DIM]; LATENT_DIM];
-        for (i, row) in init.iter_mut().enumerate() {
-            row[i] = 0.5;
-        }
-        init
-    });
-
-    let lr = 0.05;
-    let l2_decay = 0.0001;
-    let anchor = 0.5;
     let mut last_surprise = 0.0;
     let mut surprises = Vec::with_capacity(latents.len());
     let mut pred_sum = 0.0_f64;
     let mut pred_sq_sum = 0.0_f64;
     let mut n_preds = 0usize;
+    let mut max_updated_ts: Option<i64> = None;
 
     for t in 0..latents.len().saturating_sub(1) {
-        let x = &latents[t];
-        let y = &latents[t + 1];
-        let mut sq_err = 0.0;
-        for i in 0..LATENT_DIM {
-            let mut s = 0.0;
-            for j in 0..LATENT_DIM {
-                s += w[i][j] * x[j];
-            }
-            if i == 0 {
-                pred_sum += s;
-                pred_sq_sum += s * s;
-                n_preds += 1;
-            }
-            let err = y[i] - s;
-            sq_err += err * err;
-            for j in 0..LATENT_DIM {
-                // Elastic anchor toward 0.5*I + L2 regularization prevents rank-1 collapse
-                let target_w = if i == j { anchor } else { 0.0 };
-                w[i][j] += lr * (err * x[j] - l2_decay * (w[i][j] - target_w));
-                w[i][j] = w[i][j].clamp(-2.0, 2.0);
-            }
-        }
-        last_surprise = (sq_err / LATENT_DIM as f64).sqrt();
+        let target_ts = bars[t + 2].ts;
+        let should_update = last_ts.is_none_or(|lts| target_ts > lts);
+        last_surprise = step_jepa_online(
+            &mut w,
+            &latents[t],
+            &latents[t + 1],
+            should_update,
+            &mut pred_sum,
+            &mut pred_sq_sum,
+            &mut n_preds,
+        );
         surprises.push(last_surprise);
+        if should_update {
+            max_updated_ts = Some(max_updated_ts.map_or(target_ts, |m| m.max(target_ts)));
+        }
     }
 
     surprises.sort_by(|a, b| a.total_cmp(b));
@@ -149,7 +194,6 @@ pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) ->
         surprises[((surprises.len() as f64 * 0.90) as usize).min(surprises.len() - 1)]
     };
 
-    // Variance floor check (VICReg-style anti-collapse guard)
     let pred_var = if n_preds > 1 {
         let mean = pred_sum / n_preds as f64;
         (pred_sq_sum / n_preds as f64 - mean * mean).max(0.0)
@@ -159,15 +203,12 @@ pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) ->
     let collapsed = pred_var < 1e-8;
 
     let latest = latents.last()?;
-    let mut next_pred = [0.0_f64; LATENT_DIM];
-    for i in 0..LATENT_DIM {
-        for j in 0..LATENT_DIM {
-            next_pred[i] += w[i][j] * latest[j];
-        }
+    let mut next_pred_0 = 0.0_f64;
+    for j in 0..LATENT_DIM {
+        next_pred_0 += w[0][j] * latest[j];
     }
 
-    // Index 0 of latent space corresponds to normalized return
-    let score = if collapsed { 0.0 } else { next_pred[0] };
+    let score = if collapsed { 0.0 } else { next_pred_0 };
     let direction = if collapsed {
         "NEUTRAL"
     } else if score > 0.002 {
@@ -180,9 +221,10 @@ pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) ->
     let confidence = if collapsed { 0.05 } else { (1.0 / (1.0 + last_surprise * 4.0)).clamp(0.05, 0.99) };
 
     if let Some(d) = dir
-        && !symbol.is_empty()
+        && !norm_sym.is_empty()
+        && let Some(new_ts) = max_updated_ts
     {
-        save_weights(d, symbol, &w);
+        save_weights(d, &norm_sym, &w, new_ts);
     }
 
     Some(JepaForecast {
@@ -192,6 +234,75 @@ pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) ->
         surprise_p90,
         confidence,
     })
+}
+
+/// Computes a strictly causal per-bar entry filter mask (`true` = JEPA does not predict `BEARISH`)
+/// for backtest parity with live paper execution.
+///
+/// Uses an incremental $O(N)$ pass over `candles` updating $W$ only from strictly past transitions
+/// up to candle `k` before scoring `candles[k]`.
+pub fn evaluate_jepa_causal_mask(candles: &[Bar]) -> Vec<bool> {
+    let mut allow = vec![true; candles.len()];
+    if candles.len() < 6 {
+        return allow;
+    }
+
+    // Running average volume is computed causally using prefix volumes up to candle k.
+    let mut log_rets = Vec::with_capacity(candles.len());
+    let mut prefix_vol = 0.0_f64;
+    let mut latents: Vec<[f64; LATENT_DIM]> = Vec::with_capacity(candles.len());
+    prefix_vol += candles[0].volume;
+
+    let mut w = identity_anchor();
+    let mut pred_sum = 0.0_f64;
+    let mut pred_sq_sum = 0.0_f64;
+    let mut n_preds = 0usize;
+
+    for k in 1..candles.len() {
+        prefix_vol += candles[k].volume;
+        let prev = candles[k - 1].close.max(1e-6);
+        log_rets.push((candles[k].close / prev).max(1e-6).ln());
+        let start = log_rets.len().saturating_sub(10);
+        let dct = dct_rhythm(&log_rets[start..]);
+        let avg_vol = prefix_vol / (k + 1) as f64;
+        let lat = encode_bar(&candles[k], candles[k - 1].close, avg_vol, dct);
+        latents.push(lat);
+
+        if latents.len() >= 2 {
+            let t = latents.len() - 2;
+            let _ = step_jepa_online(
+                &mut w,
+                &latents[t],
+                &latents[t + 1],
+                true,
+                &mut pred_sum,
+                &mut pred_sq_sum,
+                &mut n_preds,
+            );
+        }
+
+        if k >= 5 {
+            let pred_var = if n_preds > 1 {
+                let mean = pred_sum / n_preds as f64;
+                (pred_sq_sum / n_preds as f64 - mean * mean).max(0.0)
+            } else {
+                0.0
+            };
+            let collapsed = pred_var < 1e-8;
+            if collapsed {
+                allow[k] = true;
+            } else {
+                let mut next_pred_0 = 0.0_f64;
+                for j in 0..LATENT_DIM {
+                    next_pred_0 += w[0][j] * lat[j];
+                }
+                // Matches live entry gate: veto only on BEARISH (`score < -0.002`)
+                allow[k] = next_pred_0 >= -0.002;
+            }
+        }
+    }
+
+    allow
 }
 
 #[cfg(test)]
@@ -230,5 +341,44 @@ mod tests {
         let f = evaluate_jepa(&flat).expect("expected JEPA forecast");
         assert_eq!(f.direction, "NEUTRAL");
         assert!(f.predicted_return_score.is_finite());
+    }
+
+    #[test]
+    fn jepa_incremental_persistence_only_trains_unseen_bars() {
+        let dir = std::env::temp_dir().join(format!("jepa_inc_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bars: Vec<Bar> = (0..10)
+            .map(|i| bar(100 + i * 60, 100.0 + i as f64, 102.0 + i as f64, 99.0 + i as f64, 101.0 + i as f64, 1000.0))
+            .collect();
+
+        let _ = evaluate_jepa_with_dir(&bars[..9], Some(&dir), "MRNA-USD").unwrap();
+        let (w1, ts1) = load_weights(&dir, "MRNA-USD");
+        assert_eq!(ts1, Some(bars[8].ts));
+
+        // Repeating on exact same bars must NOT alter persisted weights
+        let _ = evaluate_jepa_with_dir(&bars[..9], Some(&dir), "MRNA-USD").unwrap();
+        let (w2, ts2) = load_weights(&dir, "MRNA-USD");
+        assert_eq!(w1, w2);
+        assert_eq!(ts2, ts1);
+
+        // Appending one unseen bar updates weights and advances timestamp
+        let _ = evaluate_jepa_with_dir(&bars, Some(&dir), "MRNA-USD").unwrap();
+        let (w3, ts3) = load_weights(&dir, "MRNA-USD");
+        assert_eq!(ts3, Some(bars[9].ts));
+        assert_ne!(w3, w2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jepa_causal_mask_flags_bearish_downtrend() {
+        let downtrend: Vec<Bar> = (0..25)
+            .map(|i| {
+                let c = (200.0 - i as f64 * 4.0).max(5.0);
+                bar(100 + i * 60, c + 2.0, c + 3.0, c - 1.0, c, 1500.0)
+            })
+            .collect();
+        let mask = evaluate_jepa_causal_mask(&downtrend);
+        assert_eq!(mask.len(), downtrend.len());
+        assert!(mask.iter().skip(6).any(|&allowed| !allowed), "Expected causal JEPA mask to veto BEARISH bars");
     }
 }

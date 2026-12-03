@@ -1,50 +1,25 @@
-# Goal: ASX-Alpha-Momentum-Trader
+# Goal: US-QFEX-Alpha-Momentum-Trader
 
-An automated, strategy-driven, and quantitative trading platform and autonomous execution engine in pure Rust for Australian Securities Exchange (ASX) equities and ETFs. 
+An automated, strategy-driven, and quantitative trading platform and autonomous execution engine in pure Rust for 24x7 US Equity & QFEX perpetual stock contracts (`MRNA-USD`, `ANT-USD`, `NVDA-USD`, `MU-USD`, `SNDK-USD`, `OMH-USD`, `APP-USD`).
 
-Designed specifically to capture excess alpha by decoupling from the broad index "Iron Ore Trap" and focusing dynamically on high-conviction compounders and financial leaders passing an uncompromising **$\ge 80\%$ Win Rate threshold** (`AU.CSL`, `AU.MQG`, `AU.WBC`). All symbols under 80% Win Rate have been permanently pruned and removed. Combines high-performance native GPU charting (wgpu/Metal) with automated algorithmic trading (DRBT-Grid), AI-assisted hyperparameter optimization, Sydney session (AEST/AEDT) lifecycle automation, weekly session grouping respecting public holidays and early closes, single-position-per-symbol portfolio constraints, and Apple Silicon thermal management. Testing starting balance for each symbol tested is **$66,000 AUD** ($198,000 AUD total basket; 100% AUD denominated).
+Combines native GPU charting (`wgpu`/Metal) with automated algorithmic trading (DRBT-Grid), JEPA delayed-generalization scoring, AI-assisted hyperparameter optimization (`1m..=9m`), single-position-per-symbol portfolio constraints, strict zero leverage (`1.0x`), QFEX fee schedules (`0.10%` taker / `0.05%` maker), and Apple Silicon thermal management. Starting balance is **$100.00 USD** (`100%` USD denominated).
 
-## Investment Thesis: Escaping the "Iron Ore Trap"
-See full thesis in [`docs/ASX_ALPHA_MOMENTUM_THESIS.md`](ASX_ALPHA_MOMENTUM_THESIS.md) / [`docs/planning/asx_alpha_stock_selection_rationale.md`](planning/asx_alpha_stock_selection_rationale.md):
-- **Active $\ge 80\%$ Win Rate Holdings**: CSL Limited (`AU.CSL` - 83.3% WR), Macquarie Group (`AU.MQG` - 88.9% WR), Westpac Banking Corp (`AU.WBC` - 100.0% WR).
-- **Pruned / Excluded (< 80% Win Rate)**: Pro Medicus (`AU.PME` - 76.9%), Commonwealth Bank (`AU.CBA` - 77.8%), Bank of Queensland (`AU.BOQ` - 66.7%), ANZ (`AU.ANZ` - 56.2%), National Australia Bank (`AU.NAB` - 54.5%), Bendigo & Adelaide Bank (`AU.BEN` - 46.7%), WiseTech (`AU.WTC` - 60.0%).
-- **Benchmark / Comparison**: Vanguard Australian Shares Index ETF (`VAS`) and BetaShares Australia 200 ETF (`A200`).
-- **Target Performance**: Systematic momentum capture on non-mining quality leaders outperforming broad cyclical mining drag.
+## Portfolio Architecture (`>= 80%` Win Rate Qualification Gate)
+See [`docs/analysis/US_QFEX_ALPHA_MOMENTUM_THESIS.md`](../analysis/US_QFEX_ALPHA_MOMENTUM_THESIS.md) and [`docs/planning/us_qfex_alpha_stock_selection_rationale.md`](us_qfex_alpha_stock_selection_rationale.md):
+- **Active Watchlist (All 7 Tracked 24x7)**: `MRNA-USD`, `ANT-USD`, `NVDA-USD`, `MU-USD`, `SNDK-USD`, `OMH-USD`, `APP-USD`.
+- **Execution Rules**: Zero leverage (`1.0x`), strictly max `1` open position per symbol, candle-close signal execution with causal next-bar/intrabar risk exits, and `1m..=9m` parameter sweeps persisted per symbol in `backtest_stats.json`.
 
 ## Security Hardening Mandates
-1. **Isolated & Dedicated Feeds**: The application routes data cleanly through native ASX data pipelines and paper execution engines.
-2. **Watchlist-Only Feeds**: Market data, history, quotes, and streaming are strictly confined to instruments in the active watchlist.
-3. **Loopback-Only Networking**: External non-loopback connections are blocked by the security firewall.
-4. **No Third-Party Logins**: Zero unauthorized broker login handlers.
-5. **No Email / Webhooks**: Zero email dispatching and zero webhooks. Notifications are 100% desktop/in-app toasts.
-6. **No SSH / FTP**: Remote management and file transfer protocols are strictly forbidden.
-7. **No Auto-Updater / Telemetry**: Auto-updater (Sparkle) and update commands are completely removed.
-8. **No Secrets in Repo**: Authentication is handled locally; zero credentials committed.
+1. **Isolated & Dedicated Feeds**: Routes US equities and QFEX perpetual contracts through `QfexClient` (`wss://mds.qfex.com` + QFEX REST) with US Yahoo Finance fallback and SQLite persistence (`bars.sqlite3`).
+2. **Watchlist-Focused Execution**: Only pure US/QFEX tickers run live paper trading and backtesting.
+3. **Loopback-Only Validator**: Non-loopback restricted services and legacy non-US tickers are blocked.
+4. **No Email / Webhooks**: Zero outgoing email dispatching or webhooks; notifications render locally in-app.
+5. **No SSH / FTP**: Remote administration and file transfer protocols are strictly forbidden.
+6. **No Auto-Updater / Telemetry**: Sparkle and remote update checkers are permanently removed.
+7. **No Secrets in Repo**: Local keychain / environment configuration; zero credentials committed.
 
 ## Architecture
-- **Pure Rust Stack**: Native wgpu GPU rendering, egui immediate-mode UI, tokio async engine, rusqlite local storage.
-- **Dedicated Crate**: `crates/data` implements `AsxClient` with built-in loopback and watchlist verification.
-- **Market Data Router**: `crates/data` feeds all quotes and history directly.
-- **Strategy & AI Engine**: `crates/strategy` provides quantitative optimization, multi-core cooling governor, grid search, and paper execution.
-- **In-App Notifications**: On-screen animated toasts deliver private notifications.
-
-## Completed Milestones
-- [x] Command line, docking workspace, saved layouts, layout deletion, rebindable hotkeys.
-- [x] wgpu GPU charts: candles/bars/line/area, 1m–1M, drawings, 151 indicators.
-- [x] ASX Data integration (`crates/data`).
-- [x] Loopback firewall with SSH/FTP/SMTP/webhook rejection.
-- [x] Watchlist-only data feed enforcement.
-- [x] Complete removal of auto-updater and telemetry.
-- [x] Pre-push security verification and GitHub repository rename to `ASX-Alpha-Momentum-Trader`.
-- [x] AI Quantitative Bot & Strategy Lab pane (`PaneKind::Strategy`, code `AI`).
-- [x] Dedicated Backtest Runner chart (`PaneKind::Backtest`, code `BT`) separated completely from standard watchlist chart (`GP`).
-- [x] Real & paper executed order fills rendered on standard watchlist chart (`B` green / `S` red badges, hover cards, price level ticks).
-- [x] Apple Silicon multi-core thermal management distributing workload across all E-cores with background QoS.
-- [x] Full state persistence for saved layouts, workspace dock states, and demo accounts.
-- [x] **Custom Daily Candle Architecture**:
-  - Aggregates strictly from first candle (10:00 AM Sydney) to second-last candle (15:00 PM Sydney).
-  - Ignores last hour candle (16:00 PM Sydney / closing auction) eliminating 20-minute reporting auction lag.
-  - Groups candles by Sydney trading calendar; blanks weekends and official ASX public holidays.
-  - **Deliberate Exclusion of Delayed Data**: Due to 20-minute delays, closing auction prints arrive post-session and were never available for placing orders; Friday close candle is NEVER absorbed by delayed prints, and next day NEVER absorbs it. Both are deliberately excluded.
-- [x] **Weekly Session Grouping**: Sessions are grouped into weekly blocks respecting official ASX holidays and early closes.
-- [x] **Candle-Close Execution**: Buys on signal candle close and sells on exit trigger candle close with entry/exit prices and PnL % displayed.
+- **Pure Rust Stack**: Native `wgpu` GPU rendering, `egui` UI, `tokio` async engine, `rusqlite` bar cache (`bars.sqlite3`).
+- **Data Crate (`crates/data`)**: Implements `QfexClient` (`crates/data/src/qfex.rs`), `Markets`, and `PaperFunds`/`PaperPosition`/`PaperOrder` (`crates/data/src/paper.rs`).
+- **Strategy & JEPA Engine (`crates/strategy`)**: Quantitative backtesting across `1m..=9m`, `512`-candidate multi-interval optimization, L2-regularized JEPA forecasting, cooling governor, and autonomous paper trading bot.
+- **Desktop Bundle**: `us-qfex-trader` packaged as `/Applications/US-QFEX Alpha Momentum Trader.app`.

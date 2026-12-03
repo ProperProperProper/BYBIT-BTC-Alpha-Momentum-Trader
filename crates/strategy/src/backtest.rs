@@ -32,7 +32,8 @@ pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
     markers
 }
 
-/// Replays a series of completed candles through the Grid Open-Cross strategy with causal risk exits.
+/// Replays a series of completed candles through the Grid Open-Cross strategy with causal risk exits
+/// and causal JEPA non-bearish entry confirmation (matching live paper gating).
 #[allow(clippy::too_many_arguments)]
 pub fn run_backtest(
     symbol: &str,
@@ -44,6 +45,63 @@ pub fn run_backtest(
     slippage_bps: f64,
     commission: f64,
 ) -> BacktestResult {
+    let jepa_allow = crate::jepa::evaluate_jepa_causal_mask(candles);
+    run_backtest_with_jepa_mask(
+        symbol,
+        interval,
+        candles,
+        params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        &jepa_allow,
+    )
+}
+
+/// Same simulation loop as [`run_backtest`], reusing a precomputed causal JEPA entry mask across
+/// parameter optimization batches for O(N) amortized cost.
+#[allow(clippy::too_many_arguments)]
+pub fn run_backtest_with_jepa_mask(
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    params: &StrategyParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    jepa_allow_entry: &[bool],
+) -> BacktestResult {
+    run_backtest_windowed_with_jepa_mask(
+        symbol,
+        interval,
+        candles,
+        params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        jepa_allow_entry,
+        None,
+    )
+}
+
+/// Simulates completed candles using causal grid + JEPA signals across the entire series, optionally
+/// restricting execution/scoring to an unseen out-of-sample blind walk-forward slice (`ts >= oos_start_ts`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_backtest_windowed_with_jepa_mask(
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    params: &StrategyParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    jepa_allow_entry: &[bool],
+    oos_start_ts: Option<i64>,
+) -> BacktestResult {
     let signals = evaluate_signals(candles, params);
     let mut cash = capital;
     let mut position_qty = 0.0;
@@ -54,8 +112,22 @@ pub fn run_backtest(
     let slip = slippage_bps / 10000.0;
     let mut peak_equity = capital;
     let mut max_drawdown = 0.0;
+    let mut candle_cursor = 0usize;
 
     for sig in &signals {
+        while candle_cursor < candles.len() && candles[candle_cursor].ts < sig.bar_time {
+            candle_cursor += 1;
+        }
+        if let Some(cutoff) = oos_start_ts
+            && sig.bar_time < cutoff
+        {
+            continue;
+        }
+        let jepa_allowed = if candle_cursor < candles.len() && candles[candle_cursor].ts == sig.bar_time {
+            jepa_allow_entry.get(candle_cursor).copied().unwrap_or(true)
+        } else {
+            true
+        };
         // 1. If currently in position, evaluate exits on this candle
         let mut exit_occurred = false;
         if position_qty > 0.0 {
@@ -117,11 +189,12 @@ pub fn run_backtest(
             }
         }
 
-        // 2. If flat and an entry signal confirms on this candle, buy on candle close
+        // 2. If flat and an entry signal + causal JEPA confirms on this candle, buy on candle close
         if position_qty == 0.0
             && !exit_occurred
             && sig.long_signal
             && crate::grid::is_entry_allowed(sig.bar_time, params.open_delay_minutes)
+            && jepa_allowed
         {
             let fill_p = sig.close * (1.0 + slip);
             let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::QFEX_STOCK_TAKER_FEE_RATE };
@@ -223,5 +296,72 @@ pub fn run_backtest(
         total_trades,
         sharpe,
         ending_equity,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_bars(n: usize) -> Vec<Bar> {
+        let mut bars = Vec::with_capacity(n);
+        let base_ts = 1_796_000_000_i64;
+        for i in 0..n {
+            let px = 100.0 + (i as f64) * 0.25 + ((i % 7) as f64) * 0.6;
+            bars.push(Bar::new(base_ts + (i as i64) * 60, px, px + 0.9, px - 0.5, px + 0.4, 1_000.0));
+        }
+        bars
+    }
+
+    #[test]
+    fn jepa_mask_aligns_by_bar_time_not_signal_offset() {
+        let bars = mk_bars(80);
+        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let signals = evaluate_signals(&bars, &params);
+        let first_buy = signals.iter().find(|s| s.long_signal).expect("Expected at least one buy signal");
+        let first_buy_candle_idx = bars.iter().position(|b| b.ts == first_buy.bar_time).unwrap();
+        assert!(first_buy_candle_idx >= 11, "Signal must occur after lookback + 1");
+
+        // Blocking index 0 (prior to warmup) must NOT block later aligned buys
+        let mut unrelated_mask = vec![true; bars.len()];
+        unrelated_mask[0] = false;
+        let res_unrelated =
+            run_backtest_with_jepa_mask("MRNA-USD", 1, &bars, &params, 100.0, 0.95, 0.0, 0.0, &unrelated_mask);
+        let res_open =
+            run_backtest_with_jepa_mask("MRNA-USD", 1, &bars, &params, 100.0, 0.95, 0.0, 0.0, &vec![true; bars.len()]);
+        assert_eq!(res_unrelated.trades.first().map(|t| &t.entry_time), res_open.trades.first().map(|t| &t.entry_time));
+
+        // Blocking exact candle index of first_buy must skip that entry
+        let mut exact_mask = vec![true; bars.len()];
+        exact_mask[first_buy_candle_idx] = false;
+        let res_blocked =
+            run_backtest_with_jepa_mask("MRNA-USD", 1, &bars, &params, 100.0, 0.95, 0.0, 0.0, &exact_mask);
+        if let Some(first_trade) = res_blocked.trades.first() {
+            assert_ne!(first_trade.entry_time, first_buy.bar_time.to_string());
+        }
+    }
+
+    #[test]
+    fn oos_cutoff_ts_excludes_all_in_sample_trades() {
+        let bars = mk_bars(120);
+        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let cutoff = bars[75].ts;
+        let mask = vec![true; bars.len()];
+        let oos_res = run_backtest_windowed_with_jepa_mask(
+            "NVDA-USD",
+            1,
+            &bars,
+            &params,
+            100.0,
+            0.95,
+            0.0,
+            0.0,
+            &mask,
+            Some(cutoff),
+        );
+        for tr in &oos_res.trades {
+            let entry_ts: i64 = tr.entry_time.parse().unwrap();
+            assert!(entry_ts >= cutoff, "OOS trade entered before blind cutoff: {entry_ts} < {cutoff}");
+        }
     }
 }

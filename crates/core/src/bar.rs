@@ -34,28 +34,28 @@ pub fn utc_to_sydney_time(ts: i64) -> Option<DateTime<FixedOffset>> {
     Some(utc_dt.with_timezone(&offset))
 }
 
-/// Returns true if the date is an ASX trading day (Monday through Friday, excluding official ASX public holidays).
+/// Returns true if the date is a standard weekday trading session (Monday through Friday, excluding public holidays).
 /// Weekends and public holidays are completely blank candle-wise.
-pub fn is_asx_trading_day(date: NaiveDate) -> bool {
+pub fn is_session_trading_day(date: NaiveDate) -> bool {
     let weekday = date.weekday().num_days_from_sunday();
     if weekday == 0 || weekday == 6 {
         return false;
     }
-    !is_asx_holiday(date)
+    !is_session_holiday(date)
 }
 
-/// Returns the previous valid ASX trading day before `date`.
-pub fn prev_asx_trading_day(mut date: NaiveDate) -> NaiveDate {
+/// Returns the previous valid weekday trading day before `date`.
+pub fn prev_session_trading_day(mut date: NaiveDate) -> NaiveDate {
     loop {
         date -= chrono::Duration::days(1);
-        if is_asx_trading_day(date) {
+        if is_session_trading_day(date) {
             return date;
         }
     }
 }
 
-/// Official Australian / ASX public holidays.
-pub fn is_asx_holiday(date: NaiveDate) -> bool {
+/// Official session public holidays.
+pub fn is_session_holiday(date: NaiveDate) -> bool {
     let (year, month, day) = (date.year(), date.month(), date.day());
     // Fixed / annual holidays:
     // New Year's Day (Jan 1, or observed Monday if on weekend)
@@ -95,8 +95,8 @@ pub fn is_asx_holiday(date: NaiveDate) -> bool {
     false
 }
 
-/// Official name of an ASX public holiday or trading shutdown, if any.
-pub fn asx_holiday_name(date: NaiveDate) -> Option<&'static str> {
+/// Official name of a public holiday or trading shutdown, if any.
+pub fn session_holiday_name(date: NaiveDate) -> Option<&'static str> {
     let (year, month, day) = (date.year(), date.month(), date.day());
     if month == 1 && (day == 1 || (day == 2 && date.weekday() == chrono::Weekday::Mon)) {
         return Some("New Year's Day");
@@ -135,19 +135,18 @@ pub fn asx_holiday_name(date: NaiveDate) -> Option<&'static str> {
     None
 }
 
-/// Returns true if date is an ASX early close day (market shutdown at 14:10 Sydney time).
-pub fn is_asx_early_close(date: NaiveDate) -> bool {
+/// Returns true if date is an early close day.
+pub fn is_session_early_close(date: NaiveDate) -> bool {
     let (month, day) = (date.month(), date.day());
-    // Christmas Eve and New Year's Eve: ASX closes early at 14:10 Sydney time
+    // Christmas Eve and New Year's Eve early close
     (month == 12 && day == 24) || (month == 12 && day == 31)
 }
 
-/// Represents an ASX trading week containing its constituent daily session candles.
+/// Represents a weekly trading session block containing its constituent daily session candles.
 ///
-/// Accounts for official ASX public holidays and trading shutdowns:
+/// Accounts for public holidays and trading shutdowns:
 /// - Standard full trading week: 5 sessions (Monday to Friday)
-/// - Holiday shortened week: 4 sessions (e.g. Australia Day, Good Friday, Easter Monday, King's Birthday)
-///   or 3 sessions (e.g. Easter week / Christmas week)
+/// - Holiday shortened week: 4 sessions or 3 sessions
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WeeklySessionBlock {
     pub iso_year: i32,
@@ -166,7 +165,7 @@ pub struct WeeklySessionBlock {
 
 /// Groups Custom Daily or hourly bars strictly into weekly trading session blocks.
 /// Each block reflects the actual trading sessions conducted each week (5 for standard weeks,
-/// 4 or 3 for holiday-shortened weeks), respecting public holidays and ASX shutdowns.
+/// 4 or 3 for holiday-shortened weeks), respecting public holidays and shutdowns.
 pub fn group_sessions_by_week(bars: &[Bar]) -> Vec<WeeklySessionBlock> {
     if bars.is_empty() {
         return Vec::new();
@@ -194,7 +193,7 @@ pub fn group_sessions_by_week(bars: &[Bar]) -> Vec<WeeklySessionBlock> {
         let mut holidays = Vec::new();
         let mut cur = mon;
         while cur <= fri {
-            if let Some(hname) = asx_holiday_name(cur) {
+            if let Some(hname) = session_holiday_name(cur) {
                 holidays.push(format!("{}: {}", cur.format("%b %d"), hname));
             }
             cur += chrono::Duration::days(1);
@@ -217,7 +216,7 @@ pub fn group_sessions_by_week(bars: &[Bar]) -> Vec<WeeklySessionBlock> {
 /// Groups candlestick bars strictly by Sydney trading date.
 ///
 /// Rules:
-/// - Weekends and official ASX public holidays are completely blank candle-wise.
+/// - Weekends and official public holidays are completely blank candle-wise.
 /// - Delayed ticks arriving outside regular trading session hours (overnight/pre-market < 10:00,
 ///   weekends, holidays, or post-session closing auction prints) are DELIBERATELY EXCLUDED:
 ///   Friday close candle must never absorb delayed prints (because data delays mean the candle
@@ -242,7 +241,7 @@ pub fn group_candles_by_date(bars: &[Bar]) -> Vec<Bar> {
         let syd_date = syd.date_naive();
         // 1. Weekends and public holidays: deliberately excluded.
         // Never absorbed into Friday's close, and next day never absorbs them.
-        if !is_asx_trading_day(syd_date) {
+        if !is_session_trading_day(syd_date) {
             continue;
         }
 
@@ -288,7 +287,7 @@ pub fn group_candles_by_date(bars: &[Bar]) -> Vec<Bar> {
     out
 }
 
-/// Aggregates 1-hour candlestick bars into a single Custom Daily Candle per ASX trading day.
+/// Aggregates 1-hour candlestick bars into a single Custom Daily Candle per weekday trading day.
 ///
 /// Rules:
 /// - Includes: from the first candle (10:00 AM Sydney) to the second-last candle (15:00 PM Sydney).
@@ -313,7 +312,7 @@ pub fn aggregate_custom_daily(bars: &[Bar]) -> Vec<Bar> {
     for b in clean_bars {
         if let Some(syd) = utc_to_sydney_time(b.ts) {
             let date = syd.date_naive();
-            if is_asx_trading_day(date) {
+            if is_session_trading_day(date) {
                 by_date.entry(date).or_default().push(b);
             }
         }
@@ -468,7 +467,7 @@ impl Series {
         {
             // 1. Deliberately exclude weekend and public holiday prints:
             // Never absorbed into Friday's close, and next day never absorbs them.
-            if !is_asx_trading_day(syd_live.date_naive()) {
+            if !is_session_trading_day(syd_live.date_naive()) {
                 return false;
             }
 
@@ -611,19 +610,19 @@ mod tests {
         let sat = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
         let sun = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
         let mon = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
-        assert!(!is_asx_trading_day(sat));
-        assert!(!is_asx_trading_day(sun));
-        assert!(is_asx_trading_day(mon));
+        assert!(!is_session_trading_day(sat));
+        assert!(!is_session_trading_day(sun));
+        assert!(is_session_trading_day(mon));
 
         // Public holidays must not be trading days
         let good_friday = NaiveDate::from_ymd_opt(2026, 4, 3).unwrap();
         let easter_monday = NaiveDate::from_ymd_opt(2026, 4, 6).unwrap();
         let anzac_day = NaiveDate::from_ymd_opt(2026, 4, 27).unwrap();
         let christmas = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
-        assert!(!is_asx_trading_day(good_friday));
-        assert!(!is_asx_trading_day(easter_monday));
-        assert!(!is_asx_trading_day(anzac_day));
-        assert!(!is_asx_trading_day(christmas));
+        assert!(!is_session_trading_day(good_friday));
+        assert!(!is_session_trading_day(easter_monday));
+        assert!(!is_session_trading_day(anzac_day));
+        assert!(!is_session_trading_day(christmas));
 
         // Stray weekend bar must be deliberately excluded and never absorbed into Friday's close
         let fri_ts = 1795755600; // Friday 16:00

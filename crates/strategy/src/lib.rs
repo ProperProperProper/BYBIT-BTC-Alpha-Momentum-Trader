@@ -15,7 +15,9 @@ pub mod runner;
 pub mod storage;
 pub mod trading_agents;
 
-pub use backtest::{run_backtest, trades_to_markers};
+pub use backtest::{
+    run_backtest, run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_mask, trades_to_markers,
+};
 pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
     load_paper_chart_state, publish_remote_alert,
@@ -36,7 +38,8 @@ pub use model::{
 };
 pub use optimizer::{
     MIN_PROMOTION_TRADES, QualificationResult, aggregate_bars, evaluate_alpha_strat_qualification,
-    evaluate_promotion_gate, generate_candidates, run_interval_sweep,
+    evaluate_promotion_gate, generate_candidates, generate_jepa_informed_candidates, generate_ranked_proposals,
+    generate_ranked_proposals_with_dir, run_interval_sweep,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system, symbol_slug};

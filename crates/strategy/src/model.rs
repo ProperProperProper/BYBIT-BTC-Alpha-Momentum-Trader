@@ -306,18 +306,41 @@ pub const DEFAULT_SUPER_BALANCE: f64 = 100.0;
 pub const DEFAULT_CORE_SUPER_BALANCE: f64 = 0.0;
 pub const DEFAULT_TESTING_BALANCE: f64 = 100.0;
 
-/// Returns configured interval & summary statistics for a US-QFEX watchlist symbol:
+/// Returns configured interval & real persisted backtest statistics for a US-QFEX watchlist symbol:
 /// (interval_min, return_pct, win_rate, profit_factor, total_trades, cumulative_pnl_usd)
 pub fn symbol_promoted_stats(ticker: &str) -> (usize, f64, f64, f64, usize, f64) {
-    let clean = tr_data::from_qfex_symbol(ticker);
-    match clean.as_str() {
-        "MRNA" => (9, 0.0, 0.0, 0.0, 0, 0.0),
-        "ANT" => (7, 0.0, 0.0, 0.0, 0, 0.0),
-        "NVDA" => (5, 0.0, 0.0, 0.0, 0, 0.0),
-        "MU" => (7, 0.0, 0.0, 0.0, 0, 0.0),
-        "SNDK" => (7, 0.0, 0.0, 0.0, 0, 0.0),
-        "OMH" => (1, 0.0, 0.0, 0.0, 0, 0.0),
-        "APP" => (7, 0.0, 0.0, 0.0, 0, 0.0),
-        _ => (5, 0.0, 0.0, 0.0, 0, 0.0),
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        if cfg!(target_os = "macos") {
+            roots.push(home.join("Library/Application Support/us-qfex-trader"));
+        } else if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from) {
+            roots.push(xdg.join("us-qfex-trader"));
+        } else {
+            roots.push(home.join(".local/share/us-qfex-trader"));
+        }
     }
+    roots.push(std::path::PathBuf::from("."));
+
+    for root in &roots {
+        if let Some(stats) = crate::storage::load_backtest_stats_cached(root, ticker) {
+            return (
+                stats.interval,
+                stats.return_pct,
+                stats.win_rate,
+                stats.profit_factor,
+                stats.total_trades,
+                stats.cum_pnl_usd,
+            );
+        }
+    }
+
+    let clean = tr_data::from_qfex_symbol(ticker);
+    let interval = match clean.as_str() {
+        "MRNA" => 9,
+        "ANT" | "MU" | "SNDK" | "APP" => 7,
+        "NVDA" => 5,
+        "OMH" => 1,
+        _ => 5,
+    };
+    (interval, 0.0, 0.0, 0.0, 0, 0.0)
 }

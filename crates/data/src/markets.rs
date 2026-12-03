@@ -23,7 +23,7 @@ use crate::{
 pub const DEFAULT_QFEX_WATCHLIST: [&str; 7] =
     ["MRNA-USD", "ANT-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "OMH-USD", "APP-USD"];
 
-fn is_explicit_asx(symbol: &str) -> bool {
+fn is_non_us_legacy_symbol(symbol: &str) -> bool {
     let upper = symbol.trim().to_ascii_uppercase();
     upper.starts_with("AU.") || upper.starts_with("AX.") || upper.ends_with(".AX") || upper.ends_with(" AU EQUITY")
 }
@@ -35,8 +35,12 @@ fn load_configured_watchlist() -> Vec<String> {
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
             && let Some(arr) = val.get("active_symbols").and_then(|v| v.as_array())
         {
-            let syms: Vec<String> =
-                arr.iter().filter_map(|v| v.as_str()).filter(|s| !is_explicit_asx(s)).map(to_qfex_symbol).collect();
+            let syms: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|s| !is_non_us_legacy_symbol(s))
+                .map(to_qfex_symbol)
+                .collect();
             if !syms.is_empty() {
                 return syms;
             }
@@ -122,9 +126,9 @@ impl MarketData for Markets {
         if is_perp(symbol) {
             return Err(perp_needs_server(symbol));
         }
-        if is_explicit_asx(symbol) {
+        if is_non_us_legacy_symbol(symbol) {
             bail!(
-                "SECURITY RESTRICTION: ASX/AU symbol '{symbol}' is disabled; this platform trades pure US stocks on QFEX only."
+                "SECURITY RESTRICTION: Non-US legacy symbol '{symbol}' is disabled; this platform trades pure US stocks on QFEX only."
             );
         }
 
@@ -202,7 +206,7 @@ impl MarketData for Markets {
         let now = chrono::Utc::now().timestamp();
 
         for key in symbols {
-            if is_perp(key) || is_explicit_asx(key) {
+            if is_perp(key) || is_non_us_legacy_symbol(key) {
                 continue;
             }
             let sec = security(key);
@@ -277,7 +281,7 @@ impl MarketData for Markets {
     }
 
     fn live(&self, symbol: &str, tf: Timeframe) -> Option<LiveFeed> {
-        if is_perp(symbol) || is_explicit_asx(symbol) {
+        if is_perp(symbol) || is_non_us_legacy_symbol(symbol) {
             return None;
         }
         let sec = security(symbol);
@@ -344,7 +348,7 @@ impl MarketData for Markets {
         }
         if let Ok(yahoo_hits) = self.yahoo.search(query).await {
             for h in yahoo_hits {
-                if is_explicit_asx(&h.key) {
+                if is_non_us_legacy_symbol(&h.key) {
                     continue;
                 }
                 if !hits.iter().any(|existing| existing.key == h.key) {

@@ -1,7 +1,7 @@
 # Data Streaming (Historical Analysis)
 
-> **Notice for ASX-Alpha-Momentum-Trader**:
-> This document records external streaming patterns observed during reverse-engineering research. In **ASX-Alpha-Momentum-Trader**, market data is handled cleanly through native ASX data providers and the paper execution engine. External WebSockets are disabled.
+> **Notice for US-QFEX-Alpha-Momentum-Trader**:
+> This document records external streaming patterns observed during reverse-engineering research. In **US-QFEX-Alpha-Momentum-Trader**, market data is handled cleanly through QFEX WebSocket/REST (`wss://mds.qfex.com`), Yahoo Finance US fallback, and the local paper execution engine.
 
 ## Observed (`ev_5888cfc1`)
 

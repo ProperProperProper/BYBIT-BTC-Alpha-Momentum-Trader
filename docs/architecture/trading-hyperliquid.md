@@ -1,9 +1,9 @@
 # Trading on Hyperliquid: design (Archived / Superseded)
 
 > **Architectural Transition Notice**: 
-> This repository (**ASX-Alpha-Momentum-Trader**) has been transitioned to exclusively focus on **ASX Alpha Momentum Trading** with local paper execution and pure market data feeds. Hyperliquid network endpoints and external wallet flows have been disconnected in accordance with the project's zero-external-internet security policy. This document is retained for historical architectural reference only.
+> This repository (**US-QFEX-Alpha-Momentum-Trader**) has been transitioned to exclusively focus on **US-QFEX 24x7 Alpha Momentum Trading** on US equities (`MRNA-USD`, `ANT-USD`, `NVDA-USD`, `MU-USD`, `SNDK-USD`, `OMH-USD`, `APP-USD`) with zero leverage and $100.00 USD starting balance. This document is retained for historical architectural reference only.
 
-Status: **Superseded by ASX Alpha Integration**
+Status: **Superseded by US-QFEX Alpha Integration**
 Author: Grok Bot, for Micky; v1 by Claude. Research date: 2026-11-02 (read-only calls about 23:30 UTC). Times are UTC unless marked.
 
 Micky asked: *"i wanna enable crypto trading and stocks (via hyperliquid)"*. This doc designs order entry on Hyperliquid from Terminal's desktop app and the WASM web build. That covers crypto (core perps such as `BTC`, and spot such as `HYPE/USDC`) and the HIP-3 equity perps the terminal already shows (`xyz:AAPL`, labelled `PERP · HL xyz`). It fits the order entry that exists today: the demo account, the live broker opt-in, the `PORT`/`POS`/`ORD`/`ACTV` panes and the order ticket.

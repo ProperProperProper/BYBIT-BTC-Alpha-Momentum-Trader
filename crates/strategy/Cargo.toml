@@ -23,5 +23,5 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 rand = "0.9"
 
 [[bin]]
-name = "asx-paper-bot"
-path = "src/bin/asx_paper_bot.rs"
+name = "us-qfex-paper-bot"
+path = "src/bin/us_qfex_paper_bot.rs"

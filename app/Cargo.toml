@@ -1,5 +1,5 @@
 [package]
-name = "asx-terminal"
+name = "us-qfex-trader"
 description = "US-QFEX Alpha Momentum quantitative trading platform and execution engine"
 version.workspace = true
 edition.workspace = true
@@ -7,10 +7,10 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-default-run = "asx-terminal"
+default-run = "us-qfex-trader"
 
 [[bin]]
-name = "asx-terminal"
+name = "us-qfex-trader"
 path = "src/main.rs"
 
 [features]

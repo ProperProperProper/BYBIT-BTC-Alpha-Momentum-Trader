@@ -40,9 +40,9 @@ jobs:
           TR_PROVIDER: sample
           TR_CONGRESS_REFRESH_MIN: "0"
           TR_SMOKE_SECS: "8"
-          TR_DATA_DIR: ${{ runner.temp }}/terminal
+          TR_DATA_DIR: ${{ runner.temp }}/us-qfex-trader
         run: |
-          ./target/release/terminal > smoke.log 2>&1 &
+          ./target/release/us-qfex-trader > smoke.log 2>&1 &
           pid=$!
           sleep 6
           screencapture -x screenshot-${{ matrix.arch }}.png || true
@@ -56,9 +56,9 @@ jobs:
         env:
           TR_SMOKE_SECS: "12"
           TR_CONGRESS_REFRESH_MIN: "0"
-          TR_DATA_DIR: ${{ runner.temp }}/terminal-live
+          TR_DATA_DIR: ${{ runner.temp }}/us-qfex-trader-live
         run: |
-          ./target/release/terminal > live.log 2>&1 &
+          ./target/release/us-qfex-trader > live.log 2>&1 &
           pid=$!
           sleep 10
           screencapture -x screenshot-live-${{ matrix.arch }}.png || true
@@ -75,7 +75,7 @@ jobs:
             screenshot-*.png
             smoke.log
             live.log
-            target/release/Terminal.app
+            target/release/US-QFEX Alpha Momentum Trader.app
 
   linux:
     runs-on: ubuntu-24.04
@@ -102,4 +102,4 @@ jobs:
           TR_PROVIDER: sample
           TR_CONGRESS_REFRESH_MIN: "0"
           TR_SMOKE_SECS: "6"
-        run: xvfb-run -a ./target/release/terminal 2>&1 | tee smoke.log && grep -q "smoke:" smoke.log
+        run: xvfb-run -a ./target/release/us-qfex-trader 2>&1 | tee smoke.log && grep -q "smoke:" smoke.log

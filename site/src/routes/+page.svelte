@@ -194,7 +194,7 @@
 		<h1>The market, one command away.</h1>
 		<p class="lede">
 			An automated, strategy-driven, and AI-driven quantitative trading platform and autonomous
-			execution engine for the Mac, written in Rust. Dedicated to ASX Alpha momentum strategies.
+			execution engine for the Mac, written in Rust. Dedicated to 24x7 US-QFEX Alpha momentum strategies.
 		</p>
 		<div class="cta">
 			<a class="download" href={resolve('/download')} onclick={download}>

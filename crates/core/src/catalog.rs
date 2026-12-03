@@ -81,17 +81,6 @@ impl Listing {
     }
 }
 
-/// Returns false: this terminal is strictly configured for US stocks / QFEX markets.
-pub fn is_asx(_ticker: &str) -> bool {
-    false
-}
-
-/// Calculates official AustralianSuper MemberDirect online brokerage fee (inc. GST less RITC).
-/// (Maintained as fallback alias for AustralianSuper MemberDirect brokerage fee model).
-pub fn commsec_brokerage(trade_value: f64) -> f64 {
-    crate::members_direct::member_direct_brokerage(trade_value)
-}
-
 fn base(ticker: &'static str, class: AssetClass, name: &'static str, group: Group, level: f64) -> Listing {
     Listing {
         ticker,

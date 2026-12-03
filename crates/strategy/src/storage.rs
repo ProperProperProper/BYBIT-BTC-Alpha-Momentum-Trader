@@ -1,6 +1,72 @@
-use crate::model::{StrategyParams, SymbolPaperConfig, TradingSystemConfig};
+use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, SymbolPaperConfig, TradingSystemConfig};
 use anyhow::{Context, Result};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BacktestStatsRecord {
+    pub interval: usize,
+    pub return_pct: f64,
+    pub win_rate: f64,
+    pub profit_factor: f64,
+    pub total_trades: usize,
+    pub cum_pnl_usd: f64,
+}
+
+type StatsCacheMap = HashMap<(PathBuf, String), (Instant, Option<BacktestStatsRecord>)>;
+
+static STATS_CACHE: OnceLock<Mutex<StatsCacheMap>> = OnceLock::new();
+
+pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> Result<()> {
+    let slug = symbol_slug(symbol);
+    let dir = root.join("strategies").join(&slug);
+    std::fs::create_dir_all(&dir)?;
+    let cum_pnl_usd = if res.ending_equity > 0.0 {
+        res.ending_equity - DEFAULT_TESTING_BALANCE
+    } else {
+        DEFAULT_TESTING_BALANCE * (res.total_return_pct / 100.0)
+    };
+    let rec = BacktestStatsRecord {
+        interval: res.interval,
+        return_pct: res.total_return_pct,
+        win_rate: res.win_rate,
+        profit_factor: res.profit_factor,
+        total_trades: res.total_trades,
+        cum_pnl_usd,
+    };
+    std::fs::write(dir.join("backtest_stats.json"), serde_json::to_string_pretty(&rec)?)?;
+    if let Ok(mut guard) = STATS_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+        guard.insert((root.to_path_buf(), slug), (Instant::now(), Some(rec)));
+    }
+    Ok(())
+}
+
+pub fn load_backtest_stats(root: &Path, symbol: &str) -> Option<BacktestStatsRecord> {
+    let slug = symbol_slug(symbol);
+    let path = root.join("strategies").join(slug).join("backtest_stats.json");
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Cached loader for 60fps UI rendering paths (refreshes at most every 2s).
+pub fn load_backtest_stats_cached(root: &Path, symbol: &str) -> Option<BacktestStatsRecord> {
+    let slug = symbol_slug(symbol);
+    let key = (root.to_path_buf(), slug);
+    let cache = STATS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((ts, cached)) = guard.get(&key)
+        && ts.elapsed() < Duration::from_secs(2)
+    {
+        return cached.clone();
+    }
+    let loaded = load_backtest_stats(root, symbol);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (Instant::now(), loaded.clone()));
+    }
+    loaded
+}
 
 /// Maps any US/QFEX symbol representation (`"MRNA-USD"`, `"US.MRNA"`, `"MRNA US Equity"`, `"MRNA"`)
 /// to its canonical strategy folder slug (`"US-MRNA"`).

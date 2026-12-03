@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use tr_core::{Bar, Timeframe, catalog};
+use tr_core::{Bar, Timeframe};
 use tr_data::markets::Markets;
 use tr_data::{MarketData, QfexClient, from_qfex_symbol};
 use tr_strategy::{
@@ -65,16 +65,12 @@ fn resample_minute_bars(bars: &[Bar], interval_mins: usize) -> Vec<Bar> {
 }
 
 #[test]
-fn us_qfex_catalog_and_asx_rejection() {
-    assert!(!catalog::is_asx("MRNA-USD"), "US QFEX ticker must never be classified as ASX");
-    assert!(!catalog::is_asx("NVDA"), "US ticker must never be classified as ASX");
-    assert!(!catalog::is_asx("CSL.AX"), "catalog::is_asx must remain disabled for US-only platform");
-
+fn us_qfex_catalog_rejects_non_us_symbols() {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let markets = Markets::new().expect("Markets::new");
     for bad in ["AU.CSL", "BHP.AX", "CBA AU Equity"] {
         let res = rt.block_on(markets.history(bad, Timeframe::M1, None, 10));
-        assert!(res.is_err(), "ASX/AU security {bad} must be strictly rejected");
+        assert!(res.is_err(), "Non-US security {bad} must be strictly rejected");
     }
 
     assert_eq!(from_qfex_symbol("MRNA-USD"), "MRNA");

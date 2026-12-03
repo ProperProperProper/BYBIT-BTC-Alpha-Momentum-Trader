@@ -1,7 +1,7 @@
 # Chart UX Study (Historical Notes)
 
-> **Implementation Note for ASX-Alpha-Momentum-Trader**:
-> This folder documents visual chart behaviour and ergonomics studied for GPU rendering. All live market data feeds in **ASX-Alpha-Momentum-Trader** route through pure ASX data pipelines and paper execution gateways. No connections to unauthorized external chart servers are made.
+> **Implementation Note for US-QFEX-Alpha-Momentum-Trader**:
+> This folder documents visual chart behaviour and ergonomics studied for GPU rendering. All live market data feeds in **US-QFEX-Alpha-Momentum-Trader** route through QFEX US-equity data pipelines and paper execution gateways. No connections to unauthorized external chart servers are made.
 
 Behavioural research that informed chart and terminal UX.
 **Behaviour only**: no TradingView code, scripts, icons, fonts, images or other assets were copied

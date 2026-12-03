@@ -570,7 +570,7 @@ impl TerminalApp {
         section(ui, "US-QFEX Watchlist");
         note(
             ui,
-            "Tracks MRNA-USD, ANT-USD, NVDA-USD, MU-USD, SNDK-USD, OMH-USD, APP-USD across 1m–9m intervals. ASX/AU symbols are disabled.",
+            "Tracks MRNA-USD, ANT-USD, NVDA-USD, MU-USD, SNDK-USD, OMH-USD, APP-USD across 1m–9m intervals (24x7 zero-leverage US Equities on QFEX).",
         );
         ui.horizontal(|ui| {
             if ui.button("Sync Watchlist").on_hover_text("Sync latest US-QFEX watchlist").clicked() {

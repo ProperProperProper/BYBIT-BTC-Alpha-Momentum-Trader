@@ -366,6 +366,7 @@ impl PaneKind {
                 c.show_volume = show_volume;
                 c.show_congress = show_congress;
                 c.magnet = magnet;
+                c.adopt_strategy_timeframe();
                 PaneKind::Chart(Box::new(c))
             }
             PaneSettings::Feed(f) => PaneKind::Feed { filter: f.map(Into::into).unwrap_or_default() },
@@ -549,6 +550,7 @@ pub struct TerminalApp {
     quotes: HashMap<String, Quote>,
     last_quotes: Option<Instant>,
     last_feed: Option<Instant>,
+    last_strategy_tf_sync: Option<Instant>,
     last_save: Instant,
     started: Instant,
     smoke_done: bool,
@@ -712,6 +714,7 @@ impl TerminalApp {
             quotes: HashMap::new(),
             last_quotes: None,
             last_feed: None,
+            last_strategy_tf_sync: None,
             last_save: Instant::now(),
             started: Instant::now(),
             smoke_done: false,
@@ -1591,6 +1594,14 @@ impl TerminalApp {
         {
             self.worker.send(Request::Search(q.clone()));
             self.search_pending = None;
+        }
+        if self.last_strategy_tf_sync.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            self.last_strategy_tf_sync = Some(Instant::now());
+            for p in &mut self.panes {
+                if let PaneKind::Chart(c) = &mut p.kind {
+                    c.sync_strategy_timeframe(&self.worker, false);
+                }
+            }
         }
         if self.last_feed.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             self.worker.send(Request::Latest { limit: 2_000 });

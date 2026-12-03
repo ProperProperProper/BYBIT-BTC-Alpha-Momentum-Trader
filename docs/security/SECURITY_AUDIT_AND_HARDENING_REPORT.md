@@ -1,6 +1,6 @@
-# Security Audit & Hardening Report: ASX-Alpha-Momentum-Trader
+# Security Audit & Hardening Report: US-QFEX-Alpha-Momentum-Trader
 
-**Project**: `ProperProperProper/ASX-Alpha-Momentum-Trader`  
+**Project**: `ProperProperProper/US-QFEX-Alpha-Momentum-Trader`  
 **Date**: November 28, 2026  
 **Status**: Fully Hardened & Verified  
 
@@ -10,7 +10,7 @@
 
 This document details the comprehensive security audit, architectural transition, and network hardening performed on the codebase. 
 
-The application has been transformed from a multi-provider public terminal into an isolated, privacy-first desktop terminal that communicates exclusively with local loopback and verified ASX market data endpoints. All external third-party data providers, web scrapers, remote management protocols, auto-updaters, webhooks, and telemetry tracking have been permanently removed or actively blocked.
+The application runs as an isolated, privacy-first desktop trading terminal communicating strictly with QFEX market data endpoints (`wss://mds.qfex.com` / REST), US Yahoo Finance fallback, and local loopback execution/storage. External web scrapers, remote management protocols, auto-updaters, webhooks, and telemetry tracking have been permanently removed or actively blocked.
 
 ---
 
@@ -22,7 +22,7 @@ The following strict security constraints are enforced in the source code:
 |---|---|---|
 | **Zero External Internet Access** | The app must not initiate socket connections to any unauthorized external IP or public domain. | Loopback network validator (`validate_loopback_only`) rejects non-loopback IPs and hostnames. |
 | **Strict Local Isolation** | All execution communications route only to local paper execution and validated endpoints. | Direct client binding with protocol validation. |
-| **Watchlist-Restricted Data Feeds** | Market data, quotes, candlesticks, and tick streaming may only be fetched for securities in the user's ASX portfolio watchlist. | Active gatekeeper in `AsxClient` and `Markets` provider checking membership before dispatch. |
+| **US-QFEX Equity Scope** | Market data, paper execution, and backtesting operate strictly on US equities / QFEX contracts (`MRNA-USD`, `ANT-USD`, `NVDA-USD`, `MU-USD`, `SNDK-USD`, `OMH-USD`, `APP-USD`). | Legacy non-US tickers blocked in `Markets` provider. |
 | **Forbidden Remote Protocols** | Connections via SSH, FTP, SFTP, Telnet, or SMTP are prohibited. | Protocol filter and port blocking (20, 21, 22, 23, 25, 465, 587, etc.) with security alerts. |
 | **Zero Webhooks** | Outgoing webhooks (Discord, Slack, custom webhook URLs) are forbidden. | Webhook URL path filtering and immediate bail out with alert warnings. |
 | **Desktop-Only Notifications** | Notifications must stay on the user's physical screen. | In-app animated toast system (`toasts(&self, ctx)`) renders locally; zero remote push services. |
@@ -36,13 +36,9 @@ The following strict security constraints are enforced in the source code:
 
 ## 3. Step-by-Step Implementation Details
 
-### Step 1: ASX Engine Architecture (`crates/data`)
-* **Dedicated Client**: Built `AsxClient` in `crates/data` supporting:
-  * `fetch_watchlist`: Retrieves the ASX portfolio watchlist.
-  * `fetch_quote` & `fetch_quotes`: Retrieves live quote snapshots.
-  * `fetch_hourly_history`: Retrieves historical OHLCV bars.
-  * `subscribe_quotes`: Streams tick updates.
-* **Fallback & Cache**: Caches the watchlist in memory (`Arc<RwLock<Option<HashSet<String>>>>`) for sub-millisecond enforcement.
+### Step 1: QFEX Engine Architecture (`crates/data`)
+* **Dedicated Client**: Built `QfexClient` in `crates/data/src/qfex.rs` supporting live US-equity/QFEX quotes, candle history, and symbol normalization (`to_qfex_symbol` / `from_qfex_symbol`).
+* **Local Cache**: Persists `1m..=9m` bars in `bars.sqlite3` via `BarCache`.
 
 ### Step 2: Active Network Firewall (`validate_loopback_only`)
 Implemented an active network barrier:
@@ -58,18 +54,15 @@ pub fn validate_loopback_only(addr_str: &str) -> Result<()>
    ⚠️ SECURITY ALERT: Prohibited protocol/port/destination blocked: <target>.
    ```
 
-### Step 3: Watchlist-Only Data Feed Enforcement
-Enforced at both the data client level and the market data abstraction layer (`crates/data/src/markets.rs`):
-* **Quote Requests**: Quotes are only fetched if `is_in_watchlist(&symbol)` returns `true`.
-* **History Requests**: History requests for unlisted symbols abort with:
+### Step 3: US-QFEX Symbol Enforcement
+Enforced at the market data abstraction layer (`crates/data/src/markets.rs`):
+* **Non-US Legacy Rejection**: Non-US legacy symbols abort with:
   ```
-  ⚠️ SECURITY ALERT: Rejected history request for '<symbol>': symbol is NOT in your ASX portfolio watchlist.
+  SECURITY RESTRICTION: Non-US legacy symbol '<symbol>' is disabled; this platform trades pure US stocks on QFEX only.
   ```
-* **Streaming Subscriptions**: Background subscription tasks verify watchlist membership before subscribing to tick channels.
-* **Symbol Search**: The in-terminal search bar only returns hits that exist within the ASX portfolio watchlist.
 
 ### Step 4: Disconnection & Neutralization of Third-Party Feeds
-* **Multi-source Router Replacement**: The legacy multi-source router in `crates/data/src/markets.rs` was replaced with direct delegation to `AsxClient`.
+* **Multi-source Router**: `crates/data/src/markets.rs` routes US equities and QFEX perpetuals via `QfexClient` with US Yahoo fallback.
 * **Congressional Web Scrapers**: In `crates/congress/src/refresh.rs`, external scraping was disabled; `HttpSource` was converted to a local no-op.
 * **Broker & Hyperliquid Endpoints**: Base URLs in `crates/broker/src/client.rs` and `crates/hl/src/network.rs` were restricted to loopback with security validation.
 
@@ -160,7 +153,7 @@ In accordance with the zero-leak, privacy-first mandate:
 1. **Removed Dead Deployment Pipelines**: Permanently deleted `.github/workflows/deploy-site.yml` to prevent unauthorized publishing or external secret leakage.
 2. **Removed Dead Cloud VM Scripts**: Permanently removed `deploy/freestyle/` which previously targeted cloud VMs and external upstream repositories.
 3. **Hardened Default URL Endpoints**: Replaced lingering external default base addresses to strictly point to local loopback.
-4. **Transitioned Live Tests**: Converted `crates/data/tests/live.rs` from testing external unverified endpoints to strictly validating ASX provider initialization and watchlist security enforcement.
+4. **Transitioned Live Tests**: Updated `crates/data/tests/live.rs` to validate QFEX market provider naming and legacy non-US rejection.
 
 ---
 
@@ -191,7 +184,7 @@ In accordance with the pure native Rust directive:
 
 ## 8. GitHub Repository Security Configuration
 
-The GitHub remote repository (`ProperProperProper/ASX-Alpha-Momentum-Trader`) has been hardened with enterprise-grade public repository safeguards:
+The GitHub remote repository (`ProperProperProper/US-QFEX-Alpha-Momentum-Trader`) has been hardened with enterprise-grade safeguards:
 1. **Branch Protection Enforced on `master`**:
    * `allow_force_pushes = false`: Prevents rewriting or overwriting repository git history.
    * `allow_deletions = false`: Prevents accidental or unauthorized deletion of the default branch.
@@ -210,5 +203,5 @@ The GitHub remote repository (`ProperProperProper/ASX-Alpha-Momentum-Trader`) ha
 
 ## 9. Repository Provenance
 
-* **Repository**: [https://github.com/ProperProperProper/ASX-Alpha-Momentum-Trader](https://github.com/ProperProperProper/ASX-Alpha-Momentum-Trader)
+* **Repository**: [https://github.com/ProperProperProper/US-QFEX-Alpha-Momentum-Trader](https://github.com/ProperProperProper/US-QFEX-Alpha-Momentum-Trader)
 * **Default Branch**: `master`
