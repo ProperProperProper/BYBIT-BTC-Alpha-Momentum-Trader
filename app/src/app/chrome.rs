@@ -662,7 +662,14 @@ impl TerminalApp {
                     7 => tr_core::Timeframe::M7,
                     8 => tr_core::Timeframe::M8,
                     9 => tr_core::Timeframe::M9,
-                    _ => tr_core::Timeframe::M5,
+                    14 => tr_core::Timeframe::M14,
+                    19 => tr_core::Timeframe::M19,
+                    29 => tr_core::Timeframe::M29,
+                    44 => tr_core::Timeframe::M44,
+                    59 => tr_core::Timeframe::M59,
+                    60 => tr_core::Timeframe::H1,
+                    360 => tr_core::Timeframe::H6,
+                    _ => tr_core::Timeframe::M4,
                 };
 
                 let row_h = theme::dp(38.0);
