@@ -2,7 +2,6 @@
 
 A Rust desktop application for 24-hour US equities & QFEX market-data viewing, DRBT-Grid strategy research, backtesting, and 24/7 paper-trading workflows.
 
-<img width="1460" alt="Application screenshot" src="https://github.com/user-attachments/assets/3ca5b816-5f70-40bc-826a-f3c919429c5b" />
 
 ## Requirements
 
