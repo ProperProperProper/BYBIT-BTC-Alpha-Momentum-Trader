@@ -1,6 +1,10 @@
 # US-QFEX-Alpha-Momentum-Trader
 
-A Rust desktop application for 24-hour US equities & QFEX market-data viewing, DRBT-Grid strategy research, backtesting, and 24/7 paper-trading workflows.
+[![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-blue.svg)](https://www.apple.com/mac/)
+[![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green.svg)](Cargo.toml)
+
+**24×7 US Equities Algorithmic Trading Platform in Rust** — featuring a deterministic **DRBT-Grid** walk-forward backtester & optimizer, **Self-Supervised JEPA** market-state predictor, **multi-agent AI** signal gating, **SQLite** immutable `1m` market-data cache, **`wgpu`** GPU-accelerated charting, and **zero-leverage** (`1.0x`) QFEX paper execution.
 
 
 ## Requirements
