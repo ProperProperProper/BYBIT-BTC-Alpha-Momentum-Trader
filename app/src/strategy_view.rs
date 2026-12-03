@@ -359,15 +359,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     .add_enabled(!state.agent_running, egui::Button::new(RichText::new(agent_btn).color(amber())))
                     .clicked();
                 let mut auto_trigger = false;
-                if state.bot.running && !state.agent_running {
-                    let bars_1m = load_real_history(&state.symbol, 1000);
-                    let agg = resolve_interval_bars(&bars_1m, None, state.active_interval);
-                    if let Some(latest_ts) = agg.last().map(|b| b.ts)
-                        && state.last_agent_bar_time.is_none_or(|last| latest_ts - last >= 900) {
-                            state.last_agent_bar_time = Some(latest_ts);
-                            auto_trigger = true;
-                        }
-                }
+                // AI agents are manual-only. QFEX candle updates must never
+                // generate repeated LLM requests or rate-limit storms.
                 if manual_trigger || auto_trigger {
                     state.agent_running = true;
                     state.agent_report = None;
