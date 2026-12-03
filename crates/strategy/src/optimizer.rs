@@ -4,9 +4,9 @@ use crate::backtest::{
 use crate::jepa::JepaForecast;
 use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams};
 use rand::Rng;
-use tr_core::Bar;
+use tr_core::{Bar, Timeframe};
 
-/// Aggregates 1-minute bars into higher minute-interval bars (e.g. `1m..=9m`, `60m`).
+/// Aggregates canonical 1-minute bars into a higher minute interval.
 pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     if bars_1m.is_empty() {
         return Vec::new();
@@ -62,18 +62,38 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     aggregated
 }
 
-/// Supported research/live strategy timeframes in minutes (`1m..=9m` plus `60` = `1h`).
-pub const STRATEGY_INTERVALS: [usize; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 60];
+/// The only research/live strategy timeframes, all aggregated from canonical 1-minute candles.
+pub const STRATEGY_INTERVALS: [usize; 9] = [4, 7, 9, 14, 19, 29, 44, 59, 360];
 
-/// Normalizes a strategy interval to a supported value (`1..=9` minutes or `60` for `1h`).
+/// Normalizes legacy or user-provided intervals to the nearest supported strategy interval.
 pub fn normalize_strategy_interval(interval: usize) -> usize {
-    if interval >= 30 { 60 } else { interval.clamp(1, 9) }
+    STRATEGY_INTERVALS
+        .iter()
+        .copied()
+        .min_by_key(|candidate| candidate.abs_diff(interval))
+        .unwrap_or(STRATEGY_INTERVALS[0])
 }
 
-/// Formats a strategy interval for display (`60` -> `"1h"`, `1..=9` -> `"Nm"`).
+/// Formats a strategy interval for display (`360` -> `"6h"`, otherwise `"Nm"`).
 pub fn format_interval_label(interval: usize) -> String {
     let iv = normalize_strategy_interval(interval);
-    if iv == 60 { "1h".to_string() } else { format!("{iv}m") }
+    if iv == 360 { "6h".to_string() } else { format!("{iv}m") }
+}
+
+/// Maps a supported strategy interval to its persisted/chart timeframe key.
+pub fn strategy_timeframe(interval: usize) -> Timeframe {
+    match normalize_strategy_interval(interval) {
+        4 => Timeframe::M4,
+        7 => Timeframe::M7,
+        9 => Timeframe::M9,
+        14 => Timeframe::M14,
+        19 => Timeframe::M19,
+        29 => Timeframe::M29,
+        44 => Timeframe::M44,
+        59 => Timeframe::M59,
+        360 => Timeframe::H6,
+        _ => unreachable!("normalized strategy interval"),
+    }
 }
 
 /// Merges two OHLCV bar series chronologically by timestamp, letting `overlay` overwrite matching bars.
@@ -90,20 +110,13 @@ pub fn merge_bar_series(base: &[Bar], overlay: &[Bar]) -> Vec<Bar> {
     merged
 }
 
-/// Resolves bars for `interval`: `1h` (`60`) prefers native/cached `bars_1h` updated with aggregated `bars_1m`.
-pub fn resolve_interval_bars(bars_1m: &[Bar], bars_1h: Option<&[Bar]>, interval: usize) -> Vec<Bar> {
+/// Resolves bars for `interval` strictly by aggregating the canonical 1-minute series.
+pub fn resolve_interval_bars(bars_1m: &[Bar], _legacy_bars_1h: Option<&[Bar]>, interval: usize) -> Vec<Bar> {
     let iv = normalize_strategy_interval(interval);
-    let agg = aggregate_bars(bars_1m, iv);
-    if iv == 60
-        && let Some(hourly) = bars_1h
-        && !hourly.is_empty()
-    {
-        return merge_bar_series(hourly, &agg);
-    }
-    agg
+    aggregate_bars(bars_1m, iv)
 }
 
-/// Runs a research interval sweep across `1m..9m` and `1h` (`60m`) intervals.
+/// Runs a research interval sweep across [`STRATEGY_INTERVALS`].
 /// Distributes execution across multiple Apple Silicon E-cores using scoped parallel workers
 /// with Darwin background QoS to prevent single-core hotspots, thermal throttling, and fan spin-up.
 pub fn run_interval_sweep(
@@ -116,11 +129,11 @@ pub fn run_interval_sweep(
     run_interval_sweep_with_hourly(symbol, bars_1m, None, intervals, params, capital)
 }
 
-/// Runs a research interval sweep across `1m..9m` and `1h` (`60m`), using native `bars_1h` when present.
+/// Runs a research interval sweep, aggregating every candidate from `bars_1m`.
 pub fn run_interval_sweep_with_hourly(
     symbol: &str,
     bars_1m: &[Bar],
-    bars_1h: Option<&[Bar]>,
+    _legacy_bars_1h: Option<&[Bar]>,
     intervals: &[usize],
     params: &StrategyParams,
     capital: f64,
@@ -153,7 +166,7 @@ pub fn run_interval_sweep_with_hourly(
                 let mut partial = Vec::new();
                 for &raw_interval in &group {
                     let interval = normalize_strategy_interval(raw_interval);
-                    let eval_bars = resolve_interval_bars(bars_1m, bars_1h, interval);
+                    let eval_bars = resolve_interval_bars(bars_1m, None, interval);
                     let res = run_backtest(symbol, interval, &eval_bars, params, capital, 0.95, 2.0, 0.0);
                     partial.push(res);
                     crate::governor::pace_for_cooling(thermal);
@@ -469,8 +482,8 @@ pub fn generate_ranked_proposals_with_dir(
     generate_ranked_proposals_with_history(symbol, bars_1m, None, interval, base, count, data_dir)
 }
 
-/// Generates and ranks candidate parameter sets for `interval` (`1..=9` or `60`=`1h`),
-/// preferring cached/fetched `bars_1h` when evaluating `1h`.
+/// Generates and ranks candidate parameter sets for a supported aggregate `interval`,
+/// using only the canonical 1m history even when a legacy hourly argument is supplied.
 pub fn generate_ranked_proposals_with_history(
     symbol: &str,
     bars_1m: &[Bar],
@@ -576,7 +589,7 @@ mod tests {
     fn evaluate_alpha_strat_qualification_preserves_drawdown_percentage() {
         let mut res = BacktestResult {
             symbol: "MRNA-USD".to_string(),
-            interval: 5,
+            interval: STRATEGY_INTERVALS[0],
             params: StrategyParams::default(),
             trades: Vec::new(),
             total_return_pct: 4.5,

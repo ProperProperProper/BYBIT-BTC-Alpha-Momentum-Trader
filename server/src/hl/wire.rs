@@ -97,6 +97,12 @@ pub fn interval(tf: Timeframe) -> &'static str {
         Timeframe::M7 => "7m",
         Timeframe::M8 => "8m",
         Timeframe::M9 => "9m",
+        Timeframe::M14 => "14m",
+        Timeframe::M19 => "19m",
+        Timeframe::M29 => "29m",
+        Timeframe::M44 => "44m",
+        Timeframe::M59 => "59m",
+        Timeframe::H6 => "6h",
     }
 }
 
@@ -340,7 +346,7 @@ mod tests {
         assert_eq!(slow.subscription(), json!({"type": "l2Book", "coin": "BTC"}));
         assert_eq!(fast.subscription(), json!({"type": "l2Book", "coin": "BTC", "fast": true}));
         assert_eq!((slow.to_string().as_str(), fast.to_string().as_str()), ("l2Book:BTC", "l2Book:BTC:fast"));
-        assert_eq!(Timeframe::ALL.map(interval), ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m"]);
+        assert_eq!(Timeframe::ALL.map(interval), ["1m", "4m", "7m", "9m", "14m", "19m", "29m", "44m", "59m", "6h"]);
     }
 
     #[test]

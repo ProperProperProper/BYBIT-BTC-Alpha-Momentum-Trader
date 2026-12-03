@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Bar;
 
-/// Chart intervals supported: 1m–9m primary intervals, plus 1h and Custom Daily.
+/// Chart intervals supported by the terminal.
 /// Note: `M1..=M9` MUST remain variants 0..=8 to keep wire serialization tags stable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub enum Timeframe {
@@ -21,25 +21,34 @@ pub enum Timeframe {
     M9,
     H1,
     CustomDaily,
+    M14,
+    M19,
+    M29,
+    M44,
+    M59,
+    H6,
 }
 
 impl Timeframe {
-    pub const ALL: [Timeframe; 9] = [
+    /// Canonical 1m feed plus the only aggregate intervals exposed by the QFEX strategy UI.
+    pub const ALL: [Timeframe; 10] = [
         Timeframe::M1,
-        Timeframe::M2,
-        Timeframe::M3,
         Timeframe::M4,
-        Timeframe::M5,
-        Timeframe::M6,
         Timeframe::M7,
-        Timeframe::M8,
         Timeframe::M9,
+        Timeframe::M14,
+        Timeframe::M19,
+        Timeframe::M29,
+        Timeframe::M44,
+        Timeframe::M59,
+        Timeframe::H6,
     ];
 
     pub fn minutes(self) -> i64 {
         match self {
             Timeframe::CustomDaily => 360,
             Timeframe::H1 => 60,
+            Timeframe::H6 => 360,
             Timeframe::M1 => 1,
             Timeframe::M2 => 2,
             Timeframe::M3 => 3,
@@ -49,6 +58,11 @@ impl Timeframe {
             Timeframe::M7 => 7,
             Timeframe::M8 => 8,
             Timeframe::M9 => 9,
+            Timeframe::M14 => 14,
+            Timeframe::M19 => 19,
+            Timeframe::M29 => 29,
+            Timeframe::M44 => 44,
+            Timeframe::M59 => 59,
         }
     }
 
@@ -61,6 +75,7 @@ impl Timeframe {
         match self {
             Timeframe::CustomDaily => "Custom Daily",
             Timeframe::H1 => "1h",
+            Timeframe::H6 => "6h",
             Timeframe::M1 => "1m",
             Timeframe::M2 => "2m",
             Timeframe::M3 => "3m",
@@ -70,6 +85,11 @@ impl Timeframe {
             Timeframe::M7 => "7m",
             Timeframe::M8 => "8m",
             Timeframe::M9 => "9m",
+            Timeframe::M14 => "14m",
+            Timeframe::M19 => "19m",
+            Timeframe::M29 => "29m",
+            Timeframe::M44 => "44m",
+            Timeframe::M59 => "59m",
         }
     }
 
@@ -134,6 +154,7 @@ impl FromStr for Timeframe {
         match t.as_str() {
             "custom daily" | "customdaily" | "cdaily" | "cd" | "1d" | "d" | "daily" => Ok(Timeframe::CustomDaily),
             "1h" | "60m" | "60" | "h" | "1hour" | "1hr" | "h1" => Ok(Timeframe::H1),
+            "6h" | "360m" | "360" | "6hour" | "6hr" | "h6" => Ok(Timeframe::H6),
             "1" | "1m" | "1min" => Ok(Timeframe::M1),
             "2" | "2m" | "2min" => Ok(Timeframe::M2),
             "3" | "3m" | "3min" => Ok(Timeframe::M3),
@@ -143,6 +164,11 @@ impl FromStr for Timeframe {
             "7" | "7m" | "7min" => Ok(Timeframe::M7),
             "8" | "8m" | "8min" => Ok(Timeframe::M8),
             "9" | "9m" | "9min" => Ok(Timeframe::M9),
+            "14" | "14m" | "14min" => Ok(Timeframe::M14),
+            "19" | "19m" | "19min" => Ok(Timeframe::M19),
+            "29" | "29m" | "29min" => Ok(Timeframe::M29),
+            "44" | "44m" | "44min" => Ok(Timeframe::M44),
+            "59" | "59m" | "59min" => Ok(Timeframe::M59),
             _ => Err(format!("unknown interval: {s}")),
         }
     }
@@ -165,6 +191,12 @@ mod tests {
         assert_eq!("7m".parse::<Timeframe>().unwrap(), Timeframe::M7);
         assert_eq!("8m".parse::<Timeframe>().unwrap(), Timeframe::M8);
         assert_eq!("9m".parse::<Timeframe>().unwrap(), Timeframe::M9);
+        assert_eq!("14m".parse::<Timeframe>().unwrap(), Timeframe::M14);
+        assert_eq!("19m".parse::<Timeframe>().unwrap(), Timeframe::M19);
+        assert_eq!("29m".parse::<Timeframe>().unwrap(), Timeframe::M29);
+        assert_eq!("44m".parse::<Timeframe>().unwrap(), Timeframe::M44);
+        assert_eq!("59m".parse::<Timeframe>().unwrap(), Timeframe::M59);
+        assert_eq!("360m".parse::<Timeframe>().unwrap(), Timeframe::H6);
         assert!("12x".parse::<Timeframe>().is_err());
     }
 
@@ -174,6 +206,8 @@ mod tests {
         assert_eq!(Timeframe::M5.bucket_start(305), 300);
         assert_eq!(Timeframe::M7.bucket_start(425), 420);
         assert_eq!(Timeframe::M9.bucket_start(545), 540);
+        assert_eq!(Timeframe::M14.bucket_start(845), 840);
+        assert_eq!(Timeframe::H6.bucket_start(21_601), 21_600);
 
         // Custom daily on Friday 27 Nov 2026: 14:00 Sydney tick (1795748400) -> 10:00 Sydney (1795734000)
         let ts_1400 = 1795748400;

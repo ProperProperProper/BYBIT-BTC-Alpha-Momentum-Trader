@@ -10,7 +10,7 @@ use crate::model::{
 };
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates, merge_bar_series,
-    normalize_strategy_interval, resolve_interval_bars,
+    normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
 };
 use crate::storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system};
 use anyhow::{Result, bail};
@@ -121,9 +121,7 @@ pub struct PaperTradingBot {
     pub last_alerted_bar_time: HashMap<String, i64>,
     /// Accumulated 1-minute candle history per symbol (seeded with 1,000 candles, appending new ones).
     pub candle_history: HashMap<String, Vec<Bar>>,
-    /// Accumulated 1-hour candle history per symbol (fetched natively via QFEX 1HOUR).
-    pub candle_history_1h: HashMap<String, Vec<Bar>>,
-    last_saved_1m_sig: HashMap<String, (i64, u64, u64)>,
+    last_saved_1m_sig: HashMap<String, (i64, u64, u64, u64, u64, u64)>,
     /// Unix timestamp (seconds) when the last backtest/optimization completed (re-runs every 60 min).
     pub last_backtest_completed_ts: Option<i64>,
     pub status_message: String,
@@ -160,7 +158,6 @@ impl PaperTradingBot {
             last_traded_bar_time: HashMap::new(),
             last_alerted_bar_time: HashMap::new(),
             candle_history: HashMap::new(),
-            candle_history_1h: HashMap::new(),
             last_saved_1m_sig: HashMap::new(),
             last_backtest_completed_ts: None,
             status_message: "Initialized".to_string(),
@@ -185,10 +182,6 @@ impl PaperTradingBot {
         self.qfex.fetch_candles(sym, "1m", limit).await.unwrap_or_default()
     }
 
-    async fn fetch_1h_qfex(&self, sym: &str, limit: usize) -> Vec<Bar> {
-        self.qfex.fetch_hourly_history(sym, limit).await.unwrap_or_default()
-    }
-
     async fn fetch_last_price_qfex(&self, sym: &str) -> Result<f64> {
         let px = self.qfex.fetch_last_price(sym).await?;
         if px.is_finite() && px > 0.0 {
@@ -210,27 +203,6 @@ impl PaperTradingBot {
     /// preserving all historical bars and appending/updating newer ones by timestamp.
     fn merge_candles(&mut self, symbol: &str, new_bars: Vec<Bar>) -> Vec<Bar> {
         Self::merge_candles_map(&mut self.candle_history, symbol, new_bars)
-    }
-
-    fn merge_candles_1h(&mut self, symbol: &str, new_bars: Vec<Bar>) -> Vec<Bar> {
-        Self::merge_candles_map(&mut self.candle_history_1h, symbol, new_bars)
-    }
-
-    fn load_effective_1h_bars(&self, symbol: &str, bars_1m: &[Bar]) -> Vec<Bar> {
-        let norm = tr_data::to_qfex_symbol(symbol);
-        let mem = self.candle_history_1h.get(&norm).or_else(|| self.candle_history_1h.get(symbol));
-        if let Some(h) = mem
-            && !h.is_empty()
-        {
-            return resolve_interval_bars(bars_1m, Some(h), 60);
-        }
-        if let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
-            && let Ok(db_1h) = cache.load(&norm, Timeframe::H1, 5000)
-            && !db_1h.is_empty()
-        {
-            return resolve_interval_bars(bars_1m, Some(&db_1h), 60);
-        }
-        aggregate_bars(bars_1m, 60)
     }
 
     fn state_path(&self) -> PathBuf {
@@ -369,10 +341,10 @@ impl PaperTradingBot {
             let _ = save_trading_system(&self.config_root, &sys);
         }
 
-        // Load new symbol strategy or initialize default (5m within 1m..9m, 1h)
+        // Load the symbol strategy or initialize the first supported aggregate interval.
         let strat = load_symbol_strategy(&self.config_root, &normalized).unwrap_or_else(|_| SymbolPaperConfig {
             symbol: normalized.clone(),
-            interval: 5,
+            interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
             run_id: format!("{}-INIT", normalized.replace('.', "-")),
@@ -426,8 +398,7 @@ impl PaperTradingBot {
     pub fn run_backtest(&self, symbol: &str, bars: &[Bar], params: &StrategyParams) -> BacktestResult {
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
         let iv = normalize_strategy_interval(self.active_interval);
-        let bars_1h = if iv == 60 { self.load_effective_1h_bars(symbol, bars) } else { Vec::new() };
-        let agg = resolve_interval_bars(bars, (!bars_1h.is_empty()).then_some(bars_1h.as_slice()), iv);
+        let agg = resolve_interval_bars(bars, None, iv);
         let eval_bars = if agg.len() < 10 { bars } else { &agg };
         run_backtest(symbol, iv, eval_bars, params, capital, 0.95, 2.0, 0.0)
     }
@@ -448,35 +419,29 @@ impl PaperTradingBot {
         }
     }
 
-    /// Runs autonomous parameter optimization across `1m..9m` and `1h` (`60m`) intervals.
+    /// Runs autonomous parameter optimization across the configured aggregate intervals.
     pub fn run_optimization(
         &mut self,
         symbol: &str,
         bars: &[Bar],
         candidate_count: usize,
     ) -> Result<(StrategyParams, BacktestResult)> {
-        let bars_1h = self.load_effective_1h_bars(symbol, bars);
-        self.run_optimization_with_hourly(
-            symbol,
-            bars,
-            (!bars_1h.is_empty()).then_some(bars_1h.as_slice()),
-            candidate_count,
-        )
+        self.run_optimization_with_hourly(symbol, bars, None, candidate_count)
     }
 
-    /// Runs autonomous optimization across `1m..9m` and `1h` (`60m`), using native/cached `bars_1h` for `1h`.
+    /// Compatibility entry point; all intervals are derived solely from `bars` (the 1m series).
     pub fn run_optimization_with_hourly(
         &mut self,
         symbol: &str,
         bars: &[Bar],
-        bars_1h: Option<&[Bar]>,
+        _legacy_bars_1h: Option<&[Bar]>,
         candidate_count: usize,
     ) -> Result<(StrategyParams, BacktestResult)> {
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
         let mut best_interval = normalize_strategy_interval(self.active_interval);
         let mut best_params = self.active_params.clone();
 
-        let initial_bars = resolve_interval_bars(bars, bars_1h, best_interval);
+        let initial_bars = resolve_interval_bars(bars, None, best_interval);
         let baseline_eval_bars = if initial_bars.len() < 10 { bars } else { &initial_bars };
         let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars);
         let initial_cutoff_ts = baseline_wf_bounds.first().copied().flatten();
@@ -528,7 +493,7 @@ impl PaperTradingBot {
         let mut any_interval_evaluated = false;
 
         for &iv in &STRATEGY_INTERVALS {
-            let eval_bars = resolve_interval_bars(bars, bars_1h, iv);
+            let eval_bars = resolve_interval_bars(bars, None, iv);
             if eval_bars.len() < 10 {
                 continue;
             }
@@ -536,18 +501,22 @@ impl PaperTradingBot {
             let iv_wf_bounds = Self::compute_wf_bounds_ts(&eval_bars);
             let eval_jepa_mask = crate::jepa::evaluate_jepa_causal_mask(&eval_bars);
 
-            // Recompute per-interval JEPA forecast on `1h` so hourly regime bias reflects hourly structure cleanly
+            // Recompute the longest-interval JEPA forecast so regime bias reflects its structure cleanly.
             let interval_candidates;
-            let candidates = if iv == 60 {
+            let candidates = if iv == 360 {
                 let cut = iv_wf_bounds
                     .first()
                     .copied()
                     .flatten()
                     .map_or(eval_bars.len(), |ts| eval_bars.partition_point(|b| b.ts < ts));
                 let warmup = if cut >= 6 { &eval_bars[..cut] } else { &eval_bars };
-                let hourly_jepa = crate::jepa::evaluate_jepa(warmup);
-                interval_candidates =
-                    generate_jepa_informed_candidates(count, &self.active_params, hourly_jepa.as_ref(), &ai_seeds);
+                let long_interval_jepa = crate::jepa::evaluate_jepa(warmup);
+                interval_candidates = generate_jepa_informed_candidates(
+                    count,
+                    &self.active_params,
+                    long_interval_jepa.as_ref(),
+                    &ai_seeds,
+                );
                 &interval_candidates
             } else {
                 &base_candidates
@@ -706,9 +675,7 @@ impl PaperTradingBot {
             }
         }
 
-        let h1_bars = if result.interval == 60 { self.load_effective_1h_bars(symbol, bars) } else { Vec::new() };
-        let agg_bars =
-            resolve_interval_bars(bars, (!h1_bars.is_empty()).then_some(h1_bars.as_slice()), result.interval);
+        let agg_bars = resolve_interval_bars(bars, None, result.interval);
         let jepa_tag = crate::jepa::evaluate_jepa_with_dir(&agg_bars, Some(&self.config_root), symbol)
             .map(|j| format!(" | JEPA: {} ({:.0}%)", j.direction, j.confidence * 100.0))
             .unwrap_or_default();
@@ -801,74 +768,49 @@ impl PaperTradingBot {
         let Some(last) = accumulated.last() else {
             return;
         };
-        let sig = (last.ts, last.close.to_bits(), last.volume.to_bits());
+        let sig = (
+            last.ts,
+            last.open.to_bits(),
+            last.high.to_bits(),
+            last.low.to_bits(),
+            last.close.to_bits(),
+            last.volume.to_bits(),
+        );
         if tail_limit.is_some() && self.last_saved_1m_sig.get(sym) == Some(&sig) {
             return;
         }
-        let tfs = [
-            (1usize, Timeframe::M1),
-            (2, Timeframe::M2),
-            (3, Timeframe::M3),
-            (4, Timeframe::M4),
-            (5, Timeframe::M5),
-            (6, Timeframe::M6),
-            (7, Timeframe::M7),
-            (8, Timeframe::M8),
-            (9, Timeframe::M9),
-        ];
-        let norm = tr_data::to_qfex_symbol(sym);
-        let hourly =
-            self.candle_history_1h.get(&norm).or_else(|| self.candle_history_1h.get(sym)).cloned().unwrap_or_default();
         if let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
-            for (iv, tf) in tfs {
+            let one_minute_slice = match tail_limit {
+                Some(n) => &accumulated[accumulated.len().saturating_sub(n)..],
+                None => accumulated,
+            };
+            let _ = cache.store(sym, Timeframe::M1, one_minute_slice);
+            for iv in STRATEGY_INTERVALS {
                 let agg = aggregate_bars(accumulated, iv);
                 let slice = match tail_limit {
                     Some(n) => &agg[agg.len().saturating_sub(n)..],
                     None => agg.as_slice(),
                 };
-                let _ = cache.store(sym, tf, slice);
-            }
-            let eff_1h = resolve_interval_bars(accumulated, (!hourly.is_empty()).then_some(hourly.as_slice()), 60);
-            if !eff_1h.is_empty() {
-                let slice = match tail_limit {
-                    Some(n) => &eff_1h[eff_1h.len().saturating_sub(n)..],
-                    None => eff_1h.as_slice(),
-                };
-                let _ = cache.store(sym, Timeframe::H1, slice);
+                let _ = cache.store(sym, strategy_timeframe(iv), slice);
             }
             self.last_saved_1m_sig.insert(sym.to_string(), sig);
         }
     }
 
-    fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>, bars_1h: Vec<Bar>) {
-        // Load existing DB candles first (both 1m and 1h) so optimization always tests full DB + fresh pulls.
+    fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>) {
+        // Load canonical 1m DB candles first so optimization always tests full DB + fresh pulls.
         if let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
             if let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
                 && !db_bars.is_empty()
             {
                 self.merge_candles(sym, db_bars);
             }
-            if let Ok(db_1h) = cache.load(sym, Timeframe::H1, 5000)
-                && !db_1h.is_empty()
-            {
-                self.merge_candles_1h(sym, db_1h);
-            }
-        }
-        if !bars_1h.is_empty() {
-            self.merge_candles_1h(sym, bars_1h);
         }
         let accumulated = self.merge_candles(sym, bars_1m);
-        let has_hourly = !self.candle_history_1h.get(sym).is_none_or(|v| v.is_empty());
-        if accumulated.is_empty() && !has_hourly {
+        if accumulated.is_empty() {
             return;
         }
-        if !accumulated.is_empty() {
-            self.persist_all_intervals(sym, &accumulated, None);
-        } else if let Some(h1) = self.candle_history_1h.get(sym)
-            && let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
-        {
-            let _ = cache.store(sym, Timeframe::H1, h1);
-        }
+        self.persist_all_intervals(sym, &accumulated, None);
         if !self.has_open_position(sym) {
             let prev_interval = self.active_interval;
             let prev_params = self.active_params.clone();
@@ -904,8 +846,7 @@ impl PaperTradingBot {
             }
             for sym in sweep_symbols {
                 let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
-                let bars_1h = self.fetch_1h_qfex(&sym, 1000).await;
-                self.process_sweep_symbol(&sym, &active_norm, bars_1m, bars_1h);
+                self.process_sweep_symbol(&sym, &active_norm, bars_1m);
             }
             self.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
             let _ = self.persist_state();
@@ -953,18 +894,14 @@ impl PaperTradingBot {
             } else if let Ok(s) = load_symbol_strategy(&self.config_root, &sym) {
                 (normalize_strategy_interval(s.interval), s.params)
             } else {
-                (5, StrategyParams::default())
+                (STRATEGY_INTERVALS[0], StrategyParams::default())
             };
             let strat_iv_label = format_interval_label(strat_interval);
 
             let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
             let accumulated = self.merge_candles(&sym, bars_1m);
             self.persist_all_intervals(&sym, &accumulated, Some(32));
-            let bars = if strat_interval == 60 {
-                self.load_effective_1h_bars(&sym, &accumulated)
-            } else {
-                aggregate_bars(&accumulated, strat_interval)
-            };
+            let bars = aggregate_bars(&accumulated, strat_interval);
             if bars.is_empty() {
                 continue;
             }
@@ -1509,7 +1446,7 @@ mod tests {
         assert_eq!(res.symbol, "MRNA-USD");
         assert!(res.ending_equity > 0.0);
 
-        // 2. Bot runs 1m..9m + 1h beginning-to-end expanding multi-fold walk-forward optimization
+        // 2. Bot runs the configured aggregate intervals through expanding multi-fold walk-forward optimization.
         let (_winning_params, opt_res) = bot.run_optimization("MRNA-USD", &bars, 16).unwrap();
         assert_eq!(opt_res.symbol, "MRNA-USD");
         assert!(STRATEGY_INTERVALS.contains(&bot.active_interval));
@@ -1763,12 +1700,12 @@ mod tests {
         }
 
         // 1. Non-active symbol with strong bars: must NOT clobber active_interval or active_params.
-        bot.process_sweep_symbol("NVDA-USD", "MRNA-USD", up_bars.clone(), Vec::new());
+        bot.process_sweep_symbol("NVDA-USD", "MRNA-USD", up_bars.clone());
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
 
         // 2. Non-active symbol with declining bars: must NOT clobber state or cull active_symbols.
-        bot.process_sweep_symbol("SNDK-USD", "MRNA-USD", down_bars.clone(), Vec::new());
+        bot.process_sweep_symbol("SNDK-USD", "MRNA-USD", down_bars.clone());
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
         let reloaded_sys = load_trading_system(&temp_dir).unwrap();
@@ -1778,7 +1715,7 @@ mod tests {
         );
 
         // 3. Active symbol with declining bars: must preserve active_interval & active_params.
-        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", down_bars, Vec::new());
+        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", down_bars);
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
 
@@ -1794,7 +1731,7 @@ mod tests {
                 trailing_armed: false,
             },
         );
-        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", up_bars, Vec::new());
+        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", up_bars);
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
 
@@ -1802,35 +1739,45 @@ mod tests {
     }
 
     #[test]
-    fn optimization_supports_1h_interval_and_persists_h1_cache() {
+    fn aggregate_candle_cache_updates_current_bucket_and_inserts_next_bucket() {
         let temp_dir = std::env::temp_dir().join(format!(
-            "tr_bot_1h_test_{}",
+            "tr_bot_aggregate_cache_test_{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         let _ = std::fs::create_dir_all(&temp_dir);
         let mut bot = PaperTradingBot::new(temp_dir.clone());
 
-        let base_ts = 1_795_000_000_i64;
-        let mut bars_1h = Vec::new();
-        for i in 0..240 {
-            let phase = ((i % 24) as f64) / 24.0 * std::f64::consts::TAU;
-            let mid = 150.0 + (i as f64) * 0.15 + phase.sin() * 2.5;
-            bars_1h.push(Bar {
-                ts: base_ts + i * 3600,
-                open: mid - 0.5,
-                high: mid + 1.2,
-                low: mid - 1.2,
-                close: mid + 0.6,
-                volume: 10_000.0,
-            });
+        let minute =
+            |ts, close| Bar { ts, open: close - 0.5, high: close + 1.0, low: close - 1.0, close, volume: 10.0 };
+        let first = vec![minute(0, 100.0), minute(60, 101.0), minute(120, 102.0)];
+        let accumulated = bot.merge_candles("NVDA-USD", first);
+        bot.persist_all_intervals("NVDA-USD", &accumulated, Some(32));
+
+        let cache_path = temp_dir.join("bars.sqlite3");
+        let cache = tr_data::BarCache::open(&cache_path).unwrap();
+        let initial = cache.load("NVDA-USD", Timeframe::M4, 10).unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].close, 102.0);
+        drop(cache);
+
+        let accumulated = bot.merge_candles("NVDA-USD", vec![minute(180, 103.0)]);
+        bot.persist_all_intervals("NVDA-USD", &accumulated, Some(32));
+        let cache = tr_data::BarCache::open(&cache_path).unwrap();
+        let updated = cache.load("NVDA-USD", Timeframe::M4, 10).unwrap();
+        assert_eq!(updated.len(), 1, "the forming bucket must update in place");
+        assert_eq!(updated[0].close, 103.0);
+        drop(cache);
+
+        let accumulated = bot.merge_candles("NVDA-USD", vec![minute(240, 104.0)]);
+        bot.persist_all_intervals("NVDA-USD", &accumulated, Some(32));
+        let cache = tr_data::BarCache::open(&cache_path).unwrap();
+        let advanced = cache.load("NVDA-USD", Timeframe::M4, 10).unwrap();
+        assert_eq!(advanced.len(), 2, "a new aggregate bucket must insert a new row");
+        assert_eq!(advanced[1].ts, 240);
+        assert_eq!(advanced[1].close, 104.0);
+        for interval in STRATEGY_INTERVALS {
+            assert!(!cache.load("NVDA-USD", strategy_timeframe(interval), 10).unwrap().is_empty());
         }
-        bot.process_sweep_symbol("NVDA-USD", "NVDA-USD", Vec::new(), bars_1h.clone());
-        let cache = tr_data::BarCache::open(temp_dir.join("bars.sqlite3")).unwrap();
-        let stored_1h = cache.load("NVDA-USD", Timeframe::H1, 500).unwrap();
-        assert_eq!(stored_1h.len(), bars_1h.len());
-        let (_p, res) = bot.run_optimization_with_hourly("NVDA-USD", &[], Some(&bars_1h), 16).unwrap();
-        assert_eq!(res.interval, 60);
-        assert_eq!(format_interval_label(res.interval), "1h");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

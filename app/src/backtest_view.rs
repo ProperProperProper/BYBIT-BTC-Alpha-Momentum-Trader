@@ -26,23 +26,7 @@ impl BacktestPaneState {
         let sec = tr_data::security(symbol);
         let key = sec.key();
         let (stats_iv, return_pct, _wr, _pf, _trades, _cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
-        let tf = if tf == Timeframe::CustomDaily {
-            match stats_iv {
-                1 => Timeframe::M1,
-                2 => Timeframe::M2,
-                3 => Timeframe::M3,
-                4 => Timeframe::M4,
-                5 => Timeframe::M5,
-                6 => Timeframe::M6,
-                7 => Timeframe::M7,
-                8 => Timeframe::M8,
-                9 => Timeframe::M9,
-                60 => Timeframe::H1,
-                _ => Timeframe::M5,
-            }
-        } else {
-            tf
-        };
+        let tf = if tf == Timeframe::CustomDaily { tr_strategy::strategy_timeframe(stats_iv) } else { tf };
         let mut chart = ChartState::new(id, &key, tf);
         chart.is_backtest_chart = true;
         chart.show_strategy_markers = true;

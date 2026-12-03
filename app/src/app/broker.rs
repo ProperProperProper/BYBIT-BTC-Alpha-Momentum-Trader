@@ -570,7 +570,7 @@ impl TerminalApp {
         section(ui, "US-QFEX Watchlist");
         note(
             ui,
-            "Tracks MRNA-USD, ANT-USD, NVDA-USD, MU-USD, SNDK-USD, OMH-USD, APP-USD across 1m–9m intervals (24x7 zero-leverage US Equities on QFEX).",
+            "Tracks MRNA-USD, ANT-USD, NVDA-USD, MU-USD, SNDK-USD, OMH-USD, APP-USD across 4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, and 6h aggregates from QFEX 1m candles.",
         );
         ui.horizontal(|ui| {
             if ui.button("Sync Watchlist").on_hover_text("Sync latest US-QFEX watchlist").clicked() {

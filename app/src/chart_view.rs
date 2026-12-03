@@ -142,22 +142,10 @@ pub struct ChartState {
 }
 
 pub fn interval_to_timeframe(interval: usize) -> Timeframe {
-    match tr_strategy::normalize_strategy_interval(interval) {
-        1 => Timeframe::M1,
-        2 => Timeframe::M2,
-        3 => Timeframe::M3,
-        4 => Timeframe::M4,
-        5 => Timeframe::M5,
-        6 => Timeframe::M6,
-        7 => Timeframe::M7,
-        8 => Timeframe::M8,
-        9 => Timeframe::M9,
-        60 => Timeframe::H1,
-        _ => Timeframe::M5,
-    }
+    tr_strategy::strategy_timeframe(interval)
 }
 
-/// Resolves the active promoted/backtested timeframe (`1m..=9m` or `1h`) for `symbol` if configured.
+/// Resolves the active promoted/backtested aggregate timeframe for `symbol` if configured.
 pub fn active_strategy_timeframe(symbol: &str) -> Option<Timeframe> {
     let sec = tr_data::security(symbol);
     let qfex_sym = tr_data::to_qfex_symbol(&sec.ticker);
@@ -1558,7 +1546,10 @@ impl ChartState {
             .or_else(|| tr_strategy::load_symbol_strategy(&std::path::PathBuf::from("."), &qfex_sym).ok());
 
         let params = config.as_ref().map(|c| c.params.clone()).unwrap_or_default();
-        let interval = config.as_ref().map(|c| tr_strategy::normalize_strategy_interval(c.interval)).unwrap_or(5);
+        let interval = config
+            .as_ref()
+            .map(|c| tr_strategy::normalize_strategy_interval(c.interval))
+            .unwrap_or(tr_strategy::STRATEGY_INTERVALS[0]);
 
         let agg_bars = if self.tf == tr_core::Timeframe::M1 && interval > 1 {
             tr_strategy::aggregate_bars(&self.bars, interval)
@@ -2155,15 +2146,17 @@ mod tests {
     }
 
     #[test]
-    fn interval_to_timeframe_maps_minutes_and_one_hour() {
-        assert_eq!(interval_to_timeframe(1), Timeframe::M1);
+    fn interval_to_timeframe_maps_supported_aggregates() {
+        assert_eq!(interval_to_timeframe(1), Timeframe::M4);
         assert_eq!(interval_to_timeframe(4), Timeframe::M4);
-        assert_eq!(interval_to_timeframe(6), Timeframe::M6);
-        assert_eq!(interval_to_timeframe(8), Timeframe::M8);
+        assert_eq!(interval_to_timeframe(6), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(8), Timeframe::M7);
         assert_eq!(interval_to_timeframe(9), Timeframe::M9);
-        assert_eq!(interval_to_timeframe(15), Timeframe::M9);
-        assert_eq!(interval_to_timeframe(0), Timeframe::M1);
-        assert_eq!(interval_to_timeframe(60), Timeframe::H1);
-        assert_eq!(interval_to_timeframe(99), Timeframe::H1);
+        assert_eq!(interval_to_timeframe(15), Timeframe::M14);
+        assert_eq!(interval_to_timeframe(19), Timeframe::M19);
+        assert_eq!(interval_to_timeframe(29), Timeframe::M29);
+        assert_eq!(interval_to_timeframe(44), Timeframe::M44);
+        assert_eq!(interval_to_timeframe(59), Timeframe::M59);
+        assert_eq!(interval_to_timeframe(360), Timeframe::H6);
     }
 }

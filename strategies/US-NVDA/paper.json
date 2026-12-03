@@ -1,6 +1,6 @@
 {
   "symbol": "US.NVDA",
-  "interval": 5,
+  "interval": 4,
   "mode": "SIMULATE",
   "params": {
     "grid_lookback": 60,

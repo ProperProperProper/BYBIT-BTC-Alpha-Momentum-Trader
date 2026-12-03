@@ -1,3 +1,4 @@
+use crate::optimizer::STRATEGY_INTERVALS;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -50,7 +51,7 @@ impl MarketSessionPhase {
             Self::IdleOffSession => "Off-session idle state.",
             Self::WakingPreSession => "Pre-session warm-up: ingesting quotes & calculating grid levels.",
             Self::OpenSessionActive => {
-                "QFEX 24x7 US Equity market session active (1.0x zero leverage, 1m–9m intervals). Full algorithmic execution & risk tracking."
+                "QFEX 24x7 US Equity market session active (1.0x zero leverage; 1m candles aggregated to 4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, and 6h). Full algorithmic execution & risk tracking."
             }
             Self::PostSessionWindDown => "Post-session wind-down state.",
         }
@@ -93,7 +94,7 @@ fn default_max_cpu() -> f64 {
     78.0
 }
 fn default_interval() -> usize {
-    5
+    4
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,7 +166,7 @@ impl Default for TradingSystemConfig {
                 "APP-USD".into(),
             ],
             market: "QFEX".to_string(),
-            minute_intervals: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 60],
+            minute_intervals: STRATEGY_INTERVALS.to_vec(),
             mode: "PAPER".to_string(),
             portfolio_allocation: 0.95,
             research_workers: 2,

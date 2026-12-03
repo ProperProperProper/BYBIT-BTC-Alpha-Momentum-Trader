@@ -142,7 +142,7 @@ impl MarketData for Markets {
         }
 
         // Pure QFEX 24x7 US Equities:
-        // For 1m..9m intervals, fetch 1m bars strictly from QFEX, merge with SQLite 1m cache, and resample.
+        // For configured aggregate intervals, fetch 1m bars strictly from QFEX, merge with SQLite, and resample.
         let need_1m = matches!(
             tf,
             Timeframe::M1
@@ -154,6 +154,12 @@ impl MarketData for Markets {
                 | Timeframe::M7
                 | Timeframe::M8
                 | Timeframe::M9
+                | Timeframe::M14
+                | Timeframe::M19
+                | Timeframe::M29
+                | Timeframe::M44
+                | Timeframe::M59
+                | Timeframe::H6
         );
         if need_1m {
             let mut all_1m = self.cache_load(symbol, Timeframe::M1, 5000);

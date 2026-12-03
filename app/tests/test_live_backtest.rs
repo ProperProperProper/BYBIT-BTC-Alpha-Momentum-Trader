@@ -224,7 +224,7 @@ fn test_live_session_and_full_history_backtest() {
         );
     }
 
-    println!("\n--- PART 3: MULTI-TIMEFRAME INTERVAL SWEEPS (1m to 9m) UNDER NEXT-BAR OPEN EXECUTION ---");
+    println!("\n--- PART 3: CONFIGURED AGGREGATE INTERVAL SWEEPS UNDER NEXT-BAR OPEN EXECUTION ---");
     println!(" Identifies the single best interval for each symbol when lookahead bias is eliminated:");
     for &sym in &symbols {
         let config = match load_symbol_strategy(&root, sym) {
@@ -237,7 +237,7 @@ fn test_live_session_and_full_history_backtest() {
             continue;
         }
 
-        let intervals: Vec<usize> = (1..=9).collect();
+        let intervals = tr_strategy::STRATEGY_INTERVALS;
         let sweeps =
             run_interval_sweep(sym, &all_bars, &intervals, &config.params, tr_strategy::DEFAULT_TESTING_BALANCE);
         if let Some(best) = sweeps.first() {

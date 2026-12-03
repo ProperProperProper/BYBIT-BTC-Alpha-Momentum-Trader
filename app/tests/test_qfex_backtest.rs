@@ -86,7 +86,7 @@ fn us_qfex_fractional_100_usd_backtest_across_intervals() {
     let params = StrategyParams::default();
 
     let mut total_trades_observed = 0usize;
-    for interval in 1_usize..=9_usize {
+    for interval in STRATEGY_INTERVALS {
         let bars = resample_minute_bars(&bars_1m, interval);
         assert!(!bars.is_empty(), "resampled {interval}m bars should not be empty");
         let result = run_backtest("MRNA-USD", interval, &bars, &params, DEFAULT_TESTING_BALANCE, 0.95, 2.0, 0.0);
@@ -117,7 +117,7 @@ fn us_qfex_fractional_100_usd_backtest_across_intervals() {
             equity += trade.net_pnl;
         }
     }
-    assert!(total_trades_observed > 0, "fractional $100 USD backtest should execute at least one trade across 1m..=9m");
+    assert!(total_trades_observed > 0, "fractional $100 USD backtest should execute at least one trade");
 }
 
 #[test]
@@ -130,14 +130,14 @@ fn us_qfex_paper_bot_loads_watchlist_and_runs_optimization() {
             .unwrap_or_else(|e| panic!("missing strategy config for {symbol}: {e}"));
         assert!(
             STRATEGY_INTERVALS.contains(&loaded.interval),
-            "strategy interval for {symbol} must be in 1m..=9m or 1h (60), got {}",
+            "strategy interval for {symbol} must be supported, got {}",
             loaded.interval
         );
     }
 
     let sys = load_trading_system(&workspace_root).expect("load trading_system.json");
     assert_eq!(sys.market, "QFEX");
-    assert_eq!(sys.minute_intervals, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 60]);
+    assert_eq!(sys.minute_intervals, STRATEGY_INTERVALS);
     for sym in WATCHLIST {
         assert!(sys.active_symbols.iter().any(|s| s == sym), "missing watchlist symbol {sym} in trading_system.json");
     }
@@ -161,7 +161,7 @@ fn us_qfex_paper_bot_loads_watchlist_and_runs_optimization() {
     );
     assert!(
         STRATEGY_INTERVALS.contains(&bot.active_interval),
-        "bot active_interval must be in 1m..=9m or 1h (60), got {}",
+        "bot active_interval must be supported, got {}",
         bot.active_interval
     );
 

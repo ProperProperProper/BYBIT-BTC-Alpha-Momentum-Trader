@@ -1,7 +1,7 @@
 //! Autonomous Headless US-QFEX Paper Trading Bot
 //!
 //! Executes hands-free 24x7 unattended zero-leverage paper trading on US equities
-//! via QFEX using 1m–9m candle signals, trailing stops, and risk management.
+//! via QFEX using configured candles aggregated from 1m, trailing stops, and risk management.
 
 use anyhow::Result;
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ async fn main() -> Result<()> {
     println!("\x1b[1;33m      🇺🇸 US-QFEX ALPHA MOMENTUM TRADER · AUTONOMOUS PAPER TRADING BOT 🇺🇸\x1b[0m");
     println!("\x1b[1;32m                 Hands-Free 24x7 Zero-Leverage Execution Daemon\x1b[0m");
     println!("\x1b[1;36m================================================================================\x1b[0m");
-    println!(" • Timeframes:         \x1b[1;32m1m–9m US Equity / QFEX Perpetual Candles\x1b[0m");
+    println!(" • Timeframes:         \x1b[1;32m4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, 6h (from QFEX 1m)\x1b[0m");
     println!(
         " • Capital Structure:  \x1b[1;33m$100.00 USD\x1b[0m Starting Balance | \x1b[1;37mStrict 1.0x Zero Leverage\x1b[0m"
     );

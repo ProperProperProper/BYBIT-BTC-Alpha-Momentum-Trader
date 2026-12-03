@@ -1,4 +1,5 @@
 use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, SymbolPaperConfig, TradingSystemConfig};
+use crate::optimizer::STRATEGY_INTERVALS;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -119,7 +120,7 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
     } else {
         Ok(SymbolPaperConfig {
             symbol: tr_data::to_qfex_symbol(symbol),
-            interval: 5,
+            interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
             run_id: "DEFAULT".to_string(),

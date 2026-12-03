@@ -1,6 +1,6 @@
 {
   "symbol": "US.ADMA",
-  "interval": 10,
+  "interval": 9,
   "mode": "SIMULATE",
   "params": {
     "grid_lookback": 5,

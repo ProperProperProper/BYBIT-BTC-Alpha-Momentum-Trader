@@ -38,7 +38,7 @@ The following strict security constraints are enforced in the source code:
 
 ### Step 1: QFEX Engine Architecture (`crates/data`)
 * **Dedicated Client**: Built `QfexClient` in `crates/data/src/qfex.rs` supporting live US-equity/QFEX quotes, candle history, and symbol normalization (`to_qfex_symbol` / `from_qfex_symbol`).
-* **Local Cache**: Persists `1m..=9m` bars in `bars.sqlite3` via `BarCache`.
+* **Local Cache**: Persists canonical `1m` bars and `4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, 360m` aggregates in `bars.sqlite3` via `BarCache`.
 
 ### Step 2: Active Network Firewall (`validate_loopback_only`)
 Implemented an active network barrier:

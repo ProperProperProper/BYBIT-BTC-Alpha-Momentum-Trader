@@ -109,25 +109,35 @@ fn test_reoptimize_all_strategies() {
             let agg = aggregate_bars(&bars_1m, cfg.interval);
             run_backtest(sym, cfg.interval, &agg, &cfg.params, tr_strategy::DEFAULT_TESTING_BALANCE, 0.95, 2.0, 0.0)
         } else {
-            let agg = aggregate_bars(&bars_1m, 5);
-            run_backtest(sym, 5, &agg, &StrategyParams::default(), tr_strategy::DEFAULT_TESTING_BALANCE, 0.95, 2.0, 0.0)
+            let interval = tr_strategy::STRATEGY_INTERVALS[0];
+            let agg = aggregate_bars(&bars_1m, interval);
+            run_backtest(
+                sym,
+                interval,
+                &agg,
+                &StrategyParams::default(),
+                tr_strategy::DEFAULT_TESTING_BALANCE,
+                0.95,
+                2.0,
+                0.0,
+            )
         };
 
         println!("\n🔍 Optimizing {} (History: {} 1m bars)...", sym, bars_1m.len());
         println!(
             "   Old Baseline: Interval={}m | Return={:+.2}% | WR={:.1}% | PF={:.2} | Trades={}",
-            old_config.as_ref().map(|c| c.interval).unwrap_or(5),
+            old_config.as_ref().map(|c| c.interval).unwrap_or(tr_strategy::STRATEGY_INTERVALS[0]),
             old_baseline.total_return_pct,
             old_baseline.win_rate,
             old_baseline.profit_factor,
             old_baseline.total_trades
         );
 
-        // Precompute aggregated bars for intervals 1..=9
+        // Precompute every configured aggregate interval from the canonical 1m series.
         let agg_map: Vec<(usize, Vec<tr_core::Bar>)> =
-            (1..=9).map(|intv| (intv, aggregate_bars(&bars_1m, intv))).collect();
+            tr_strategy::STRATEGY_INTERVALS.iter().map(|&intv| (intv, aggregate_bars(&bars_1m, intv))).collect();
 
-        // Stage 1: Sweep all 1m..9m intervals with base params to find top interval candidates
+        // Stage 1: Sweep all configured intervals with base params to find top candidates.
         let mut interval_scores: Vec<(usize, f64)> = Vec::new();
         for &(intv, ref agg_bars) in &agg_map {
             let base_p = old_config.as_ref().map(|c| c.params.clone()).unwrap_or_default();
@@ -135,16 +145,16 @@ fn test_reoptimize_all_strategies() {
             interval_scores.push((intv, res.total_return_pct));
         }
         interval_scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        // Take top 4 intervals, plus intervals 3, 5, 7, 8, 9
+        // Take the top intervals, while retaining the complete configured test set.
         let mut candidate_intervals: Vec<usize> = interval_scores.iter().take(4).map(|x| x.0).collect();
-        for &key_intv in &[3, 5, 7, 8, 9] {
+        for &key_intv in &tr_strategy::STRATEGY_INTERVALS {
             if !candidate_intervals.contains(&key_intv) {
                 candidate_intervals.push(key_intv);
             }
         }
 
         let mut best_score = f64::NEG_INFINITY;
-        let mut best_interval = old_config.as_ref().map(|c| c.interval).unwrap_or(5);
+        let mut best_interval = old_config.as_ref().map(|c| c.interval).unwrap_or(tr_strategy::STRATEGY_INTERVALS[0]);
         let mut best_params = old_config.as_ref().map(|c| c.params.clone()).unwrap_or_default();
         let mut best_result = old_baseline.clone();
 

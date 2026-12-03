@@ -1,6 +1,6 @@
 //! DRBT-Grid: Dynamic Range-Break Trend Strategy Engine
 //!
-//! Implements multi-timeframe interval sweeps (1m–10m), rolling Donchian quartile grid quantization,
+//! Implements configured multi-timeframe sweeps aggregated from canonical 1m candles, rolling Donchian quartile grid quantization,
 //! asymmetric risk-managed exits with dynamic trailing stops, and Apple Silicon E-core thermal governance.
 
 pub mod backtest;
@@ -41,7 +41,7 @@ pub use optimizer::{
     evaluate_promotion_gate, format_interval_label, generate_candidates, generate_jepa_informed_candidates,
     generate_ranked_proposals, generate_ranked_proposals_with_dir, generate_ranked_proposals_with_history,
     merge_bar_series, normalize_strategy_interval, resolve_interval_bars, run_interval_sweep,
-    run_interval_sweep_with_hourly,
+    run_interval_sweep_with_hourly, strategy_timeframe,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system, symbol_slug};
@@ -228,7 +228,7 @@ mod tests {
     fn test_promotion_gate() {
         let base = BacktestResult {
             symbol: "MRNA-USD".into(),
-            interval: 5,
+            interval: STRATEGY_INTERVALS[0],
             params: StrategyParams::default(),
             trades: vec![],
             total_return_pct: 1.5,

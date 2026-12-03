@@ -206,7 +206,7 @@ impl PaperTradingRunner {
         let _ = self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params });
     }
 
-    /// Triggers an immediate 1m..9m backtest & optimization cycle in the background runner.
+    /// Triggers an immediate configured-interval backtest and optimization cycle.
     pub fn trigger_backtest(&self) {
         let _ = self.cmd_tx.send(BotCommand::TriggerBacktest);
     }

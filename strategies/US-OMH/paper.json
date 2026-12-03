@@ -1,6 +1,6 @@
 {
   "symbol": "US.OMH",
-  "interval": 1,
+  "interval": 4,
   "mode": "SIMULATE",
   "params": {
     "grid_lookback": 8,

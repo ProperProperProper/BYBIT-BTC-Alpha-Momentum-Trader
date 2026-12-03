@@ -621,6 +621,7 @@ fn default_limit(tf: Timeframe) -> usize {
         Timeframe::M1 => 5_000,
         Timeframe::M2 | Timeframe::M3 | Timeframe::M4 | Timeframe::M5 => 5_000,
         Timeframe::M6 | Timeframe::M7 | Timeframe::M8 | Timeframe::M9 => 5_000,
+        Timeframe::M14 | Timeframe::M19 | Timeframe::M29 | Timeframe::M44 | Timeframe::M59 | Timeframe::H6 => 5_000,
     }
 }
 
