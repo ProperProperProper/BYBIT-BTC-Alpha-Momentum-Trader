@@ -74,10 +74,19 @@ pub fn from_qfex_symbol(symbol: &str) -> String {
 }
 
 /// QFEX API credentials for authenticated endpoints.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct QfexCredentials {
     pub public_key: String,
     pub secret_key: String,
+}
+
+impl std::fmt::Debug for QfexCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QfexCredentials")
+            .field("public_key", &"[REDACTED]")
+            .field("secret_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl QfexCredentials {

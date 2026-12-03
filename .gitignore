@@ -13,4 +13,10 @@ secrets/
 *token*
 broker*.json
 credentials.json
+.DS_Store
+**/.DS_Store
+paper_trader_state.json
+agent_memory.json
+jepa_weights.json
+local_reasoning_adapter.jsonl
 
