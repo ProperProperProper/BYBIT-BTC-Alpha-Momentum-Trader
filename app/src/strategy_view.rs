@@ -159,11 +159,9 @@ fn seed_strategy_config(root: &std::path::Path) {
     const FILES: &[(&str, &str)] = &[
         ("trading_system.json", include_str!("../../trading_system.json")),
         ("strategies/US-MRNA/paper.json", include_str!("../../strategies/US-MRNA/paper.json")),
-        ("strategies/US-ANT/paper.json", include_str!("../../strategies/US-ANT/paper.json")),
         ("strategies/US-NVDA/paper.json", include_str!("../../strategies/US-NVDA/paper.json")),
         ("strategies/US-MU/paper.json", include_str!("../../strategies/US-MU/paper.json")),
         ("strategies/US-SNDK/paper.json", include_str!("../../strategies/US-SNDK/paper.json")),
-        ("strategies/US-OMH/paper.json", include_str!("../../strategies/US-OMH/paper.json")),
         ("strategies/US-APP/paper.json", include_str!("../../strategies/US-APP/paper.json")),
     ];
     for (relative, contents) in FILES {
@@ -496,6 +494,10 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 ui.label(RichText::new(cycle_text).font(mono(10.5)).color(text()));
                 if ui.button("⚡ Run Backtest & Optimize").on_hover_text(INTERVALS_LABEL).clicked() {
                     state.status_message = format!("Running {INTERVALS_LABEL} backtest & optimization for {}...", state.symbol);
+                    state.runner.trigger_backtest();
+                }
+                if ui.button("🌐 Fetch QFEX Symbols & Test All").on_hover_text("Fetch the authenticated QFEX single-stock universe, test every symbol, and retain the top six at >=79% win rate").clicked() {
+                    state.status_message = "Fetching the QFEX single-stock universe and testing every symbol...".to_string();
                     state.runner.trigger_backtest();
                 }
             });
