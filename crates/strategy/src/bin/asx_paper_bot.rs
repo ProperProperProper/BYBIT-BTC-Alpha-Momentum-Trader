@@ -32,7 +32,6 @@ async fn main() -> Result<()> {
 
     let root = PathBuf::from(".");
     let mut bot = PaperTradingBot::new(root);
-    let _ = bot.reload_config();
     bot.running = true;
 
     let now_ts = chrono::Utc::now().timestamp();

@@ -16,7 +16,10 @@ pub mod storage;
 pub mod trading_agents;
 
 pub use backtest::{run_backtest, trades_to_markers};
-pub use bot::{PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_chart_state, publish_remote_alert};
+pub use bot::{
+    PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
+    load_paper_chart_state, publish_remote_alert,
+};
 pub use exits::RiskTracker;
 pub use governor::{
     CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status, detect_cpu_topology,

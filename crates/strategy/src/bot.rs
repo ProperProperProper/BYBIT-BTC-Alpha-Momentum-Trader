@@ -37,6 +37,32 @@ struct PersistedPaperState {
     status_message: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct PaperAccountSnapshot {
+    pub paper_balance: f64,
+    pub positions: HashMap<String, PaperPosition>,
+}
+
+impl Default for PaperAccountSnapshot {
+    fn default() -> Self {
+        Self { paper_balance: DEFAULT_TESTING_BALANCE, positions: HashMap::new() }
+    }
+}
+
+/// Reads the persisted paper account balance and positions without constructing a `PaperTradingBot`
+/// or spawning live `wss://mds.qfex.com` streams.
+pub fn load_paper_account_snapshot(root: &std::path::Path) -> Result<PaperAccountSnapshot> {
+    let path = root.join("paper_trader_state.json");
+    if !path.exists() {
+        return Ok(PaperAccountSnapshot::default());
+    }
+    let state: PersistedPaperState = serde_json::from_slice(&std::fs::read(path)?)?;
+    if state.version != 1 {
+        bail!("unsupported paper state version {}", state.version);
+    }
+    Ok(PaperAccountSnapshot { paper_balance: state.paper_balance, positions: state.positions })
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PaperChartState {
     pub positions: HashMap<String, PaperPosition>,
@@ -368,7 +394,7 @@ impl PaperTradingBot {
 
         save_symbol_strategy(&self.config_root, &config)?;
 
-        if self.active_symbol.eq_ignore_ascii_case(&qfex_sym) || self.active_symbol.eq_ignore_ascii_case(symbol) {
+        if tr_data::to_qfex_symbol(&self.active_symbol) == qfex_sym {
             self.active_interval = config.interval;
             self.active_params = params;
             self.sync_active_projections();
@@ -445,23 +471,23 @@ impl PaperTradingBot {
             }
         }
 
-        self.active_interval = best_interval;
+        if tr_data::to_qfex_symbol(symbol) == tr_data::to_qfex_symbol(&self.active_symbol) {
+            self.active_interval = best_interval;
+        }
         Ok((best_params, best_result))
     }
 
     /// Runs backtesting and optimization, evaluating against strict Alpha Strategy qualification requirements.
     /// If the symbol meets >=80% Win Rate, >=3 trades, and >0% net return, it is promoted and saved.
-    /// If it fails to meet the qualification requirements, it is CULLED and pruned from active trading.
+    /// If it fails to meet the qualification requirements, it is flagged as culled in the result while keeping
+    /// the symbol in `trading_system.json` so all watchlist symbols continue to be monitored 24x7.
     pub fn auto_optimize_and_promote(&mut self, symbol: &str, bars: &[Bar]) -> Result<BacktestResult> {
+        let prev_interval = self.active_interval;
         let (winning_params, result) = self.run_optimization(symbol, bars, 64)?;
         let qual = crate::optimizer::evaluate_alpha_strat_qualification(&result);
 
         if !qual.qualified {
-            // Cull symbol from active portfolio in trading_system.json
-            if let Ok(mut sys) = load_trading_system(&self.config_root) {
-                sys.active_symbols.retain(|s| s != symbol);
-                let _ = save_trading_system(&self.config_root, &sys);
-            }
+            self.active_interval = prev_interval;
             self.status_message = format!(
                 "❌ Bot CULLED {}: {} (WR: {:.1}%, Return {:+.2}%, PF: {:.2})",
                 symbol, qual.reason, result.win_rate, result.total_return_pct, result.profit_factor
@@ -469,7 +495,10 @@ impl PaperTradingBot {
             bail!("Symbol {} culled by Alpha Strategy qualification gate: {}", symbol, qual.reason);
         }
 
-        self.promote_winner(symbol, self.active_interval, winning_params.clone())?;
+        if let Err(e) = self.promote_winner(symbol, result.interval, winning_params.clone()) {
+            self.active_interval = prev_interval;
+            return Err(e);
+        }
 
         // Add to active symbols in trading_system.json if not present
         if let Ok(mut sys) = load_trading_system(&self.config_root) {
@@ -480,14 +509,14 @@ impl PaperTradingBot {
             }
         }
 
-        let agg_bars = aggregate_bars(bars, self.active_interval);
+        let agg_bars = aggregate_bars(bars, result.interval);
         let jepa_tag = crate::jepa::evaluate_jepa(&agg_bars)
             .map(|j| format!(" | JEPA: {} ({:.0}%)", j.direction, j.confidence * 100.0))
             .unwrap_or_default();
         self.status_message = format!(
             "🤖 Bot auto-optimized {} ({}m) [QUALIFIED]: Win Rate {:.1}%, Return {:+.2}%, PF {:.2} (TP: {:.1}%, SL: {:.1}%){}",
             symbol,
-            self.active_interval,
+            result.interval,
             result.win_rate,
             result.total_return_pct,
             result.profit_factor,
@@ -515,7 +544,7 @@ impl PaperTradingBot {
                     Ok((winning_params, result)) => {
                         let qual = crate::optimizer::evaluate_alpha_strat_qualification(&result);
                         if qual.qualified {
-                            let _ = self.promote_winner(sym, self.active_interval, winning_params);
+                            let _ = self.promote_winner(sym, result.interval, winning_params);
                             report.qualified.push(result);
                         } else {
                             report.culled.push((sym.clone(), qual.reason, result));
@@ -541,17 +570,14 @@ impl PaperTradingBot {
             }
         }
 
-        // Sync active_symbols in trading_system.json to strictly include qualified symbols
+        // Keep all watchlist symbols in trading_system.json active_symbols so every symbol
+        // continues to be backtested, optimized, and monitored 24x7.
         if let Ok(mut sys) = load_trading_system(&self.config_root) {
             for q in &report.qualified {
                 let norm = tr_data::to_qfex_symbol(&q.symbol);
                 if !sys.active_symbols.contains(&norm) {
                     sys.active_symbols.push(norm);
                 }
-            }
-            for (c, _, _) in &report.culled {
-                let norm = tr_data::to_qfex_symbol(c);
-                sys.active_symbols.retain(|s| s != c && s != &norm);
             }
             let _ = save_trading_system(&self.config_root, &sys);
         }
@@ -569,6 +595,39 @@ impl PaperTradingBot {
         report.qualified.into_iter().map(|r| (r.symbol.clone(), r)).collect()
     }
 
+    fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>) {
+        if bars_1m.is_empty() {
+            return;
+        }
+        let tfs = [
+            (1usize, Timeframe::M1),
+            (2, Timeframe::M2),
+            (3, Timeframe::M3),
+            (4, Timeframe::M4),
+            (5, Timeframe::M5),
+            (6, Timeframe::M6),
+            (7, Timeframe::M7),
+            (8, Timeframe::M8),
+            (9, Timeframe::M9),
+        ];
+        let accumulated = self.merge_candles(sym, bars_1m);
+        if let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
+            for (iv, tf) in tfs {
+                let agg = aggregate_bars(&accumulated, iv);
+                let _ = cache.store(sym, tf, &agg);
+            }
+        }
+        if !self.has_open_position(sym) {
+            let prev_interval = self.active_interval;
+            let prev_params = self.active_params.clone();
+            let res = self.auto_optimize_and_promote(sym, &accumulated);
+            if sym != active_norm || res.is_err() {
+                self.active_interval = prev_interval;
+                self.active_params = prev_params;
+            }
+        }
+    }
+
     /// Evaluates one step of the paper bot against latest market data and active positions.
     /// Strictly enforces: at most ONE position open per symbol, strict 1.0x zero leverage.
     pub async fn tick(&mut self) -> Result<Option<String>> {
@@ -576,35 +635,27 @@ impl PaperTradingBot {
             return Ok(None);
         }
 
+        let active_norm = tr_data::to_qfex_symbol(&self.active_symbol);
         let now_ts = chrono::Utc::now().timestamp();
         if self.last_backtest_completed_ts.is_none_or(|ts| now_ts - ts >= 3600) {
-            let sym = self.active_symbol.clone();
-            let bars_1m = self.fetch_1m_with_fallback(&sym, 1000).await;
-            if !bars_1m.is_empty() {
-                let accumulated = self.merge_candles(&sym, bars_1m);
-                if let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
-                    let tfs = [
-                        (1usize, Timeframe::M1),
-                        (2, Timeframe::M2),
-                        (3, Timeframe::M3),
-                        (4, Timeframe::M4),
-                        (5, Timeframe::M5),
-                        (6, Timeframe::M6),
-                        (7, Timeframe::M7),
-                        (8, Timeframe::M8),
-                        (9, Timeframe::M9),
-                    ];
-                    for (iv, tf) in tfs {
-                        let agg = aggregate_bars(&accumulated, iv);
-                        let _ = cache.store(&sym, tf, &agg);
+            let mut sweep_symbols: Vec<String> = Vec::new();
+            if let Ok(sys) = load_trading_system(&self.config_root) {
+                for s in sys.active_symbols {
+                    let norm = tr_data::to_qfex_symbol(&s);
+                    if !sweep_symbols.contains(&norm) {
+                        sweep_symbols.push(norm);
                     }
                 }
-                if !self.has_open_position(&sym) {
-                    let _ = self.auto_optimize_and_promote(&sym, &accumulated);
-                }
-                self.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
-                let _ = self.persist_state();
             }
+            if !sweep_symbols.contains(&active_norm) {
+                sweep_symbols.push(active_norm.clone());
+            }
+            for sym in sweep_symbols {
+                let bars_1m = self.fetch_1m_with_fallback(&sym, 1000).await;
+                self.process_sweep_symbol(&sym, &active_norm, bars_1m);
+            }
+            self.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
+            let _ = self.persist_state();
         }
         let phase = get_market_session_phase(now_ts);
         self.session_phase = phase;
@@ -613,7 +664,7 @@ impl PaperTradingBot {
             utc_to_us_eastern(now_ts).map(|et| et.format("%H:%M:%S ET").to_string()).unwrap_or_else(|| "ET".into());
 
         // 24x7 QFEX US Equity Execution: Evaluate active symbol + watchlist symbols + any open positions.
-        let mut symbols_to_check = vec![self.active_symbol.clone()];
+        let mut symbols_to_check = vec![active_norm.clone()];
         if let Ok(sys) = load_trading_system(&self.config_root) {
             for s in sys.active_symbols {
                 let norm = tr_data::to_qfex_symbol(&s);
@@ -634,7 +685,7 @@ impl PaperTradingBot {
             let current_price = match self.fetch_last_price_with_fallback(&sym).await {
                 Ok(px) => px,
                 Err(e) => {
-                    if sym == self.active_symbol {
+                    if sym == active_norm {
                         self.status_message = format!("QFEX quote error for {}: {e}", sym);
                     }
                     continue;
@@ -644,7 +695,7 @@ impl PaperTradingBot {
                 continue;
             }
 
-            let (strat_interval, strat_params) = if sym == self.active_symbol {
+            let (strat_interval, strat_params) = if sym == active_norm {
                 (self.active_interval.clamp(1, 9), self.active_params.clone())
             } else if let Ok(s) = load_symbol_strategy(&self.config_root, &sym) {
                 (s.interval.clamp(1, 9), s.params)
@@ -1188,6 +1239,226 @@ mod tests {
         assert!(report.qualified.is_empty(), "Unqualified symbol must not qualify");
         assert_eq!(report.culled.len(), 1, "Unqualified symbol must be placed in culled list");
         assert_eq!(report.culled[0].0, "SNDK-USD");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_load_paper_account_snapshot_reads_state_without_bot_init() {
+        let temp_dir = std::env::temp_dir()
+            .join(format!("tr_bot_snapshot_test_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let empty = load_paper_account_snapshot(&temp_dir).unwrap();
+        assert_eq!(empty.paper_balance, DEFAULT_TESTING_BALANCE);
+        assert!(empty.positions.is_empty());
+
+        let mut bot = PaperTradingBot::new(temp_dir.clone());
+        bot.paper_balance = 63.25;
+        bot.positions.insert(
+            "MRNA-USD".to_string(),
+            PaperPosition {
+                symbol: "MRNA-USD".to_string(),
+                qty: 0.25,
+                entry_price: 120.0,
+                entry_time: "2026-12-01T00:00:00Z".to_string(),
+                peak_price: 124.0,
+                trailing_armed: true,
+            },
+        );
+        bot.persist_state().unwrap();
+
+        let snap = load_paper_account_snapshot(&temp_dir).unwrap();
+        assert_eq!(snap.paper_balance, 63.25);
+        assert_eq!(snap.positions.len(), 1);
+        assert_eq!(snap.positions["MRNA-USD"].qty, 0.25);
+        assert_eq!(snap.positions["MRNA-USD"].peak_price, 124.0);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_auto_optimize_keeps_active_symbols_and_other_symbol_does_not_clobber_active_state() {
+        let temp_dir = std::env::temp_dir()
+            .join(format!("tr_bot_nonactive_test_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let sys = crate::model::TradingSystemConfig {
+            active_symbol: "MRNA-USD".to_string(),
+            active_symbols: vec!["MRNA-USD".to_string(), "SNDK-USD".to_string(), "NVDA-USD".to_string()],
+            ..Default::default()
+        };
+        save_trading_system(&temp_dir, &sys).unwrap();
+
+        let mut bot = PaperTradingBot::new(temp_dir.clone());
+        bot.active_symbol = "MRNA-USD".to_string();
+        bot.active_interval = 4;
+        let custom_params = StrategyParams { grid_lookback: 33, ..Default::default() };
+        bot.active_params = custom_params.clone();
+
+        // Declining bars for SNDK-USD -> fails qualification, but MUST stay in trading_system.json active_symbols
+        let mut bad_bars = Vec::new();
+        let base_ts = 1796000000;
+        let mut px = 92.0;
+        for i in 0..300 {
+            px -= 0.05;
+            bad_bars.push(Bar {
+                ts: base_ts + i * 60,
+                open: px,
+                high: px + 0.05,
+                low: px - 0.15,
+                close: px - 0.08,
+                volume: 5_000.0,
+            });
+        }
+        assert!(bot.auto_optimize_and_promote("SNDK-USD", &bad_bars).is_err());
+
+        let reloaded_sys = load_trading_system(&temp_dir).unwrap();
+        assert!(reloaded_sys.active_symbols.contains(&"SNDK-USD".to_string()));
+        assert_eq!(bot.active_interval, 4);
+        assert_eq!(bot.active_params, custom_params);
+
+        // Optimizing another symbol (NVDA-USD) must NOT mutate bot.active_interval or bot.active_params
+        let mut up_bars = Vec::new();
+        for i in 0..400 {
+            let p = 100.0 + (i as f64) * 0.1 + ((i % 7) as f64) * 0.5;
+            up_bars.push(Bar {
+                ts: base_ts + i * 60,
+                open: p,
+                high: p + 0.7,
+                low: p - 0.4,
+                close: p + 0.4,
+                volume: 5_000.0,
+            });
+        }
+        let _ = bot.run_optimization("NVDA-USD", &up_bars, 16).unwrap();
+        assert_eq!(bot.active_interval, 4);
+        assert_eq!(bot.active_params, custom_params);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_auto_optimize_active_symbol_failure_preserves_active_interval_and_params() {
+        let temp_dir = std::env::temp_dir()
+            .join(format!("tr_bot_active_fail_test_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let mut bot = PaperTradingBot::new(temp_dir.clone());
+        bot.active_symbol = "MRNA-USD".to_string();
+        bot.active_interval = 4;
+        let custom_params = StrategyParams { grid_lookback: 33, ..Default::default() };
+        bot.active_params = custom_params.clone();
+
+        // Choppy/declining bars that trigger trades (>= 3 trades) on another interval but fail qualification.
+        let base_ts = 1796000000;
+        let mut bad_bars = Vec::new();
+        let mut px: f64 = 120.0;
+        for i in 0..500 {
+            let swing = if i % 6 < 3 { 0.8 } else { -1.1 };
+            px = (px + swing).max(5.0);
+            bad_bars.push(Bar {
+                ts: base_ts + i * 60,
+                open: px,
+                high: px + 0.9,
+                low: px - 0.9,
+                close: px - 0.2,
+                volume: 5_000.0,
+            });
+        }
+
+        // Calling auto_optimize_and_promote directly on the active symbol when qualification fails
+        // must NOT leave bot.active_interval mutated to the rejected candidate's interval.
+        if bot.auto_optimize_and_promote("MRNA-USD", &bad_bars).is_err() {
+            assert_eq!(bot.active_interval, 4);
+            assert_eq!(bot.active_params, custom_params);
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_process_sweep_symbol_guards_active_state_and_skips_open_positions() {
+        let temp_dir = std::env::temp_dir()
+            .join(format!("tr_bot_sweep_guard_test_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let sys = crate::model::TradingSystemConfig {
+            active_symbol: "MRNA-USD".to_string(),
+            active_symbols: vec!["MRNA-USD".to_string(), "SNDK-USD".to_string(), "NVDA-USD".to_string()],
+            ..Default::default()
+        };
+        save_trading_system(&temp_dir, &sys).unwrap();
+
+        let mut bot = PaperTradingBot::new(temp_dir.clone());
+        bot.active_symbol = "MRNA-USD".to_string();
+        bot.active_interval = 4;
+        let custom_params = StrategyParams { grid_lookback: 33, ..Default::default() };
+        bot.active_params = custom_params.clone();
+
+        let base_ts = 1796000000;
+        let mut up_bars = Vec::new();
+        for i in 0..450 {
+            let p = 100.0 + (i as f64) * 0.12 + ((i % 7) as f64) * 0.45;
+            up_bars.push(Bar {
+                ts: base_ts + i * 60,
+                open: p,
+                high: p + 0.7,
+                low: p - 0.3,
+                close: p + 0.4,
+                volume: 5_000.0,
+            });
+        }
+
+        let mut down_bars = Vec::new();
+        let mut px = 92.0;
+        for i in 0..300 {
+            px -= 0.05;
+            down_bars.push(Bar {
+                ts: base_ts + i * 60,
+                open: px,
+                high: px + 0.05,
+                low: px - 0.15,
+                close: px - 0.08,
+                volume: 5_000.0,
+            });
+        }
+
+        // 1. Non-active symbol with strong bars: must NOT clobber active_interval or active_params.
+        bot.process_sweep_symbol("NVDA-USD", "MRNA-USD", up_bars.clone());
+        assert_eq!(bot.active_interval, 4);
+        assert_eq!(bot.active_params, custom_params);
+
+        // 2. Non-active symbol with declining bars: must NOT clobber state or cull active_symbols.
+        bot.process_sweep_symbol("SNDK-USD", "MRNA-USD", down_bars.clone());
+        assert_eq!(bot.active_interval, 4);
+        assert_eq!(bot.active_params, custom_params);
+        let reloaded_sys = load_trading_system(&temp_dir).unwrap();
+        assert_eq!(
+            reloaded_sys.active_symbols,
+            vec!["MRNA-USD".to_string(), "SNDK-USD".to_string(), "NVDA-USD".to_string()]
+        );
+
+        // 3. Active symbol with declining bars: must preserve active_interval & active_params.
+        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", down_bars);
+        assert_eq!(bot.active_interval, 4);
+        assert_eq!(bot.active_params, custom_params);
+
+        // 4. Open position on active symbol: sweep must skip optimization and preserve active state.
+        bot.positions.insert(
+            "MRNA-USD".to_string(),
+            PaperPosition {
+                symbol: "MRNA-USD".to_string(),
+                qty: 0.3,
+                entry_price: 250.0,
+                entry_time: "2026-12-01T00:00:00Z".to_string(),
+                peak_price: 252.0,
+                trailing_armed: false,
+            },
+        );
+        bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", up_bars);
+        assert_eq!(bot.active_interval, 4);
+        assert_eq!(bot.active_params, custom_params);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

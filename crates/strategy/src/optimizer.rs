@@ -248,7 +248,7 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
         total_trades: res.total_trades,
         total_return_pct: res.total_return_pct,
         profit_factor: res.profit_factor,
-        max_drawdown_pct: res.max_drawdown * 100.0,
+        max_drawdown_pct: res.max_drawdown,
     }
 }
 
@@ -343,4 +343,35 @@ pub async fn fetch_ai_proposals(
 
     // Bounded stochastic proposals aligned with local research models
     generate_candidates(4, base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_alpha_strat_qualification_preserves_drawdown_percentage() {
+        let mut res = BacktestResult {
+            symbol: "MRNA-USD".to_string(),
+            interval: 5,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 4.5,
+            win_rate: 85.0,
+            profit_factor: 2.2,
+            max_drawdown: 1.75,
+            total_trades: 6,
+            sharpe: 1.8,
+            ending_equity: 104.5,
+        };
+
+        let qualified = evaluate_alpha_strat_qualification(&res);
+        assert!(qualified.qualified);
+        assert!((qualified.max_drawdown_pct - 1.75).abs() < 1e-9);
+
+        res.win_rate = 50.0;
+        let unqualified = evaluate_alpha_strat_qualification(&res);
+        assert!(!unqualified.qualified);
+        assert!((unqualified.max_drawdown_pct - 1.75).abs() < 1e-9);
+    }
 }

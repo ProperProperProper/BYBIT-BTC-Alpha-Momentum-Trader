@@ -99,27 +99,25 @@ impl DemoState {
         orders: Vec<tr_data::PaperOrder>,
     ) {
         self.book.sync_paper_funds(&funds.acc_id, funds.cash, funds.total_assets);
-        if !positions.is_empty() {
-            let mut mapped = Vec::new();
-            for p in positions {
-                let sym = tr_broker::trading::clean_symbol(&p.symbol).unwrap_or(p.symbol);
-                mapped.push(tr_broker::Position {
-                    account_id: tr_broker::demo::ACCOUNT_ID.into(),
-                    symbol: sym,
-                    description: p.name,
-                    kind: tr_broker::InstrumentKind::Stock,
-                    units: p.qty,
-                    price: Some(p.price),
-                    cost_basis: Some(p.cost_price),
-                    multiplier: 1.0,
-                    currency: "USD".into(),
-                    cash_equivalent: false,
-                    underlying: None,
-                    market: None,
-                });
-            }
-            self.book.positions = mapped;
+        let mut mapped = Vec::with_capacity(positions.len());
+        for p in positions {
+            let sym = tr_broker::trading::clean_symbol(&p.symbol).unwrap_or(p.symbol);
+            mapped.push(tr_broker::Position {
+                account_id: tr_broker::demo::ACCOUNT_ID.into(),
+                symbol: sym,
+                description: p.name,
+                kind: tr_broker::InstrumentKind::Stock,
+                units: p.qty,
+                price: Some(p.price),
+                cost_basis: Some(p.cost_price),
+                multiplier: 1.0,
+                currency: "USD".into(),
+                cash_equivalent: false,
+                underlying: None,
+                market: None,
+            });
         }
+        self.book.positions = mapped;
 
         if !orders.is_empty() {
             let mut mapped_orders = Vec::new();
@@ -390,5 +388,52 @@ impl TerminalApp {
                 self.ensure_capabilities(false);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_paper_synced_clears_closed_positions_when_empty() {
+        let dir = std::env::temp_dir()
+            .join(format!("tr_demo_sync_test_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("demo-account.json");
+        let (mut demo, note) = DemoState::load(path);
+        assert!(note.is_none());
+
+        let funds = tr_data::PaperFunds {
+            acc_id: "qfex-paper-01".to_string(),
+            trd_env: 0,
+            total_assets: 105.0,
+            cash: 55.0,
+            power: 55.0,
+            market_val: 50.0,
+            currency: "USD".to_string(),
+        };
+        let pos = tr_data::PaperPosition {
+            position_id: "qfex-pos-MRNA-USD".to_string(),
+            symbol: "MRNA-USD".to_string(),
+            name: "MRNA-USD".to_string(),
+            qty: 0.5,
+            can_sell_qty: 0.5,
+            price: 100.0,
+            cost_price: 98.0,
+            val: 50.0,
+            pl_val: 1.0,
+        };
+
+        demo.on_paper_synced(funds.clone(), vec![pos], vec![]);
+        assert_eq!(demo.book.positions.len(), 1);
+        assert_eq!(demo.pf.positions.len(), 1);
+
+        // Now all positions closed on paper bot: empty positions must clear DemoBook positions.
+        demo.on_paper_synced(funds, vec![], vec![]);
+        assert!(demo.book.positions.is_empty());
+        assert!(demo.pf.positions.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

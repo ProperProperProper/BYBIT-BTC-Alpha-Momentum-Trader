@@ -798,9 +798,12 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         Request::Portfolio(creds) => {
             let result = match creds {
                 None => {
-                    let bot = tr_strategy::PaperTradingBot::new(data_dir());
-                    let pos_val: f64 = bot.positions.values().map(|p| p.qty * p.peak_price.max(p.entry_price)).sum();
-                    let cash = bot.paper_balance;
+                    let snap = tr_strategy::load_paper_account_snapshot(&data_dir()).unwrap_or_else(|e| {
+                        tracing::warn!("Paper state restore failed; retaining defaults: {e:#}");
+                        tr_strategy::PaperAccountSnapshot::default()
+                    });
+                    let pos_val: f64 = snap.positions.values().map(|p| p.qty * p.peak_price.max(p.entry_price)).sum();
+                    let cash = snap.paper_balance;
                     let total = cash + pos_val;
                     let mut pf = tr_broker::Portfolio {
                         fetched: Some(chrono::Utc::now()),
@@ -824,7 +827,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         connection_id: String::new(),
                     };
                     pf.accounts.push(acct);
-                    for p in bot.positions.values() {
+                    for p in snap.positions.values() {
                         pf.positions.push(tr_broker::Position {
                             account_id: "qfex-paper-01".into(),
                             symbol: p.symbol.clone(),
@@ -900,38 +903,46 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             crate::wallet_worker::handle(r, move |resp| out.send(Response::Hl(Box::new(resp)))).await
         }
         Request::SyncPaperTrading => {
-            let state_file = data_dir().join("paper_trader_state.json");
+            let dir = data_dir();
+            let state_file = dir.join("paper_trader_state.json");
             if state_file.exists() {
-                let bot = tr_strategy::PaperTradingBot::new(data_dir());
-                let pos_val: f64 = bot.positions.values().map(|p| p.qty * p.peak_price.max(p.entry_price)).sum();
-                let funds = tr_data::PaperFunds {
-                    acc_id: "qfex-paper-01".to_string(),
-                    trd_env: 0,
-                    total_assets: bot.paper_balance + pos_val,
-                    cash: bot.paper_balance,
-                    power: bot.paper_balance,
-                    market_val: pos_val,
-                    currency: "USD".to_string(),
-                };
-                let positions: Vec<tr_data::PaperPosition> = bot
-                    .positions
-                    .values()
-                    .map(|p| {
-                        let px = p.peak_price.max(p.entry_price);
-                        tr_data::PaperPosition {
-                            position_id: format!("qfex-pos-{}", p.symbol),
-                            symbol: p.symbol.clone(),
-                            name: p.symbol.clone(),
-                            qty: p.qty,
-                            can_sell_qty: p.qty,
-                            price: px,
-                            cost_price: p.entry_price,
-                            val: p.qty * px,
-                            pl_val: (px - p.entry_price) * p.qty,
-                        }
-                    })
-                    .collect();
-                s.send(Response::PaperTradingSynced(Ok((funds, positions, Vec::new()))));
+                match tr_strategy::load_paper_account_snapshot(&dir) {
+                    Ok(snap) => {
+                        let pos_val: f64 =
+                            snap.positions.values().map(|p| p.qty * p.peak_price.max(p.entry_price)).sum();
+                        let funds = tr_data::PaperFunds {
+                            acc_id: "qfex-paper-01".to_string(),
+                            trd_env: 0,
+                            total_assets: snap.paper_balance + pos_val,
+                            cash: snap.paper_balance,
+                            power: snap.paper_balance,
+                            market_val: pos_val,
+                            currency: "USD".to_string(),
+                        };
+                        let positions: Vec<tr_data::PaperPosition> = snap
+                            .positions
+                            .values()
+                            .map(|p| {
+                                let px = p.peak_price.max(p.entry_price);
+                                tr_data::PaperPosition {
+                                    position_id: format!("qfex-pos-{}", p.symbol),
+                                    symbol: p.symbol.clone(),
+                                    name: p.symbol.clone(),
+                                    qty: p.qty,
+                                    can_sell_qty: p.qty,
+                                    price: px,
+                                    cost_price: p.entry_price,
+                                    val: p.qty * px,
+                                    pl_val: (px - p.entry_price) * p.qty,
+                                }
+                            })
+                            .collect();
+                        s.send(Response::PaperTradingSynced(Ok((funds, positions, Vec::new()))));
+                    }
+                    Err(e) => {
+                        s.send(Response::PaperTradingSynced(Err(format!("{e:#}"))));
+                    }
+                }
             }
         }
     }
@@ -1478,5 +1489,95 @@ mod tests {
             i * 2
         })));
         assert_eq!(out, (0..20).map(|i| i * 2).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn paper_portfolio_and_sync_use_snapshot_without_spawning_mds() {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let state_file = dir.join("paper_trader_state.json");
+        let _ = std::fs::remove_file(&state_file);
+
+        let (s, rx) = worker_on(Arc::new(tr_data::sample::SampleProvider::at(0, 10)));
+
+        // 1. Missing state file: Portfolio(None) returns $100 default; SyncPaperTrading is a no-op.
+        handle(&s, Request::Portfolio(None)).await;
+        match rx.try_recv().unwrap() {
+            Response::Portfolio(Ok(pf)) => {
+                assert_eq!(pf.accounts.len(), 1);
+                assert_eq!(pf.accounts[0].cash, Some(tr_strategy::DEFAULT_TESTING_BALANCE));
+                assert!(pf.positions.is_empty());
+            }
+            _ => panic!("unexpected Portfolio response"),
+        }
+        handle(&s, Request::SyncPaperTrading).await;
+        assert!(rx.try_recv().is_err());
+
+        // 2. Valid persisted state file (created outside Tokio runtime so no MDS task is spawned):
+        // both Portfolio(None) and SyncPaperTrading return persisted balances/positions.
+        let dir_for_seed = dir.clone();
+        std::thread::spawn(move || {
+            let mut bot = tr_strategy::PaperTradingBot::new(dir_for_seed);
+            bot.paper_balance = 63.25;
+            bot.positions.insert(
+                "MRNA-USD".to_string(),
+                tr_strategy::model::PaperPosition {
+                    symbol: "MRNA-USD".to_string(),
+                    qty: 0.25,
+                    entry_price: 120.0,
+                    entry_time: "2026-12-01T00:00:00Z".to_string(),
+                    peak_price: 124.0,
+                    trailing_armed: true,
+                },
+            );
+            bot.persist_state().unwrap();
+        })
+        .join()
+        .unwrap();
+
+        handle(&s, Request::Portfolio(None)).await;
+        match rx.try_recv().unwrap() {
+            Response::Portfolio(Ok(pf)) => {
+                assert_eq!(pf.accounts[0].cash, Some(63.25));
+                assert_eq!(pf.accounts[0].total, Some(63.25 + 0.25 * 124.0));
+                assert_eq!(pf.positions.len(), 1);
+                assert_eq!(pf.positions[0].symbol, "MRNA-USD");
+                assert_eq!(pf.positions[0].units, 0.25);
+            }
+            _ => panic!("unexpected Portfolio response"),
+        }
+
+        handle(&s, Request::SyncPaperTrading).await;
+        match rx.try_recv().unwrap() {
+            Response::PaperTradingSynced(Ok((funds, positions, orders))) => {
+                assert_eq!(funds.cash, 63.25);
+                assert_eq!(funds.market_val, 31.0);
+                assert_eq!(funds.total_assets, 94.25);
+                assert_eq!(positions.len(), 1);
+                assert_eq!(positions[0].symbol, "MRNA-USD");
+                assert_eq!(positions[0].qty, 0.25);
+                assert_eq!(positions[0].price, 124.0);
+                assert!(orders.is_empty());
+            }
+            _ => panic!("unexpected PaperTradingSynced response"),
+        }
+
+        // 3. Corrupt state file: Portfolio(None) falls back to defaults; SyncPaperTrading reports Err without clobbering.
+        std::fs::write(&state_file, b"{not valid json").unwrap();
+        handle(&s, Request::Portfolio(None)).await;
+        match rx.try_recv().unwrap() {
+            Response::Portfolio(Ok(pf)) => {
+                assert_eq!(pf.accounts[0].cash, Some(tr_strategy::DEFAULT_TESTING_BALANCE));
+                assert!(pf.positions.is_empty());
+            }
+            _ => panic!("unexpected Portfolio response"),
+        }
+        handle(&s, Request::SyncPaperTrading).await;
+        match rx.try_recv().unwrap() {
+            Response::PaperTradingSynced(Err(msg)) => assert!(!msg.is_empty()),
+            _ => panic!("unexpected PaperTradingSynced response"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

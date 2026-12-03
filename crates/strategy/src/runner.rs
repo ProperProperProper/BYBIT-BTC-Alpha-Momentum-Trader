@@ -89,7 +89,6 @@ impl PaperTradingRunner {
         let (cmd_tx, mut cmd_rx): (UnboundedSender<BotCommand>, UnboundedReceiver<BotCommand>) = unbounded_channel();
 
         let mut bot = PaperTradingBot::new(config_root);
-        let _ = bot.reload_config();
         if let Err(e) = bot.persist_state() {
             tracing::error!("Failed to initialize persistent paper state: {e:#}");
         }

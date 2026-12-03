@@ -43,7 +43,6 @@ impl StrategyPaneState {
         let root = crate::worker::data_dir();
         seed_strategy_config(&root);
         let mut bot = PaperTradingBot::new(root.clone());
-        let _ = bot.reload_config();
         bot.running = true;
 
         let active_symbol =
@@ -1042,45 +1041,13 @@ fn load_real_history(symbol: &str, count: usize) -> Vec<tr_core::Bar> {
     let qfex_sym = tr_data::to_qfex_symbol(symbol);
     let us_ticker = tr_data::from_qfex_symbol(symbol);
     if let Ok(c) = tr_data::cache::BarCache::open(&p) {
-        let bars = c
-            .load(&qfex_sym, tr_core::Timeframe::M1, count)
-            .or_else(|_| c.load(symbol, tr_core::Timeframe::M1, count))
-            .or_else(|_| c.load(&us_ticker, tr_core::Timeframe::M1, count))
-            .unwrap_or_default();
-        if !bars.is_empty() {
-            return bars;
+        for key in [&qfex_sym, symbol, &us_ticker] {
+            if let Ok(bars) = c.load(key, tr_core::Timeframe::M1, count)
+                && !bars.is_empty()
+            {
+                return bars;
+            }
         }
     }
-    generate_us_mock_history(&qfex_sym, count)
-}
-
-fn generate_us_mock_history(symbol: &str, count: usize) -> Vec<tr_core::Bar> {
-    let clean = tr_data::from_qfex_symbol(symbol);
-    let mut price: f64 = match clean.as_str() {
-        "MRNA" => 253.0,
-        "ANT" => 112.0,
-        "NVDA" => 152.0,
-        "MU" => 735.0,
-        "SNDK" => 92.0,
-        "OMH" => 4.0,
-        "APP" => 422.0,
-        _ => 100.0,
-    };
-    let n = count.clamp(120, 1000);
-    let now = chrono::Utc::now().timestamp();
-    let start_ts = now - (n as i64) * 60;
-    let mut bars = Vec::with_capacity(n);
-    for i in 0..n {
-        let change = if (i % 7) < 4 { price * 0.0012 } else { -price * 0.0009 };
-        price = (price + change).max(0.5);
-        bars.push(tr_core::Bar {
-            ts: start_ts + (i as i64) * 60,
-            open: price * 0.9995,
-            high: price * 1.0015,
-            low: price * 0.9985,
-            close: price,
-            volume: 15_000.0,
-        });
-    }
-    bars
+    Vec::new()
 }
