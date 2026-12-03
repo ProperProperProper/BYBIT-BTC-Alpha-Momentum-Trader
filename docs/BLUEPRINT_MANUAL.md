@@ -308,3 +308,21 @@ Given `bars[i - grid_lookback .. i]` on any timeframe `T ∈ {4m, 7m, 9m, 14m, 1
 ### 8.4 Desktop UI Panes & Shortcuts
 - **Sidebar (`chrome.rs`):** `Watchlist` (exact Top-6), `Backtest Results & Winning Strats` (clicking opens `BacktestPaneState` on the exact promoted `Timeframe`), `Portfolio`, `Positions` (`POS`), `Orders` (`ORD`), `Accounts` (`ACCT`), `Brokerage Settings`.
 - **Shortcuts:** `⌘K` (Command Palette), `F5` (Watchlist), `F12` (Frame Timing), `Esc` (Close active modal/ticket).
+
+---
+
+## 9. Edge Cases, Failure Modes & Invariant Guarantees
+
+1. **Zero-Duplicate & Immutable History:**
+   - `bars.sqlite3` enforces `PRIMARY KEY (symbol, tf, ts)` and `ON CONFLICT (symbol, tf, ts) DO NOTHING`.
+   - Backfill (`fromISO`/`toISO` below `earliest_bar_ts`), hourly delta top-up (above `latest_bar_ts`), and live `tick()` can never overwrite or duplicate an existing candle.
+2. **Open-Position Protection During Symbol Rotation:**
+   - If `active_symbol` drops out of `top_six` while holding an open position, `run_backtest_scheduler` does **not** force-close or abandon it.
+   - `tick()` always appends `self.positions.keys()` to `symbols_to_check`, managing the position until exit, after which the removed symbol is no longer evaluated.
+3. **Hard-Stop Supremacy Over JEPA/AI:**
+   - `STOP_LOSS` and `TRAILING_STOP` execute unconditionally before any JEPA/AI exit check.
+   - JEPA/AI can only extend soft exits (`TAKE_PROFIT`, `OPEN_CROSSED_GRID_DOWN`), and any extension immediately sets `trailing_armed = true` and updates `peak_price` to lock in gains.
+4. **Single-Position Portfolio Lock:**
+   - `MAX_CONCURRENT_POSITIONS = 1` ensures `~98%` of `paper_balance` is never double-allocated across simultaneous signals in the 6-symbol watchlist.
+5. **Transient QFEX `429` / `503` Resilience:**
+   - `pace_request()` (`>= 1s`) + `send_get_with_retry()` (`Retry-After` + exponential backoff) prevent rate-limit bans, and transient `503` upstream resets are surfaced in `status_message` without halting ingestion or paper trading.
