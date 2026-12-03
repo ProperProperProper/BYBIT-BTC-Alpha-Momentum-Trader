@@ -11,7 +11,7 @@ macOS 14 or newer, Rust 1.85 or newer, and the system libraries required by the 
 
 - **DRBT-Grid Strategy Engine**: Multi-timeframe (`360m` Custom Daily) Donchian quartile grid breakout, causal next-bar backtesting, and paper-trading execution.
 - **Self-Supervised JEPA (`jepa.rs`)**: 8-D latent market-state predictor using log returns and 10-bar DCT-II frequency rhythm, with elastic identity regularization, VICReg-style variance floor, persistent `jepa_weights.json`, and causal entry gating.
-- **Native AI Agents**: 4-stage DRBT-Grid analysis pipeline (`Technical Analyst` → `Bull & Bear Researchers` → `Risk Manager` → `Portfolio Manager`) running on NVIDIA NIM (via macOS Keychain `NVIDIA_API_KEY`) or a local OpenAI-compatible gateway, triggered manually or automatically on every Custom Daily candle close.
+- **Native AI Agents**: 4-stage DRBT-Grid analysis pipeline (`Technical Analyst` → `Bull & Bear Researchers` → `Risk Manager` → `Portfolio Manager`) running on NVIDIA NIM or a local OpenAI-compatible gateway, triggered manually or automatically on every Custom Daily candle close.
 - **Stealth Recursive Observer**: Non-blocking background observer (E-core QoS) that distills multi-agent reasoning traces via a local model into `local_reasoning_adapter.jsonl` for continuous learning.
 - **Reliable Alerts**: Queued in-app modals, immediate macOS banner + sound notifications, and Android push delivery.
 
