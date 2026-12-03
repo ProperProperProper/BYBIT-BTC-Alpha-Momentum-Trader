@@ -878,7 +878,12 @@ impl PaperTradingBot {
             if !sweep_symbols.contains(&active_norm) {
                 sweep_symbols.push(active_norm.clone());
             }
-            for sym in sweep_symbols {
+            for (idx, sym) in sweep_symbols.into_iter().enumerate() {
+                // Pace QFEX REST candle pulls to avoid bursting the exchange API
+                // during the daily full-universe sweep.
+                if idx > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                }
                 let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
                 self.process_sweep_symbol(&sym, &active_norm, bars_1m);
             }
