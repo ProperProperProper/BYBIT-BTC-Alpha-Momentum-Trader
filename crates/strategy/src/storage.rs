@@ -90,36 +90,6 @@ pub fn load_profitable_params(root: &Path, symbol: &str, limit: usize) -> Vec<Pr
     rows.filter_map(Result::ok).collect()
 }
 
-#[cfg(test)]
-mod profitable_seed_tests {
-    use super::*;
-    use crate::model::StrategyParams;
-    use tr_core::Bar;
-
-    #[test]
-    fn profitable_params_round_trip_through_bars_db() {
-        let root = std::env::temp_dir().join(format!("qfex_seed_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let mut result = crate::backtest::run_backtest(
-            "MRNA-USD",
-            4,
-            &[Bar::new(0, 100.0, 101.0, 99.0, 100.5, 1.0); 40],
-            &StrategyParams::default(),
-            100.0,
-            0.95,
-            2.0,
-            0.0,
-        );
-        result.total_trades = 3;
-        result.total_return_pct = 2.5;
-        save_profitable_params(&root, "MRNA-USD", 4, &StrategyParams::default(), &result).unwrap();
-        let seeds = load_profitable_params(&root, "MRNA-USD", 10);
-        assert_eq!(seeds.len(), 1);
-        assert_eq!(seeds[0].interval, 4);
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
-
 type StatsCacheMap = HashMap<(PathBuf, String), (Instant, Option<BacktestStatsRecord>)>;
 
 static STATS_CACHE: OnceLock<Mutex<StatsCacheMap>> = OnceLock::new();
@@ -258,4 +228,34 @@ pub fn list_configured_symbols(root: &Path) -> Vec<String> {
     }
     symbols.sort();
     symbols
+}
+
+#[cfg(test)]
+mod profitable_seed_tests {
+    use super::*;
+    use crate::model::StrategyParams;
+    use tr_core::Bar;
+
+    #[test]
+    fn profitable_params_round_trip_through_bars_db() {
+        let root = std::env::temp_dir().join(format!("qfex_seed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut result = crate::backtest::run_backtest(
+            "MRNA-USD",
+            4,
+            &[Bar::new(0, 100.0, 101.0, 99.0, 100.5, 1.0); 40],
+            &StrategyParams::default(),
+            100.0,
+            0.95,
+            2.0,
+            0.0,
+        );
+        result.total_trades = 3;
+        result.total_return_pct = 2.5;
+        save_profitable_params(&root, "MRNA-USD", 4, &StrategyParams::default(), &result).unwrap();
+        let seeds = load_profitable_params(&root, "MRNA-USD", 10);
+        assert_eq!(seeds.len(), 1);
+        assert_eq!(seeds[0].interval, 4);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

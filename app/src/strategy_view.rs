@@ -184,7 +184,8 @@ fn seed_strategy_config(root: &std::path::Path) {
             n != "OMH-USD" && n != "ANT-USD"
         });
         if tr_data::to_qfex_symbol(&system.active_symbol) == "OMH-USD"
-            || tr_data::to_qfex_symbol(&system.active_symbol) == "ANT-USD" {
+            || tr_data::to_qfex_symbol(&system.active_symbol) == "ANT-USD"
+        {
             system.active_symbol = system.active_symbols.first().cloned().unwrap_or_else(|| "MRNA-USD".into());
         }
         system.minute_intervals = STRATEGY_INTERVALS.to_vec();

@@ -753,12 +753,18 @@ impl PaperTradingBot {
             }
         }
 
-        report.qualified.sort_by(|a, b| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal)));
+        report.qualified.sort_by(|a, b| {
+            b.win_rate
+                .partial_cmp(&a.win_rate)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal))
+        });
         report.qualified.truncate(6);
         if let Ok(mut sys) = load_trading_system(&self.config_root) {
             sys.active_symbols = report.qualified.iter().map(|q| tr_data::to_qfex_symbol(&q.symbol)).collect();
-            if sys.active_symbols.is_empty() { sys.active_symbols.push(tr_data::to_qfex_symbol(&self.active_symbol)); }
+            if sys.active_symbols.is_empty() {
+                sys.active_symbols.push(tr_data::to_qfex_symbol(&self.active_symbol));
+            }
             let _ = save_trading_system(&self.config_root, &sys);
         }
 
@@ -810,12 +816,11 @@ impl PaperTradingBot {
 
     fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>) {
         // Load canonical 1m DB candles first so optimization always tests full DB + fresh pulls.
-        if let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
-            if let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
-                && !db_bars.is_empty()
-            {
-                self.merge_candles(sym, db_bars);
-            }
+        if let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+            && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
+            && !db_bars.is_empty()
+        {
+            self.merge_candles(sym, db_bars);
         }
         let accumulated = self.merge_candles(sym, bars_1m);
         if accumulated.is_empty() {
@@ -850,12 +855,14 @@ impl PaperTradingBot {
             let daily_refresh = self.last_backtest_completed_ts.is_none_or(|ts| {
                 let previous = chrono::DateTime::from_timestamp(ts, 0).map(|d| d.date_naive());
                 let current = chrono::DateTime::from_timestamp(now_ts, 0).map(|d| d.date_naive());
-                previous != current && chrono::DateTime::from_timestamp(now_ts, 0).is_some_and(|d| (3..=4).contains(&d.hour()))
+                previous != current
+                    && chrono::DateTime::from_timestamp(now_ts, 0).is_some_and(|d| (3..=4).contains(&d.hour()))
             });
-            if daily_refresh {
-                if let Ok(discovered) = self.qfex.fetch_single_stock_symbols().await {
-                    if !discovered.is_empty() { sweep_symbols = discovered; }
-                }
+            if daily_refresh
+                && let Ok(discovered) = self.qfex.fetch_single_stock_symbols().await
+                && !discovered.is_empty()
+            {
+                sweep_symbols = discovered;
             }
             if let Ok(sys) = load_trading_system(&self.config_root) {
                 for s in if sweep_symbols.is_empty() { sys.active_symbols } else { Vec::new() } {
