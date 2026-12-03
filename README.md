@@ -3,6 +3,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-blue.svg)](https://www.apple.com/mac/)
 [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green.svg)](Cargo.toml)
+<img width="1461" height="879" alt="Screenshot 2026-12-04 at 9 15 06 AM" src="https://github.com/user-attachments/assets/7346b32a-efcf-402a-9543-152e6bc5c170" />
 
 **24×7 US Equities Algorithmic Trading Platform in Rust** — featuring a deterministic **DRBT-Grid** walk-forward backtester & optimizer, **Self-Supervised JEPA** market-state predictor, **multi-agent AI** signal gating, **SQLite** immutable `1m` market-data cache, **`wgpu`** GPU-accelerated charting, and **zero-leverage** (`1.0x`) QFEX paper execution.
 
