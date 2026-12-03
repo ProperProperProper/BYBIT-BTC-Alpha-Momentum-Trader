@@ -25,21 +25,9 @@ cargo run --release
 
 For the sample provider, run `TR_PROVIDER=sample cargo run --release`.
 
-## Architecture
-
-The Rust workspace separates the desktop application (`app/`), server (`server/`), and reusable crates under `crates/`. See `docs/` for design notes and `scripts/` for build and maintenance tasks.
-
 ## Safety and limitations
 
 Review `trading_system.json`, market-data provider settings, and execution mode before use. Use paper mode for evaluation. Backtests and simulated results do not predict future performance; this software is not financial advice.
-
-## Checks
-
-```sh
-cargo fmt --all -- --check
-cargo test --workspace
-cargo check --workspace
-```
 
 ---
 
@@ -58,6 +46,7 @@ cargo check --workspace
 8. [Self-Supervised JEPA & Multi-Agent AI Pipeline](#8-self-supervised-jepa--multi-agent-ai-pipeline)
 9. [Desktop UI (`us-qfex-trader`) & Async Worker Bridge](#9-desktop-ui-us-qfex-trader--async-worker-bridge)
 10. [Operational Runbook, Diagnostics & Recovery](#10-operational-runbook-diagnostics--recovery)
+11. [Function-by-Function Annotated Reference](#11-function-by-function-annotated-reference)
 
 ---
 
