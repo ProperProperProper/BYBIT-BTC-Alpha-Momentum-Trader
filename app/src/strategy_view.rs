@@ -747,6 +747,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 let report = state.bot.sweep_and_cull_portfolio(&filtered_symbols, &history_map);
                 let q_count = report.qualified.len();
                 let c_count = report.culled.len();
+                state.sweep_results = report.qualified.clone();
+                state.available_symbols = report.qualified.iter().map(|r| r.symbol.clone()).collect();
                 state.status_message = format!("🧹 Sweep Complete: {} QUALIFIED (>=80% WR), {} CULLED (<80% WR or unprofitable)", q_count, c_count);
                 state.cull_report = Some(report);
             }
