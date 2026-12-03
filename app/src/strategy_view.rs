@@ -359,12 +359,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     .add_enabled(!state.agent_running, egui::Button::new(RichText::new(agent_btn).color(amber())))
                     .clicked();
                 let mut auto_trigger = false;
-                // Run AI agents once, only after a completed fetch/backtest sweep.
-                if let Some(completed) = state.bot.last_backtest_completed_ts
-                    && state.last_agent_bar_time != Some(completed) {
-                    state.last_agent_bar_time = Some(completed);
-                    auto_trigger = true;
-                }
+                // AI agents are never triggered by fetches, candles, or backtests.
+                // They are invoked only from the BUY/SELL signal decision path.
                 if manual_trigger || auto_trigger {
                     state.agent_running = true;
                     state.agent_report = None;
