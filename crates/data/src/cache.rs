@@ -59,7 +59,9 @@ impl BarCache {
         {
             let mut st = tx.prepare_cached(
                 "INSERT INTO bars (symbol, tf, ts, o, h, l, c, v) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT (symbol, tf, ts) DO NOTHING",
+                 ON CONFLICT (symbol, tf, ts) DO UPDATE SET o = excluded.o, h = excluded.h, l = excluded.l,
+                   c = excluded.c, v = excluded.v
+                 WHERE bars.ts >= (strftime('%s', 'now') - 120)",
             )?;
             for b in bars {
                 st.execute(params![symbol, tf.label(), b.ts, b.open, b.high, b.low, b.close, b.volume])?;
