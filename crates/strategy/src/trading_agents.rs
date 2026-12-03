@@ -440,7 +440,8 @@ fn chat_completion(cfg: &AgentLlmConfig, system: &str, user: &str) -> Result<Str
             { "role": "user", "content": user }
         ],
         "temperature": 0.2,
-        "max_tokens": 2048
+        "max_tokens": 256,
+        "chat_template_kwargs": { "enable_thinking": false }
     });
 
     let mut req = client.post(&url).json(&body);
