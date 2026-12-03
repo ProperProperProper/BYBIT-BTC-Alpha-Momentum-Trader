@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(slow.subscription(), json!({"type": "l2Book", "coin": "BTC"}));
         assert_eq!(fast.subscription(), json!({"type": "l2Book", "coin": "BTC", "fast": true}));
         assert_eq!((slow.to_string().as_str(), fast.to_string().as_str()), ("l2Book:BTC", "l2Book:BTC:fast"));
-        assert_eq!(Timeframe::ALL.map(interval), ["1d", "1h"]);
+        assert_eq!(Timeframe::ALL.map(interval), ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m"]);
     }
 
     #[test]

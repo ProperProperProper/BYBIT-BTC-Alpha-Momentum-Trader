@@ -16,7 +16,6 @@ regex.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-reqwest.workspace = true
 rusqlite.workspace = true
 tracing.workspace = true
 scraper = "0.27"

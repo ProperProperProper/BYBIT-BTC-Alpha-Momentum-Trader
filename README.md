@@ -19,8 +19,8 @@ macOS 14 or newer, Rust 1.85 or newer, and the system libraries required by the 
 ## Quick start
 
 ```sh
-git clone https://github.com/ProperProperProper/ASX-Alpha-Momentum-Trader.git
-cd ASX-Alpha-Momentum-Trader
+git clone https://github.com/ProperProperProper/US-QFEX-Alpha-Momentum-Trader.git
+cd US-QFEX-Alpha-Momentum-Trader
 cargo run --release
 ```
 
