@@ -160,8 +160,17 @@ impl QfexClient {
     /// intentionally parsed defensively because QFEX may return either a flat
     /// array or an object containing `symbols`, `instruments`, or `data`.
     pub async fn fetch_single_stock_symbols(&self) -> Result<Vec<String>> {
-        let req = self.http.get(format!("{}/symbols", self.base_url));
-        let value: Value = self.apply_auth(req)?.send().await?.error_for_status()?.json().await?;
+        let mut value: Option<Value> = None;
+        let mut last_error = None;
+        for path in ["/symbols", "/instruments", "/markets", "/contracts", "/v1/instruments", "/v1/markets", "/v1/contracts", "/api/v1/instruments"] {
+            let req = self.http.get(format!("{}{}", self.base_url, path));
+            match self.apply_auth(req)?.send().await {
+                Ok(res) if res.status().is_success() => { value = Some(res.json().await?); break; }
+                Ok(res) => last_error = Some(anyhow::anyhow!("{} returned {}", path, res.status())),
+                Err(e) => last_error = Some(e.into()),
+            }
+        }
+        let value = value.ok_or_else(|| last_error.unwrap_or_else(|| anyhow::anyhow!("QFEX instrument list unavailable")))?;
         let mut out = Vec::new();
         fn walk(v: &Value, out: &mut Vec<String>) {
             match v {
@@ -180,7 +189,9 @@ impl QfexClient {
         }
         walk(&value, &mut out);
         out.sort(); out.dedup();
-        Ok(out.into_iter().filter(|s| s.ends_with("-USD") && !s.contains(':')).collect())
+        let stocks: Vec<String> = out.into_iter().filter(|s| s.ends_with("-USD") && !s.contains(':')).collect();
+        tracing::info!(count = stocks.len(), "QFEX single-stock universe fetched");
+        Ok(stocks)
     }
 
     pub fn set_credentials(&mut self, public_key: &str, secret_key: &str) {
