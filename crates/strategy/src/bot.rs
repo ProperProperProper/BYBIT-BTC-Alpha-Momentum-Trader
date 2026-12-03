@@ -14,6 +14,7 @@ use crate::optimizer::{
 };
 use crate::storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system};
 use anyhow::{Result, bail};
+use chrono::Timelike;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tr_core::{Bar, Timeframe};
@@ -582,8 +583,8 @@ impl PaperTradingBot {
                 if !fold_results.is_empty() {
                     let stitched = stitch_walk_forward_results(symbol, iv, &latest_fold_params, capital, &fold_results);
                     if stitched.total_trades >= 3 {
-                        let qualifies = stitched.win_rate >= 80.0;
-                        let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 80.0;
+                        let qualifies = stitched.win_rate >= 79.0;
+                        let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 79.0;
                         if (qualifies && !current_qualifies)
                             || (qualifies == current_qualifies
                                 && stitched.total_return_pct > best_result.total_return_pct)
@@ -602,8 +603,8 @@ impl PaperTradingBot {
                 let res =
                     run_backtest_with_jepa_mask(symbol, iv, &eval_bars, cand, capital, 0.95, 2.0, 0.0, &eval_jepa_mask);
                 if res.total_trades >= 3 {
-                    let qualifies = res.win_rate >= 80.0;
-                    let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 80.0;
+                    let qualifies = res.win_rate >= 79.0;
+                    let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 79.0;
                     if (qualifies && !current_qualifies)
                         || (qualifies == current_qualifies && res.total_return_pct > best_result.total_return_pct)
                     {
@@ -705,7 +706,8 @@ impl PaperTradingBot {
         Ok(result)
     }
 
-    /// Evaluates candidate universe, splitting into qualified (>=80% WR) and culled (<80% WR or unprofitable) symbols.
+    /// Evaluates the discovered universe; only the top six symbols at >=79% WR
+    /// remain in the paper-trading watchlist.
     pub fn sweep_and_cull_portfolio(
         &mut self,
         symbols: &[String],
@@ -751,15 +753,12 @@ impl PaperTradingBot {
             }
         }
 
-        // Keep all watchlist symbols in trading_system.json active_symbols so every symbol
-        // continues to be backtested, optimized, and monitored 24x7.
+        report.qualified.sort_by(|a, b| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal)));
+        report.qualified.truncate(6);
         if let Ok(mut sys) = load_trading_system(&self.config_root) {
-            for q in &report.qualified {
-                let norm = tr_data::to_qfex_symbol(&q.symbol);
-                if !sys.active_symbols.contains(&norm) {
-                    sys.active_symbols.push(norm);
-                }
-            }
+            sys.active_symbols = report.qualified.iter().map(|q| tr_data::to_qfex_symbol(&q.symbol)).collect();
+            if sys.active_symbols.is_empty() { sys.active_symbols.push(tr_data::to_qfex_symbol(&self.active_symbol)); }
             let _ = save_trading_system(&self.config_root, &sys);
         }
 
@@ -845,8 +844,21 @@ impl PaperTradingBot {
         let now_ts = chrono::Utc::now().timestamp();
         if self.last_backtest_completed_ts.is_none_or(|ts| now_ts - ts >= 3600) {
             let mut sweep_symbols: Vec<String> = Vec::new();
+            // At the daily Melbourne 14:00 selection boundary, refresh the
+            // complete QFEX single-stock universe before testing candidates.
+            // Between daily refreshes, only the selected watchlist is retested hourly.
+            let daily_refresh = self.last_backtest_completed_ts.is_none_or(|ts| {
+                let previous = chrono::DateTime::from_timestamp(ts, 0).map(|d| d.date_naive());
+                let current = chrono::DateTime::from_timestamp(now_ts, 0).map(|d| d.date_naive());
+                previous != current && chrono::DateTime::from_timestamp(now_ts, 0).is_some_and(|d| (3..=4).contains(&d.hour()))
+            });
+            if daily_refresh {
+                if let Ok(discovered) = self.qfex.fetch_single_stock_symbols().await {
+                    if !discovered.is_empty() { sweep_symbols = discovered; }
+                }
+            }
             if let Ok(sys) = load_trading_system(&self.config_root) {
-                for s in sys.active_symbols {
+                for s in if sweep_symbols.is_empty() { sys.active_symbols } else { Vec::new() } {
                     let norm = tr_data::to_qfex_symbol(&s);
                     if !sweep_symbols.contains(&norm) {
                         sweep_symbols.push(norm);

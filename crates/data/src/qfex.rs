@@ -9,6 +9,7 @@ use futures::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -153,6 +154,33 @@ impl QfexClient {
 
     pub fn has_credentials(&self) -> bool {
         self.creds.is_some()
+    }
+
+    /// Returns the currently listed QFEX single-stock symbols. The endpoint is
+    /// intentionally parsed defensively because QFEX may return either a flat
+    /// array or an object containing `symbols`, `instruments`, or `data`.
+    pub async fn fetch_single_stock_symbols(&self) -> Result<Vec<String>> {
+        let req = self.http.get(format!("{}/symbols", self.base_url));
+        let value: Value = self.apply_auth(req)?.send().await?.error_for_status()?.json().await?;
+        let mut out = Vec::new();
+        fn walk(v: &Value, out: &mut Vec<String>) {
+            match v {
+                Value::Array(a) => for x in a { walk(x, out); },
+                Value::Object(m) => {
+                    if let Some(class) = m.get("type").or_else(|| m.get("asset_class")).or_else(|| m.get("kind"))
+                        && class.as_str().is_some_and(|s| !s.to_ascii_lowercase().contains("stock") && !s.to_ascii_lowercase().contains("equity")) { return; }
+                    for key in ["symbol", "ticker", "code"] {
+                        if let Some(s) = m.get(key).and_then(Value::as_str) { out.push(to_qfex_symbol(s)); return; }
+                    }
+                    for key in ["symbols", "instruments", "data", "results"] { if let Some(x) = m.get(key) { walk(x, out); } }
+                }
+                Value::String(s) => out.push(to_qfex_symbol(s)),
+                _ => {}
+            }
+        }
+        walk(&value, &mut out);
+        out.sort(); out.dedup();
+        Ok(out.into_iter().filter(|s| s.ends_with("-USD") && !s.contains(':')).collect())
     }
 
     pub fn set_credentials(&mut self, public_key: &str, secret_key: &str) {
