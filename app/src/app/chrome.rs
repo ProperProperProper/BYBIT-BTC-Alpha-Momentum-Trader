@@ -121,9 +121,9 @@ impl TerminalApp {
         p.rect_filled(badge, 10.0, fill);
         p.galley(badge.center() - badge_text.size() / 2.0, badge_text, Color32::WHITE);
         let tip = if live_mode {
-            "LIVE: Live Trading Account. Click to switch to ASX Paper Trading Account."
+            "LIVE: Live Trading Account. Click to switch to QFEX Paper Trading Account."
         } else {
-            "PAPER: ASX Paper Trading Account (simulated trading). Click to switch to Live Accounts."
+            "PAPER: QFEX 24x7 Paper Trading Account (zero-leverage USD). Click to switch to Live Accounts."
         };
         if resp.on_hover_text(tip).clicked() {
             let next = if live_mode { crate::prefs::AccountMode::Demo } else { crate::prefs::AccountMode::Live };
@@ -642,7 +642,7 @@ impl TerminalApp {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Sweep Engine:").font(ui_font(10.0)).color(theme::muted()));
-                ui.label(RichText::new("Fixed 1h Intervals (60m Candles)").font(mono(9.5)).color(theme::text()));
+                ui.label(RichText::new("1m–9m Intervals (QFEX 24x7 Zero-Leverage)").font(mono(9.5)).color(theme::text()));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Safety:").font(ui_font(10.0)).color(theme::muted()));
@@ -663,7 +663,18 @@ impl TerminalApp {
                     continue;
                 }
 
-                let tf = tr_core::Timeframe::CustomDaily;
+                let tf = match interval {
+                    1 => tr_core::Timeframe::M1,
+                    2 => tr_core::Timeframe::M2,
+                    3 => tr_core::Timeframe::M3,
+                    4 => tr_core::Timeframe::M4,
+                    5 => tr_core::Timeframe::M5,
+                    6 => tr_core::Timeframe::M6,
+                    7 => tr_core::Timeframe::M7,
+                    8 => tr_core::Timeframe::M8,
+                    9 => tr_core::Timeframe::M9,
+                    _ => tr_core::Timeframe::M5,
+                };
 
                 let row_h = theme::dp(38.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
@@ -705,8 +716,8 @@ impl TerminalApp {
                     out.push(SidebarCmd::Action(Action::ShowStratChart(key.clone(), tf)));
                 }
                 resp.on_hover_text(format!(
-                    "{} Backtest Result (★ Custom Daily):\n• Cumulative Net PnL: +${:.2} AUD\n• Total Return: {:+.2}%\n• Ending Equity: ${:.2} AUD (Starting Balance: $66,000 AUD)\n• Win Rate: {:.1}% ({} trades)\n• Profit Factor: {:.2}\nClick to view Backtest chart with Buy/Sell markers",
-                    sec.ticker, cum_pnl, return_pct, tr_strategy::DEFAULT_TESTING_BALANCE + cum_pnl, win_rate, trades, pf
+                    "{} Backtest Result (★ {}m):\n• Cumulative Net PnL: +${:.2} USD\n• Total Return: {:+.2}%\n• Ending Equity: ${:.2} USD (Starting Balance: $100.00 USD)\n• Win Rate: {:.1}% ({} trades)\n• Profit Factor: {:.2}\nClick to view Backtest chart with Buy/Sell markers",
+                    sec.ticker, interval, cum_pnl, return_pct, tr_strategy::DEFAULT_TESTING_BALANCE + cum_pnl, win_rate, trades, pf
                 ));
             }
 

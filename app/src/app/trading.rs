@@ -1700,7 +1700,7 @@ impl TerminalApp {
         }
     }
 
-    /// Confirm switching from the ASX Paper account to live accounts.
+    /// Confirm switching from the QFEX Paper account to live accounts.
     fn live_dialog(&mut self, ctx: &egui::Context) {
         let mut choice = None;
         let enabled = self.trading_enabled();
@@ -1712,7 +1712,7 @@ impl TerminalApp {
             });
             ui.add_space(dp(4.0));
             for line in [
-                "Portfolio panes and the order ticket will use your real accounts instead of the ASX Paper account.",
+                "Portfolio panes and the order ticket will use your real accounts instead of the QFEX Paper account.",
                 if enabled {
                     "Live orders are enabled: confirmed orders are sent to your broker gateway with real money."
                 } else {
@@ -1744,8 +1744,8 @@ impl TerminalApp {
 
     /// Settings › Brokerage access line.
     pub(super) fn brokerage_access_note(&self) -> String {
-        "ASX Market Mode: Terminal connects directly to institutional ASX market data. \
-         Data feeds and quote streaming are strictly gated to instruments in your account watchlist."
+        "QFEX 24x7 US Equity Mode: Terminal connects directly to QFEX REST/MDS (`api.qfex.com`, `wss://mds.qfex.com`) \
+         with US Yahoo Finance fallback and strict 1.0x zero-leverage paper execution."
             .into()
     }
 
@@ -1774,7 +1774,7 @@ impl TerminalApp {
             mode_badge(ui, !demo_mode);
             ui.label(
                 RichText::new(if demo_mode {
-                    "ASX Paper Account: simulated trading via local paper execution engine."
+                    "QFEX Paper Account: simulated 24x7 zero-leverage USD trading via local paper execution engine."
                 } else {
                     "Live Accounts: your real brokerage accounts."
                 })
@@ -1787,13 +1787,13 @@ impl TerminalApp {
                 if ui.button(RichText::new("Switch to Live Accounts…").color(theme::down())).clicked() {
                     self.set_account_mode(AccountMode::Live, false);
                 }
-            } else if ui.button("Switch to ASX Paper Account").clicked() {
+            } else if ui.button("Switch to QFEX Paper Account").clicked() {
                 self.set_account_mode(AccountMode::Demo, false);
             }
         });
         note(ui, "The toolbar badge shows which account is active; click it to switch.");
 
-        section(ui, "ASX Paper account");
+        section(ui, "QFEX Paper account");
         let b = &self.demo.book;
         let equity = b.equity();
         let pnl = equity - b.starting_cash;
@@ -1818,12 +1818,9 @@ impl TerminalApp {
             if self.demo.confirm_reset {
                 ui.label(RichText::new("Start over with").font(ui_font(12.0)));
                 ui.add(
-                    egui::DragValue::new(&mut self.demo.reset_cash)
-                        .range(1_000.0..=10_000_000.0)
-                        .speed(1000.0)
-                        .prefix("$"),
+                    egui::DragValue::new(&mut self.demo.reset_cash).range(10.0..=10_000_000.0).speed(10.0).prefix("$"),
                 );
-                if ui.add(filled("Reset ASX Paper Account", theme::down(), true)).clicked() {
+                if ui.add(filled("Reset QFEX Paper Account", theme::down(), true)).clicked() {
                     let cash = self.demo.reset_cash;
                     self.reset_demo(cash);
                 }
@@ -1831,8 +1828,8 @@ impl TerminalApp {
                     self.demo.confirm_reset = false;
                 }
             } else if ui
-                .button("Reset ASX Paper Account…")
-                .on_hover_text("Clear paper positions, orders and history and start again with virtual cash")
+                .button("Reset QFEX Paper Account…")
+                .on_hover_text("Clear paper positions, orders and history and start again with virtual USD cash")
                 .clicked()
             {
                 self.demo.confirm_reset = true;
@@ -2153,11 +2150,12 @@ mod tests {
     #[test]
     fn demo_tickets_place_in_the_demo_book() {
         let mut t = ticket();
+        t.qty = "0.25".into();
         t.account = Some(demo::ACCOUNT_ID.into());
         let mut book = demo::DemoBook::new(chrono::Utc::now());
         let o = book.submit(&t.request().unwrap(), Some(200.0), chrono::Utc::now()).unwrap();
         assert_eq!(o.status, "EXECUTED");
-        assert_eq!(book.held("AAPL"), 10.0);
+        assert_eq!(book.held("AAPL"), 0.25);
     }
 
     #[test]

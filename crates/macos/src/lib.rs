@@ -47,7 +47,8 @@ mod imp {
         let Some(window) = view.window() else { return false };
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
-        let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &NSString::from_str("asx-terminal.toolbar"));
+        let toolbar =
+            NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &NSString::from_str("us-qfex-trader.toolbar"));
         window.setToolbar(Some(&toolbar));
         // Compact unified toolbar: one slim row shared with the traffic lights.
         window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
@@ -215,10 +216,10 @@ pub fn start_continuous_alarm(is_buy: bool) {
         let sound_path = format!("/System/Library/Sounds/{}", sound);
         let cmd = format!("while true; do afplay -v 3.0 '{}'; sleep 0.12; done", sound_path);
 
-        if let Ok(child) = std::process::Command::new("sh").arg("-c").arg(&cmd).spawn() {
-            if let Ok(mut lock) = ALARM_PROCESS_PID.lock() {
-                *lock = Some(child.id());
-            }
+        if let Ok(child) = std::process::Command::new("sh").arg("-c").arg(&cmd).spawn()
+            && let Ok(mut lock) = ALARM_PROCESS_PID.lock()
+        {
+            *lock = Some(child.id());
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -231,10 +232,10 @@ pub fn start_continuous_alarm(is_buy: bool) {
 pub fn stop_alarm() {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(mut lock) = ALARM_PROCESS_PID.lock() {
-            if let Some(pid) = lock.take() {
-                let _ = std::process::Command::new("kill").arg("-9").arg(format!("{pid}")).output();
-            }
+        if let Ok(mut lock) = ALARM_PROCESS_PID.lock()
+            && let Some(pid) = lock.take()
+        {
+            let _ = std::process::Command::new("kill").arg("-9").arg(format!("{pid}")).output();
         }
         let _ = std::process::Command::new("killall").arg("afplay").output();
     }

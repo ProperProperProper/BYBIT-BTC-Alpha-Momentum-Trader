@@ -58,12 +58,12 @@ pub use asx::{
     validate_loopback_only,
 };
 #[cfg(not(target_arch = "wasm32"))]
+pub use cache::BarCache;
+#[cfg(not(target_arch = "wasm32"))]
 pub use qfex::{
     QFEX_STOCK_MAKER_FEE_RATE, QFEX_STOCK_TAKER_FEE_RATE, QfexClient, QfexCredentials, QfexOrderAck,
-    STRICT_ZERO_LEVERAGE, calculate_qfex_execution_fee, to_qfex_symbol,
+    STRICT_ZERO_LEVERAGE, calculate_qfex_execution_fee, from_qfex_symbol, to_qfex_symbol,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use cache::BarCache;
 
 /// Latest quote for a symbol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -467,11 +467,14 @@ pub fn perp_needs_server(symbol: &str) -> anyhow::Error {
 pub fn from_env() -> Provider {
     // reqwest and the websocket client both use rustls; pin one crypto provider.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    if std::env::var("TR_PROVIDER").is_ok_and(|v| v.eq_ignore_ascii_case("sample")) {
+        return Arc::new(sample::SampleProvider::default());
+    }
     (match markets::Markets::new() {
-        Ok(m) => Arc::new(m),
+        Ok(m) => Arc::new(Fallback::new(m)),
         Err(e) => {
-            tracing::error!("ASX Market init failed: {e:#}");
-            panic!("ASX Market initialization failed: {e:#}. Synthetic sample fallback is disabled.");
+            tracing::error!("QFEX Market init failed: {e:#}");
+            panic!("QFEX Market initialization failed: {e:#}");
         }
     }) as _
 }
@@ -479,8 +482,21 @@ pub fn from_env() -> Provider {
 /// The browser build's provider: sample data only when `offline`, otherwise live crypto
 /// with sample data for everything else. With a Terminal `server` URL, crypto comes through
 /// that server, and from Binance and Coinbase whenever the server can't serve it.
-pub fn for_browser(_offline: bool, _server: Option<&str>) -> Provider {
-    panic!("browser market-data mode is disabled; ASX live paper trading is desktop-only")
+pub fn for_browser(offline: bool, server: Option<&str>) -> Provider {
+    if offline {
+        return Arc::new(sample::SampleProvider::default());
+    }
+    let fallback = match web::WebMarkets::new() {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!("browser market init failed ({e:#}); using sample data");
+            return Arc::new(sample::SampleProvider::default());
+        }
+    };
+    match server {
+        Some(url) => Arc::new(remote::RemoteMarkets::new(url, fallback)),
+        None => Arc::new(fallback),
+    }
 }
 
 /// Keep at most `limit` bars ending at or before `end`.

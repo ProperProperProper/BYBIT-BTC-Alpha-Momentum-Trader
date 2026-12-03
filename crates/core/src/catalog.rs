@@ -81,11 +81,9 @@ impl Listing {
     }
 }
 
-/// Checks if a ticker belongs to the Australian Securities Exchange (ASX).
-pub fn is_asx(ticker: &str) -> bool {
-    let clean = ticker.trim().trim_start_matches("AU.").trim_start_matches("AX.").trim_end_matches(".AX");
-    matches!(clean, "CSL" | "MQG" | "WBC" | "VAS" | "A200" | "QRE")
-        || crate::members_direct::is_member_direct_eligible(clean)
+/// Returns false: this terminal is strictly configured for US stocks / QFEX markets.
+pub fn is_asx(_ticker: &str) -> bool {
+    false
 }
 
 /// Calculates official AustralianSuper MemberDirect online brokerage fee (inc. GST less RITC).
@@ -164,7 +162,7 @@ fn tsy(
 pub static CATALOG: LazyLock<Vec<Listing>> = LazyLock::new(|| {
     use AssetClass::*;
     use Group::*;
-    let mut list = vec![
+    let list = vec![
         // Indices
         yahoo("SPX", Index, "S&P 500 Index", Americas, "^GSPC", 6000.0),
         yahoo("INDU", Index, "Dow Jones Industrial Average", Americas, "^DJI", 44000.0),
@@ -249,13 +247,13 @@ pub static CATALOG: LazyLock<Vec<Listing>> = LazyLock::new(|| {
         crypto("LINKUSD", "Chainlink / US Dollar", "LINKUSDT", "LINK-USD", 14.0),
         crypto("LTCUSD", "Litecoin / US Dollar", "LTCUSDT", "LTC-USD", 75.0),
         crypto("DOTUSD", "Polkadot / US Dollar", "DOTUSDT", "DOT-USD", 6.0),
-        // ASX Alpha Momentum Basket (Strictly >=80% Win Rate)
-        yahoo("CSL", Equity, "CSL Limited", Stocks, "CSL.AX", 310.0),
-        yahoo("MQG", Equity, "Macquarie Group Limited", Stocks, "MQG.AX", 225.0),
-        yahoo("WBC", Equity, "Westpac Banking Corporation", Stocks, "WBC.AX", 33.0),
-        yahoo("VAS", Etf, "Vanguard Australian Shares Index ETF", Etfs, "VAS.AX", 102.0),
-        yahoo("A200", Etf, "BetaShares Australia 200 ETF", Etfs, "A200.AX", 140.0),
-        yahoo("QRE", Etf, "BetaShares S&P/ASX Australian Resources Sector ETF", Etfs, "QRE.AX", 7.0),
+        // US-QFEX Primary Watchlist Stocks
+        yahoo("MRNA", Equity, "Moderna Inc", Stocks, "MRNA", 253.0),
+        yahoo("ANT", Equity, "Antelope Enterprise Holdings", Stocks, "ANT", 112.0),
+        yahoo("MU", Equity, "Micron Technology Inc", Stocks, "MU", 735.0),
+        yahoo("SNDK", Equity, "Sandisk Corp", Stocks, "SNDK", 92.0),
+        yahoo("OMH", Equity, "Ohmyhome Ltd", Stocks, "OMH", 4.0),
+        yahoo("APP", Equity, "AppLovin Corp", Stocks, "APP", 422.0),
         // ETFs
         yahoo("SPY", Etf, "SPDR S&P 500 ETF Trust", Etfs, "SPY", 600.0),
         yahoo("QQQ", Etf, "Invesco QQQ Trust", Etfs, "QQQ", 520.0),
@@ -297,64 +295,6 @@ pub static CATALOG: LazyLock<Vec<Listing>> = LazyLock::new(|| {
         yahoo("COIN", Equity, "Coinbase Global Inc", Stocks, "COIN", 200.0),
         yahoo("MSTR", Equity, "MicroStrategy Inc", Stocks, "MSTR", 300.0),
     ];
-
-    // Add all AustralianSuper MemberDirect universe securities (S&P/ASX 300, Approved ETFs, Approved LICs)
-    for sec in crate::members_direct::APPROVED_UNIVERSE {
-        let (class, group) = match sec.category {
-            crate::members_direct::MemberDirectCategory::ApprovedEtf => (AssetClass::Etf, Group::Etfs),
-            crate::members_direct::MemberDirectCategory::IndividualShareAsx300
-            | crate::members_direct::MemberDirectCategory::ApprovedLic => (AssetClass::Equity, Group::Stocks),
-        };
-        if !list.iter().any(|l| l.ticker == sec.ticker) {
-            let yahoo_sym: &'static str = Box::leak(format!("{}.AX", sec.ticker).into_boxed_str());
-            let sample_px = match sec.ticker {
-                "CSL" => 310.0,
-                "MQG" => 225.0,
-                "WBC" => 33.0,
-                "CBA" => 169.0,
-                "NAB" => 39.0,
-                "ANZ" => 31.0,
-                "BHP" => 42.0,
-                "RIO" => 125.0,
-                "FMG" => 20.0,
-                "WES" => 72.0,
-                "COL" => 18.0,
-                "WOW" => 32.0,
-                "TLS" => 4.0,
-                "GMG" => 36.0,
-                "TCL" => 13.5,
-                "COH" => 320.0,
-                "SHL" => 28.0,
-                "REA" => 220.0,
-                "CAR" => 38.0,
-                "XRO" => 165.0,
-                "WTC" => 110.0,
-                "VAS" => 102.0,
-                "A200" => 140.0,
-                "IVV" => 60.0,
-                "NDQ" => 45.0,
-                "QUAL" => 55.0,
-                "AFI" => 7.5,
-                "ARG" => 9.2,
-                "SOL" => 35.0,
-                "WAM" => 1.8,
-                _ => 50.0,
-            };
-            list.push(Listing {
-                ticker: sec.ticker,
-                class,
-                name: sec.name,
-                group,
-                yahoo: Some(yahoo_sym),
-                binance: None,
-                coinbase: None,
-                treasury: None,
-                fred: None,
-                tenor_years: None,
-                sample_level: sample_px,
-            });
-        }
-    }
 
     list
 });

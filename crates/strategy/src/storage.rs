@@ -2,22 +2,28 @@ use crate::model::{StrategyParams, SymbolPaperConfig, TradingSystemConfig};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
+/// Maps any US/QFEX symbol representation (`"MRNA-USD"`, `"US.MRNA"`, `"MRNA US Equity"`, `"MRNA"`)
+/// to its canonical strategy folder slug (`"US-MRNA"`).
 pub fn symbol_slug(symbol: &str) -> String {
-    let s = symbol.trim().to_uppercase();
-    let s = if !s.contains('.') && !s.contains('-') { format!("AU.{}", s) } else { s };
-    s.replace('.', "-")
+    let bare = tr_data::from_qfex_symbol(symbol);
+    format!("US-{bare}")
 }
 
 pub fn slug_to_symbol(slug: &str) -> String {
-    slug.replace('-', ".")
+    let clean = slug.strip_prefix("US-").unwrap_or(slug);
+    tr_data::to_qfex_symbol(clean)
 }
 
 pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
     let path = root.join("trading_system.json");
     if path.exists() {
         let content = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
-        let config: TradingSystemConfig =
+        let mut config: TradingSystemConfig =
             serde_json::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+        config.active_symbols.retain(|s| {
+            let u = s.trim().to_ascii_uppercase();
+            !u.starts_with("AU.") && !u.ends_with(".AX") && !u.ends_with(" AU EQUITY")
+        });
         Ok(config)
     } else {
         Ok(TradingSystemConfig::default())
@@ -40,14 +46,15 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
     let path = strategy_path(root, symbol);
     if path.exists() {
         let content = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
-        let config: SymbolPaperConfig =
+        let mut config: SymbolPaperConfig =
             serde_json::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+        config.interval = config.interval.clamp(1, 9);
         Ok(config)
     } else {
         Ok(SymbolPaperConfig {
-            symbol: symbol.to_string(),
-            interval: 360,
-            mode: "SIMULATE".to_string(),
+            symbol: tr_data::to_qfex_symbol(symbol),
+            interval: 5,
+            mode: "PAPER".to_string(),
             params: StrategyParams::default(),
             run_id: "DEFAULT".to_string(),
             updated_at: chrono::Utc::now().to_rfc3339(),
@@ -72,6 +79,7 @@ pub fn list_configured_symbols(root: &Path) -> Vec<String> {
         for entry in entries.flatten() {
             if entry.path().is_dir()
                 && let Some(name) = entry.file_name().to_str()
+                && !name.starts_with("AU-")
             {
                 symbols.push(slug_to_symbol(name));
             }

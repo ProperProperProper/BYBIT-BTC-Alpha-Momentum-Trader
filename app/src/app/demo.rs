@@ -236,7 +236,7 @@ impl TerminalApp {
         let had_error = self.demo.save_error.is_some();
         self.demo.retry_save();
         if had_error && self.demo.save_error.is_none() {
-            self.trade_toast("ASX Paper account saved", true);
+            self.trade_toast("QFEX Paper account saved", true);
         }
         let now = chrono::Utc::now();
         if self.demo_mode() && self.demo.last_paper_sync.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
@@ -346,7 +346,7 @@ impl TerminalApp {
             t.done = None;
         }
         self.trade_toast(
-            format!("ASX Paper account reset to {}", super::portfolio_view::money(self.demo.book.cash, "AUD")),
+            format!("QFEX Paper account reset to {}", super::portfolio_view::money(self.demo.book.cash, "USD")),
             true,
         );
     }
@@ -377,7 +377,7 @@ impl TerminalApp {
         }
         match mode {
             AccountMode::Demo => {
-                self.trade_toast("Switched to ASX PAPER account: simulated trading with virtual cash", true);
+                self.trade_toast("Switched to QFEX PAPER account: 24x7 zero-leverage USD simulated trading", true);
                 if let Some(t) = &mut self.trading.ticket {
                     t.account = Some(tr_broker::demo::ACCOUNT_ID.into());
                 }

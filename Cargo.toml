@@ -8,10 +8,10 @@ version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/ProperProperProper/ASX-Alpha-Momentum-Trader"
-homepage = "https://github.com/ProperProperProper/ASX-Alpha-Momentum-Trader"
-description = "Automated, strategy-driven ASX quantitative trading platform and autonomous execution engine in Rust with GPU charting and AI-assisted optimization"
-keywords = ["algorithmic-trading", "quantitative-finance", "asx", "trading-bot"]
+repository = "https://github.com/ProperProperProper/US-QFEX-Alpha-Momentum-Trader"
+homepage = "https://github.com/ProperProperProper/US-QFEX-Alpha-Momentum-Trader"
+description = "Automated, strategy-driven US-QFEX quantitative trading platform and autonomous execution engine in Rust with GPU charting and AI-assisted optimization"
+keywords = ["algorithmic-trading", "quantitative-finance", "qfex", "us-equities", "trading-bot"]
 categories = ["finance", "gui", "science"]
 publish = false
 

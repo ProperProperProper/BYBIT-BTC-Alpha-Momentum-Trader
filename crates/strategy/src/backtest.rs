@@ -81,10 +81,16 @@ pub fn run_backtest(
                 let exit_p = sig.close * (1.0 - slip);
                 let entry_notional = entry_price * position_qty;
                 let exit_notional = exit_p * position_qty;
-                let entry_comm =
-                    if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(entry_notional, false) };
-                let exit_comm =
-                    if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(exit_notional, false) };
+                let entry_comm = if commission > 0.0 {
+                    commission
+                } else {
+                    tr_data::calculate_qfex_execution_fee(entry_notional, false)
+                };
+                let exit_comm = if commission > 0.0 {
+                    commission
+                } else {
+                    tr_data::calculate_qfex_execution_fee(exit_notional, false)
+                };
                 let costs = entry_comm + exit_comm;
                 let gross = (exit_p - entry_price) * position_qty;
                 let net = gross - costs;
@@ -112,21 +118,26 @@ pub fn run_backtest(
         }
 
         // 2. If flat and an entry signal confirms on this candle, buy on candle close
-        if position_qty == 0.0 && !exit_occurred && sig.long_signal {
-            if crate::grid::is_entry_allowed(sig.bar_time, params.open_delay_minutes) {
-                let fill_p = sig.close * (1.0 + slip);
-                let spend = cash * allocation;
-                let qty = (spend / fill_p).floor();
-                if qty > 0.0 {
-                    let notional = qty * fill_p;
-                    let entry_comm =
-                        if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(notional, false) };
-                    cash -= notional + entry_comm;
-                    position_qty = qty;
-                    entry_price = fill_p;
-                    entry_time = sig.bar_time.to_string();
-                    risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, params.clone()));
-                }
+        if position_qty == 0.0
+            && !exit_occurred
+            && sig.long_signal
+            && crate::grid::is_entry_allowed(sig.bar_time, params.open_delay_minutes)
+        {
+            let fill_p = sig.close * (1.0 + slip);
+            let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::QFEX_STOCK_TAKER_FEE_RATE };
+            let unit_cost = fill_p * (1.0 + fee_rate);
+            let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
+            // QFEX lot size is 0.001 (fractional zero-leverage sizing supports $100 USD accounts)
+            let qty = if unit_cost > 0.0 { ((spend / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
+            if qty > 0.0 {
+                let notional = qty * fill_p;
+                let entry_comm =
+                    if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(notional, false) };
+                cash -= notional + entry_comm;
+                position_qty = qty;
+                entry_price = fill_p;
+                entry_time = sig.bar_time.to_string();
+                risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, params.clone()));
             }
         }
 
@@ -148,8 +159,10 @@ pub fn run_backtest(
         let exit_p = last_sig.close * (1.0 - slip);
         let entry_notional = entry_price * position_qty;
         let exit_notional = exit_p * position_qty;
-        let entry_comm = if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(entry_notional, false) };
-        let exit_comm = if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(exit_notional, false) };
+        let entry_comm =
+            if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(entry_notional, false) };
+        let exit_comm =
+            if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(exit_notional, false) };
         let costs = entry_comm + exit_comm;
         let gross = (exit_p - entry_price) * position_qty;
         let net = gross - costs;

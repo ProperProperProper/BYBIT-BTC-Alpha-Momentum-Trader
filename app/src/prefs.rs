@@ -186,7 +186,7 @@ impl Default for PanelDefaults {
     fn default() -> Self {
         Self {
             chart_type: ChartType::Candles,
-            timeframe: Timeframe::CustomDaily,
+            timeframe: Timeframe::M5,
             show_volume: true,
             congress_markers: false,
             book_depth: 20,

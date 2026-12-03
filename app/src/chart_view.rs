@@ -1489,22 +1489,25 @@ impl ChartState {
             return;
         }
         let sec = tr_data::security(&self.symbol);
-        let root = std::path::PathBuf::from(".");
-        let config = tr_strategy::load_symbol_strategy(&root, &format!("AU.{}", sec.ticker))
-            .or_else(|_| tr_strategy::load_symbol_strategy(&root, &format!("US.{}", sec.ticker)))
-            .or_else(|_| tr_strategy::load_symbol_strategy(&root, &sec.ticker))
-            .ok();
+        let data_root = crate::worker::data_dir();
+        let qfex_sym = tr_data::to_qfex_symbol(&sec.ticker);
+        let config = tr_strategy::load_symbol_strategy(&data_root, &qfex_sym)
+            .ok()
+            .or_else(|| tr_strategy::load_symbol_strategy(&std::path::PathBuf::from("."), &qfex_sym).ok());
 
         let params = config.as_ref().map(|c| c.params.clone()).unwrap_or_default();
-        let interval = config.as_ref().map(|c| c.interval).unwrap_or(360);
+        let interval = config.as_ref().map(|c| c.interval.clamp(1, 9)).unwrap_or(5);
 
-        let custom_daily_bars = tr_core::aggregate_custom_daily(&self.bars);
-        let final_bars = if !custom_daily_bars.is_empty() { &custom_daily_bars } else { &self.bars };
+        let agg_bars = if self.tf == tr_core::Timeframe::M1 && interval > 1 {
+            tr_strategy::aggregate_bars(&self.bars, interval)
+        } else {
+            self.bars.to_vec()
+        };
 
         let res = tr_strategy::run_backtest(
-            &sec.ticker,
+            &qfex_sym,
             interval,
-            final_bars,
+            &agg_bars,
             &params,
             tr_strategy::DEFAULT_TESTING_BALANCE,
             0.95,
@@ -1643,7 +1646,7 @@ impl ChartState {
             if let Some(first) = s.split_whitespace().next() {
                 s = first;
             }
-            s.to_uppercase()
+            s.strip_suffix("-USD").unwrap_or(s).to_uppercase()
         };
 
         let norm_ticker = normalize(&self.sec.ticker);
@@ -1817,8 +1820,8 @@ impl ChartState {
 fn order_fill_hover_card(ui: &Ui, at: Pos2, m: &OrderFillMarker) {
     let action_str = if m.is_buy { "ORDER FILLED: BUY" } else { "ORDER FILLED: SELL" };
     let action_col = if m.is_buy { theme::up() } else { theme::down() };
-    let dt = tr_core::utc_to_sydney_time(m.ts)
-        .map(|d| d.format("%Y-%m-%d %H:%M Sydney").to_string())
+    let dt = tr_strategy::utc_to_us_eastern(m.ts)
+        .map(|d| d.format("%Y-%m-%d %H:%M ET").to_string())
         .or_else(|| chrono::DateTime::from_timestamp(m.ts, 0).map(|d| d.format("%Y-%m-%d %H:%M:%S UTC").to_string()))
         .unwrap_or_else(|| format!("{}", m.ts));
     let total = m.price * m.qty;
@@ -1922,8 +1925,8 @@ fn hover_card(ui: &Ui, at: Pos2, t: &Trade) {
 }
 
 fn strat_hover_card(ui: &Ui, at: Pos2, m: &tr_strategy::StrategyMarker) {
-    let dt = tr_core::utc_to_sydney_time(m.ts)
-        .map(|d| d.format("%Y-%m-%d Sydney").to_string())
+    let dt = tr_strategy::utc_to_us_eastern(m.ts)
+        .map(|d| d.format("%Y-%m-%d %H:%M ET").to_string())
         .or_else(|| chrono::DateTime::from_timestamp(m.ts, 0).map(|d| d.format("%Y-%m-%d").to_string()))
         .unwrap_or_else(|| m.ts.to_string());
     let title = if m.is_buy { "AI STRATEGY ENTRY (PROMOTED)" } else { "AI STRATEGY EXIT" };

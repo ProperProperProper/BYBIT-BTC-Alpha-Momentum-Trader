@@ -7,12 +7,12 @@ use super::{NAN, Ohlcv};
 /// The session a bar at `ts` belongs to on `tf`, for VWAP and pivots: the Sydney trading date for CustomDaily, else UTC day.
 pub fn session_key(tf: Timeframe) -> impl Fn(i64) -> i64 {
     move |ts| {
-        if tf == Timeframe::CustomDaily {
-            if let Some(syd) = crate::bar::utc_to_sydney_time(ts) {
-                let date = syd.date_naive();
-                if let Some(syd_10am) = date.and_hms_opt(10, 0, 0) {
-                    return syd_10am.and_utc().timestamp() - syd.offset().local_minus_utc() as i64;
-                }
+        if tf == Timeframe::CustomDaily
+            && let Some(syd) = crate::bar::utc_to_sydney_time(ts)
+        {
+            let date = syd.date_naive();
+            if let Some(syd_10am) = date.and_hms_opt(10, 0, 0) {
+                return syd_10am.and_utc().timestamp() - syd.offset().local_minus_utc() as i64;
             }
         }
         ts.div_euclid(86_400)

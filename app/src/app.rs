@@ -379,7 +379,7 @@ impl PaneKind {
             PaneSettings::Curve => PaneKind::Curve,
             PaneSettings::Strategy(s) => PaneKind::Strategy(Box::new(crate::strategy_view::StrategyPaneState::new(&s))),
             PaneSettings::Backtest { symbol, .. } => PaneKind::Backtest(Box::new(
-                crate::backtest_view::BacktestPaneState::new(0, &symbol, tr_core::Timeframe::CustomDaily),
+                crate::backtest_view::BacktestPaneState::new(0, &symbol, tr_core::Timeframe::M5),
             )),
             PaneSettings::Search(q) => PaneKind::Search { query: q },
             PaneSettings::News(s) => PaneKind::News(Box::new(NewsPane::new(s))),
@@ -436,15 +436,7 @@ fn default_true() -> bool {
     true
 }
 
-const DEFAULT_WATCHLIST: [&str; 7] = [
-    "MRNA-USD",
-    "ANT-USD",
-    "NVDA-USD",
-    "MU-USD",
-    "SNDK-USD",
-    "OMH-USD",
-    "APP-USD",
-];
+const DEFAULT_WATCHLIST: [&str; 7] = ["MRNA-USD", "ANT-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "OMH-USD", "APP-USD"];
 
 /// Convert a pre-docking settings file into a layout document.
 fn migrate_legacy(s: &Settings, defaults: &prefs::PanelDefaults) -> Option<LayoutDoc> {
@@ -741,14 +733,14 @@ impl TerminalApp {
         let valid_keys: Vec<String> = DEFAULT_WATCHLIST.map(|w| tr_data::security(w).key()).to_vec();
         if let Some(s) = &settings {
             if !s.watchlist.is_empty() {
-                // Retain symbols that match the active MemberDirect universe or default watchlist
+                // Retain valid US/QFEX symbols and ensure default watchlist is always present
                 let mut filtered: Vec<String> = s
                     .watchlist
                     .iter()
                     .map(|w| tr_data::security(w).key())
                     .filter(|k| {
-                        let clean = tr_core::clean_ticker(k);
-                        valid_keys.contains(k) || tr_core::is_member_direct_eligible(&clean)
+                        let u = k.to_ascii_uppercase();
+                        !u.starts_with("AU.") && !u.ends_with(" AU EQUITY") && !u.contains(".AX")
                     })
                     .collect();
                 filtered.dedup();

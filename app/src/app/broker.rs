@@ -477,7 +477,7 @@ impl TerminalApp {
             "REFRESH" | "SYNC" | "RELOAD" => {
                 if self.demo_mode() {
                     self.worker.send(Request::SyncPaperTrading);
-                    self.status = "Syncing ASX paper account balance…".into();
+                    self.status = "Syncing QFEX paper account balance…".into();
                 } else if self.broker.mode() == BrokerMode::Setup {
                     self.status = "Brokerage not set up: PORT SETUP".into();
                 } else {
@@ -518,7 +518,7 @@ impl TerminalApp {
         };
         let _mode = self.broker.mode();
         let access_note = self.brokerage_access_note();
-        // ---- ASX Status Card ----
+        // ---- QFEX Status Card ----
         ui.add_space(dp(4.0));
         egui::Frame::group(ui.style()).corner_radius(theme::CARD_RADIUS).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -526,24 +526,25 @@ impl TerminalApp {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 4.5, theme::up());
                 ui.label(
-                    RichText::new("QFEX 24x7 Market Data & Paper Execution Gateway Active").font(ui_font(13.5)).color(text()),
+                    RichText::new("QFEX 24x7 Market Data & Paper Execution Gateway Active")
+                        .font(ui_font(13.5))
+                        .color(text()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(egui::Button::new("Test Gateway Connection"))
-                        .on_hover_text("Ping local ASX market feed")
+                        .on_hover_text("Ping QFEX 24x7 market feed")
                         .clicked()
                     {
                         self.broker.testing = true;
-                        self.broker.message =
-                            Some(("Connected to ASX market data provider. Watchlist isolation active.".into(), false));
+                        self.broker.message = Some(("Connected to QFEX 24x7 US market data provider.".into(), false));
                     }
                     if self.broker.testing {
                         ui.add(egui::Spinner::new().size(12.0));
                     }
                 });
             });
-            note(ui, "Local gateway · Data feeds strictly restricted to your account watchlist.");
+            note(ui, "QFEX REST + MDS WebSocket · US Equities & 24x7 perpetual contracts.");
             note(ui, &access_note);
         });
         if let Some((m, err)) = &self.broker.message {
@@ -551,37 +552,34 @@ impl TerminalApp {
         }
 
         // ---- Gateway Configuration ----
-        section(ui, "ASX Market Feed Configuration");
-        note(ui, "Terminal connects to institutional ASX market data and local paper execution engine.");
+        section(ui, "QFEX Market Feed Configuration");
+        note(
+            ui,
+            "Terminal connects to QFEX 24x7 market data (with US Yahoo Finance fallback) and local zero-leverage paper execution engine.",
+        );
         let field_ro = |ui: &mut egui::Ui, label: &str, value: &str| {
             ui.horizontal(|ui| {
                 ui.add_sized([160.0, 20.0], egui::Label::new(RichText::new(label).font(ui_font(12.5))));
                 ui.label(RichText::new(value).font(mono(12.0)).color(theme::accent()));
             });
         };
-        field_ro(ui, "Market Feed Provider", "TradingView ASX Scanner & Public ASX Feed");
-        field_ro(
-            ui,
-            "Paper Execution Engine",
-            "QFEX Paper Engine ($100.00 USD · Strict 1.0x Zero Leverage)",
-        );
+        field_ro(ui, "Market Feed Provider", "QFEX REST/MDS (wss://mds.qfex.com) + US Yahoo Fallback");
+        field_ro(ui, "Paper Execution Engine", "QFEX Paper Engine ($100.00 USD · Strict 1.0x Zero Leverage)");
         field_ro(ui, "Firewall Gating", "Active: SSH, FTP, SMTP, and Webhooks blocked");
 
-        section(ui, "Account Watchlist Isolation");
+        section(ui, "US-QFEX Watchlist");
         note(
             ui,
-            "Real-time quote streaming, historical OHLCV bars, and orderbook depth are strictly gated \
-             to instruments present in your account watchlist. Unlisted instruments are blocked.",
+            "Tracks MRNA-USD, ANT-USD, NVDA-USD, MU-USD, SNDK-USD, OMH-USD, APP-USD across 1m–9m intervals. ASX/AU symbols are disabled.",
         );
         ui.horizontal(|ui| {
-            if ui.button("Sync Watchlist").on_hover_text("Sync latest securities from your account watchlist").clicked()
-            {
-                self.broker.message = Some(("Account watchlist cache synchronized.".into(), false));
+            if ui.button("Sync Watchlist").on_hover_text("Sync latest US-QFEX watchlist").clicked() {
+                self.broker.message = Some(("US-QFEX watchlist synchronized.".into(), false));
             }
         });
 
         section(ui, "System Architecture");
-        note(ui, "1. Real-time ASX quotes stream causal data for Australian alpha compounders.");
+        note(ui, "1. Real-time QFEX 24x7 quotes and 1m candles stream for US equity momentum strategies.");
         note(
             ui,
             "2. DRBT-Grid strategies execute next-bar orders net of QFEX single-stock fees (0.10% taker / 0.05% maker) with strict zero leverage.",

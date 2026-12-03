@@ -1,6 +1,6 @@
 //! Unattended Autonomous Background Paper Trading Runner
 //!
-//! Provides a dedicated asynchronous engine that runs continuous ticking loops
+//! Provides a dedicated asynchronous engine that runs continuous 24x7 ticking loops
 //! on background threads without blocking user interfaces or synchronous operations.
 
 use std::collections::HashMap;
@@ -11,7 +11,6 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::bot::PaperTradingBot;
 use crate::model::{MarketSessionPhase, PaperPosition, SignalAlert, StrategyParams, Trade};
-use tr_data::AsxClient;
 
 /// Snapshot of the autonomous bot state for UI rendering and status inspection.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -32,6 +31,7 @@ pub struct BotSnapshot {
     pub trade_history: Vec<Trade>,
     pub last_alert: Option<SignalAlert>,
     pub recent_alerts: Vec<SignalAlert>,
+    pub last_backtest_completed_ts: Option<i64>,
     pub status_message: String,
     pub last_tick_ts: i64,
     pub tick_count: u64,
@@ -56,6 +56,7 @@ impl BotSnapshot {
             trade_history: bot.trade_history.clone(),
             last_alert: bot.last_alert.clone(),
             recent_alerts: bot.recent_alerts.clone(),
+            last_backtest_completed_ts: bot.last_backtest_completed_ts,
             status_message: bot.status_message.clone(),
             last_tick_ts: chrono::Utc::now().timestamp(),
             tick_count,
@@ -71,6 +72,7 @@ pub enum BotCommand {
     SwitchSymbol(String),
     PromoteWinner { symbol: String, interval: usize, params: StrategyParams },
     SetParams(StrategyParams),
+    TriggerBacktest,
     ForceTick,
 }
 
@@ -82,11 +84,11 @@ pub struct PaperTradingRunner {
 }
 
 impl PaperTradingRunner {
-    /// Spawns the autonomous paper trading loop on a dedicated OS thread with its own Tokio runtime.
-    pub fn spawn(client: AsxClient, config_root: PathBuf, tick_interval_secs: u64) -> Self {
+    /// Spawns the autonomous 24x7 QFEX paper trading loop on a dedicated OS thread with its own Tokio runtime.
+    pub fn spawn(config_root: PathBuf, tick_interval_secs: u64) -> Self {
         let (cmd_tx, mut cmd_rx): (UnboundedSender<BotCommand>, UnboundedReceiver<BotCommand>) = unbounded_channel();
 
-        let mut bot = PaperTradingBot::new(client, config_root);
+        let mut bot = PaperTradingBot::new(config_root);
         let _ = bot.reload_config();
         if let Err(e) = bot.persist_state() {
             tracing::error!("Failed to initialize persistent paper state: {e:#}");
@@ -97,7 +99,7 @@ impl PaperTradingRunner {
         let snapshot_clone = snapshot.clone();
 
         let _ = std::thread::Builder::new()
-            .name("asx-paper-bot-runner".into())
+            .name("qfex-paper-bot-runner".into())
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -108,7 +110,10 @@ impl PaperTradingRunner {
                     let mut tick_timer = tokio::time::interval(Duration::from_secs(tick_interval_secs.max(1)));
                     let mut tick_count: u64 = 0;
 
-                    tracing::info!("Unattended Paper Trading Runner active (tick interval: {}s)", tick_interval_secs);
+                    tracing::info!(
+                        "Unattended QFEX 24x7 Paper Trading Runner active (tick interval: {}s)",
+                        tick_interval_secs
+                    );
 
                     loop {
                         tokio::select! {
@@ -142,6 +147,10 @@ impl PaperTradingRunner {
                                             tracing::error!("Failed to persist paper parameters: {e:#}");
                                         }
                                     }
+                                    BotCommand::TriggerBacktest => {
+                                        bot.last_backtest_completed_ts = None;
+                                        let _ = bot.tick().await;
+                                    }
                                     BotCommand::ForceTick => {
                                         let _ = bot.tick().await;
                                     }
@@ -153,11 +162,10 @@ impl PaperTradingRunner {
                             }
                             _ = tick_timer.tick() => {
                                 tick_count += 1;
-                                if bot.running {
-                                    if let Err(e) = bot.tick().await {
+                                if bot.running
+                                    && let Err(e) = bot.tick().await {
                                         tracing::warn!("Bot tick error: {}", e);
                                     }
-                                }
 
                                 let snap = BotSnapshot::from_bot(&bot, tick_count);
                                 if let Ok(mut lock) = snapshot_clone.write() {
@@ -195,6 +203,11 @@ impl PaperTradingRunner {
     /// Promotes an optimized winner into live paper trading.
     pub fn promote_winner(&self, symbol: &str, interval: usize, params: StrategyParams) {
         let _ = self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params });
+    }
+
+    /// Triggers an immediate 1m..9m backtest & optimization cycle in the background runner.
+    pub fn trigger_backtest(&self) {
+        let _ = self.cmd_tx.send(BotCommand::TriggerBacktest);
     }
 
     /// Triggers an immediate execution evaluation tick without waiting for the timer.

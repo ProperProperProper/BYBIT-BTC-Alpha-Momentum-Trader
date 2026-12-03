@@ -42,7 +42,7 @@ fn encode_bar(bar: &Bar, prev_close: f64, avg_vol: f64, dct: (f64, f64)) -> [f64
     let body = (bar.close - bar.open) / base;
     let upper_wick = (bar.high - bar.close.max(bar.open)).max(0.0) / base;
     let lower_wick = (bar.close.min(bar.open) - bar.low).max(0.0) / base;
-    let vol_ratio = if avg_vol > 0.0 { (bar.volume / avg_vol).clamp(0.0, 5.0) / 5.0 } else { 0.2 };
+    let vol_ratio = if avg_vol > 0.0 { ((bar.volume / avg_vol).clamp(0.0, 5.0) / 5.0) - 0.2 } else { 0.0 };
     [ret.tanh(), range.tanh(), body.tanh(), upper_wick.tanh(), lower_wick.tanh(), vol_ratio, dct.0, dct.1]
 }
 
@@ -100,14 +100,14 @@ pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) ->
     // Load persisted weights if available, otherwise initialize to 0.5*I
     let mut w = dir.and_then(|d| load_weights(d, symbol)).unwrap_or_else(|| {
         let mut init = [[0.0_f64; LATENT_DIM]; LATENT_DIM];
-        for i in 0..LATENT_DIM {
-            init[i][i] = 0.5;
+        for (i, row) in init.iter_mut().enumerate() {
+            row[i] = 0.5;
         }
         init
     });
 
     let lr = 0.05;
-    let l2_decay = 0.005;
+    let l2_decay = 0.0001;
     let anchor = 0.5;
     let mut last_surprise = 0.0;
     let mut surprises = Vec::with_capacity(latents.len());
@@ -179,10 +179,10 @@ pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) ->
     };
     let confidence = if collapsed { 0.05 } else { (1.0 / (1.0 + last_surprise * 4.0)).clamp(0.05, 0.99) };
 
-    if let Some(d) = dir {
-        if !symbol.is_empty() {
-            save_weights(d, symbol, &w);
-        }
+    if let Some(d) = dir
+        && !symbol.is_empty()
+    {
+        save_weights(d, symbol, &w);
     }
 
     Some(JepaForecast {

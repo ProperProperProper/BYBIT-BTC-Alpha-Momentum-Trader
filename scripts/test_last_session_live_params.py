@@ -16,10 +16,10 @@ import numpy as np
 import pandas as pd
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-TERMINAL_DB = Path.home() / "Library/Application Support/asx-terminal/bars.sqlite3"
+TERMINAL_DB = Path.home() / "Library/Application Support/us-qfex-trader/bars.sqlite3"
 STRATEGIES_DIR = ROOT_DIR / "strategies"
 
-SYMBOLS = ["US.MRNA", "US.ANT", "US.NVDA", "US.MU", "US.APP", "US.OMH", "US.SNDK"]
+SYMBOLS = ["MRNA-USD", "ANT-USD", "NVDA-USD", "MU-USD", "APP-USD", "OMH-USD", "SNDK-USD"]
 
 def load_symbol_paper_config(symbol):
     clean_sym = symbol.replace(".", "-")

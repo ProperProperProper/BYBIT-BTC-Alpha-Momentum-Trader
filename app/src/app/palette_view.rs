@@ -33,7 +33,7 @@ const COMMANDS: &[(&str, &str, &str, Option<Action>)] = &[
     ("WL", "", "watchlist monitor", Some(Action::Watchlist)),
     ("EQ", "Equity curve", "paper account equity curve session pnl", None),
     ("STRAT", "Strategy lab & paper bot", "bot grid open cross sweeps research ai", None),
-    ("BOT", "Paper trading bot", "paper execution asx simulate", None),
+    ("BOT", "Paper trading bot", "paper execution qfex us simulate", None),
     ("LAYOUTS", "", "saved layouts workspaces", None),
     ("LAYOUT NEW", "Start a new saved layout", "workspace", None),
     ("SPLIT", "", "split right pane", Some(Action::SplitRight)),
@@ -147,8 +147,8 @@ pub(super) fn static_items() -> Vec<Item> {
     v.push(
         Item::new(
             Kind::Action,
-            "Switch to ASX Paper Account",
-            "PAPER · ASX simulated trading",
+            "Switch to QFEX Paper Account",
+            "PAPER · QFEX 24x7 zero-leverage simulated trading",
             Target::Run("DEMO".into()),
         )
         .keywords("paper practice simulated trading account mode"),
@@ -163,7 +163,7 @@ pub(super) fn static_items() -> Vec<Item> {
         .keywords("real money trading account mode"),
     );
     v.push(
-        Item::new(Kind::Action, "Reset ASX Paper Account", "Settings › Trading", Target::Settings("Trading".into()))
+        Item::new(Kind::Action, "Reset QFEX Paper Account", "Settings › Trading", Target::Settings("Trading".into()))
             .keywords("paper demo restart cash"),
     );
     for &(a, words) in ACTIONS {

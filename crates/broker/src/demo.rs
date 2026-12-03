@@ -22,7 +22,7 @@ use crate::trading::{Amount, OrderRequest, OrderType, Side, TimeInForce, clean_s
 
 /// The demo account's id (never a broker UUID).
 pub const ACCOUNT_ID: &str = "demo-paper";
-/// Virtual cash a new or reset demo account starts with ($200,000 AUD in MemberDirect).
+/// Virtual cash a new or reset demo account starts with ($100.00 USD).
 pub const STARTING_CASH: f64 = 100.0;
 /// Orders and fills kept in the history (oldest dropped first).
 pub const HISTORY: usize = 500;
@@ -305,20 +305,9 @@ impl DemoBook {
             .ok_or_else(|| format!("Waiting for a price for {symbol}; try again in a moment or use a limit order."))?;
         let units = match req.amount {
             Amount::Units(u) => u,
-            // Rounded down, so a dollar amount never costs more than it says (including brokerage).
+            // Rounded down, so a dollar amount never costs more than it says (including QFEX taker fee).
             Amount::Notional(n) => {
-                let net_n = if req.side == Side::Buy {
-                    // Net after AustralianSuper MemberDirect tiered brokerage
-                    if n <= 12_510.0 {
-                        (n - 10.0).max(0.0)
-                    } else if n <= 50_040.0 {
-                        n / 1.0008
-                    } else {
-                        (n - 20.0) / 1.0004
-                    }
-                } else {
-                    n
-                };
+                let net_n = if req.side == Side::Buy { n / (1.0 + tr_data::QFEX_STOCK_TAKER_FEE_RATE) } else { n };
                 (net_n / price * 1e6).floor() / 1e6
             }
         };

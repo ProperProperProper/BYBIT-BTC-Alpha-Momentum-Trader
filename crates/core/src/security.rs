@@ -137,17 +137,11 @@ impl Security {
         Some(Self { ticker: perps::normalize(key)?, class: AssetClass::Perp })
     }
 
-    /// Canonical market key, e.g. `AAPL US Equity`, `WTC AU Equity`, `BTCUSD Curncy`, `xyz:AAPL`.
+    /// Canonical market key, e.g. `AAPL US Equity`, `NVDA-USD US Equity`, `BTCUSD Curncy`, `xyz:AAPL`.
     pub fn key(&self) -> String {
         match self.class {
             AssetClass::Perp => self.ticker.clone(),
-            AssetClass::Equity | AssetClass::Etf => {
-                if catalog::is_asx(&self.ticker) {
-                    format!("{} AU Equity", self.ticker)
-                } else {
-                    format!("{} US Equity", self.ticker)
-                }
-            }
+            AssetClass::Equity | AssetClass::Etf => format!("{} US Equity", self.ticker),
             c => format!("{} {}", self.ticker, c.yellow_key().label()),
         }
     }

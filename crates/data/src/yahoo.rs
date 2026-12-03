@@ -14,6 +14,7 @@ use crate::{MarketData, Quote, SearchHit};
 
 const BASE: &str = "https://query1.finance.yahoo.com/v8/finance/chart";
 
+#[derive(Debug)]
 pub struct YahooProvider {
     client: reqwest::Client,
     /// Session crumb for endpoints that require one (options); the cookie lives in the
@@ -68,6 +69,7 @@ fn interval(tf: Timeframe) -> (&'static str, Option<i64>) {
         Timeframe::M1 => ("1m", Some(7 * DAY)),
         Timeframe::M2 => ("2m", Some(59 * DAY)),
         Timeframe::M5 => ("5m", Some(59 * DAY)),
+        Timeframe::H1 => ("1h", Some(729 * DAY)),
         _ => ("1m", Some(7 * DAY)),
     }
 }
@@ -392,7 +394,9 @@ pub fn yahoo_symbol(sec: &Security) -> String {
         return y.to_string();
     }
     match sec.class {
-        AssetClass::Equity | AssetClass::Etf => sec.ticker.replace('.', "-"),
+        AssetClass::Equity | AssetClass::Etf => {
+            sec.ticker.strip_suffix("-USD").unwrap_or(&sec.ticker).replace('.', "-")
+        }
         AssetClass::Index if sec.ticker.starts_with('^') => sec.ticker.clone(),
         AssetClass::Index => format!("^{}", sec.ticker),
         AssetClass::Fx => format!("{}=X", sec.ticker),

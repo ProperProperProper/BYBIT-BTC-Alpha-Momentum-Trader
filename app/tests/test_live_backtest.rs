@@ -22,7 +22,7 @@ fn get_repo_root() -> PathBuf {
 
 fn load_symbol_bars(symbol: &str, limit: usize) -> Vec<tr_core::Bar> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    let p = home.join("Library/Application Support/asx-terminal/bars.sqlite3");
+    let p = home.join("Library/Application Support/us-qfex-trader/bars.sqlite3");
     let sec = tr_data::security(symbol);
     if let Ok(c) = tr_data::cache::BarCache::open(&p) {
         let bars = c
@@ -224,7 +224,7 @@ fn test_live_session_and_full_history_backtest() {
         );
     }
 
-    println!("\n--- PART 3: MULTI-TIMEFRAME INTERVAL SWEEPS (1m to 10m) UNDER NEXT-BAR OPEN EXECUTION ---");
+    println!("\n--- PART 3: MULTI-TIMEFRAME INTERVAL SWEEPS (1m to 9m) UNDER NEXT-BAR OPEN EXECUTION ---");
     println!(" Identifies the single best interval for each symbol when lookahead bias is eliminated:");
     for &sym in &symbols {
         let config = match load_symbol_strategy(&root, sym) {
@@ -237,8 +237,9 @@ fn test_live_session_and_full_history_backtest() {
             continue;
         }
 
-        let intervals: Vec<usize> = (1..=10).collect();
-        let sweeps = run_interval_sweep(sym, &all_bars, &intervals, &config.params, 100_000.0);
+        let intervals: Vec<usize> = (1..=9).collect();
+        let sweeps =
+            run_interval_sweep(sym, &all_bars, &intervals, &config.params, tr_strategy::DEFAULT_TESTING_BALANCE);
         if let Some(best) = sweeps.first() {
             println!(
                 "  • {:<8}: Saved={}m | Best Swept={}m -> Return: {:>+6.2}% | Win Rate: {:>5.1}% | Trades: {:>3} | Profit Factor: {:>5.2} | Max DD: {:>5.2}%",

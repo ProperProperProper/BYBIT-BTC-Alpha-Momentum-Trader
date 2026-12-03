@@ -56,8 +56,6 @@ pub fn calculate_grid_levels(lookback: usize, intervals: usize, highs: &[f64], l
     Some(GridLevels { bottom, lower_mid, upper_mid, top, levels })
 }
 
-pub use tr_core::utc_to_sydney_time;
-
 /// Translates any UTC timestamp to US Eastern Time (ET), accurately switching between
 /// Eastern Daylight Time (EDT: UTC-4) and Eastern Standard Time (EST: UTC-5).
 pub fn utc_to_us_eastern(ts: i64) -> Option<DateTime<FixedOffset>> {
@@ -88,10 +86,6 @@ pub fn utc_to_us_eastern(ts: i64) -> Option<DateTime<FixedOffset>> {
     Some(utc_dt.with_timezone(&offset))
 }
 
-/// Evaluates the market session lifecycle phase for ASX trading (Sydney time AEST/AEDT):
-/// - IdleOffSession: 17:00 Sydney through 09:00 Sydney (and weekends) -> Completely idle, doing nothing.
-/// - WakingPreSession: 09:00 to 10:00 Sydney (wakes 1 hour before ASX open) -> Warm-up, prep quotes/levels, no entries.
-/// - OpenSessionActive: 10:00 to 16:00 Sydney -> Open ASX session trading (with open delay if configured).
 /// Returns the current market session phase.
 /// QFEX operates 24x7, so the session is always `OpenSessionActive`.
 pub fn get_market_session_phase(_ts: i64) -> MarketSessionPhase {

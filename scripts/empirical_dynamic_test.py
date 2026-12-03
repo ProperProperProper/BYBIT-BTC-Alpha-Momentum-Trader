@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-TERMINAL_DB = Path.home() / "Library/Application Support/asx-terminal/bars.sqlite3"
+TERMINAL_DB = Path.home() / "Library/Application Support/us-qfex-trader/bars.sqlite3"
 
-SYMBOLS = ["US.MRNA", "US.NVDA", "US.ANT", "US.MU", "US.APP"]
+SYMBOLS = ["MRNA-USD", "NVDA-USD", "ANT-USD", "MU-USD", "APP-USD"]
 
 def load_session_bars(symbols, limit_days=5):
     conn = sqlite3.connect(TERMINAL_DB)

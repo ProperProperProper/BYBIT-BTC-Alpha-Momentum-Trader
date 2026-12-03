@@ -1,20 +1,19 @@
-//! Tests for ASX market data provider.
+//! Tests for US-QFEX market data provider.
 use tr_core::Timeframe;
 use tr_data::MarketData;
 use tr_data::markets::Markets;
 
 #[tokio::test]
-async fn asx_markets_creation_and_naming() {
+async fn qfex_markets_creation_and_naming() {
     let m = Markets::new().unwrap();
-    assert!(m.name().contains("TradingView") || m.name().contains("ASX"));
+    assert!(m.name().contains("QFEX"), "expected QFEX provider name, got {}", m.name());
 }
 
 #[tokio::test]
-async fn asx_markets_watchlist_restriction() {
+async fn asx_symbols_are_strictly_rejected() {
     let m = Markets::new().unwrap();
-    // Non-watchlist ticker must be rejected by security policy
     let res = m.history("NONEXISTENT_TICKER_999 AU Equity", Timeframe::M1, None, 100).await;
-    assert!(res.is_err(), "Non-watchlist ticker should be blocked");
+    assert!(res.is_err(), "ASX/AU ticker should be blocked");
     let err_msg = res.unwrap_err().to_string();
     assert!(err_msg.contains("SECURITY RESTRICTION"), "Error should explain security restriction: {err_msg}");
 }

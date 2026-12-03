@@ -24,7 +24,7 @@ pub use governor::{
 };
 pub use grid::{
     calculate_grid_levels, evaluate_signals, get_market_session_phase, is_entry_allowed, is_session_exit_due,
-    strategy_signal_latest, utc_to_sydney_time, utc_to_us_eastern,
+    strategy_signal_latest, utc_to_us_eastern,
 };
 pub use model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, GridLevels, MarketSessionPhase, PaperPosition,
@@ -37,7 +37,6 @@ pub use optimizer::{
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system, symbol_slug};
-pub use tr_core::{WeeklySessionBlock, asx_holiday_name, group_sessions_by_week, is_asx_early_close};
 
 #[cfg(test)]
 mod tests {
@@ -220,8 +219,8 @@ mod tests {
     #[test]
     fn test_promotion_gate() {
         let base = BacktestResult {
-            symbol: "US.ANT".into(),
-            interval: 360,
+            symbol: "MRNA-USD".into(),
+            interval: 5,
             params: StrategyParams::default(),
             trades: vec![],
             total_return_pct: 1.5,
@@ -230,7 +229,7 @@ mod tests {
             max_drawdown: 2.0,
             total_trades: 5,
             sharpe: 1.2,
-            ending_equity: 101500.0,
+            ending_equity: 101.5,
         };
 
         let mut candidate = base.clone();
@@ -255,55 +254,14 @@ mod tests {
 
     #[test]
     fn test_market_session_lifecycle() {
-        // Wednesday, Oct 14, 2026 (AEDT is UTC+11: Sydney is 11 hours ahead of UTC)
-        // 04:00 Sydney AEDT = Oct 13, 17:00 UTC
+        // QFEX trades 24x7: weekday off-hours, regular US hours, and weekends are all OpenSessionActive.
         let ts_off_session = 1791910800;
-        assert_eq!(get_market_session_phase(ts_off_session), MarketSessionPhase::OpenSessionActive);
-        assert!(is_entry_allowed(ts_off_session, 0));
-        return;
-
-        // 09:00 Sydney AEDT = Oct 13, 22:00 UTC (wakes 1 hour before ASX session open)
-        let ts_pre_session_start = 1791928800;
-        assert_eq!(get_market_session_phase(ts_pre_session_start), MarketSessionPhase::WakingPreSession);
-        assert!(!is_entry_allowed(ts_pre_session_start, 5)); // No entries during pre-market prep
-
-        // 09:30 Sydney AEDT = Oct 13, 22:30 UTC (still pre-session)
-        let ts_pre_session_mid = 1791930600;
-        assert_eq!(get_market_session_phase(ts_pre_session_mid), MarketSessionPhase::WakingPreSession);
-        assert!(!is_entry_allowed(ts_pre_session_mid, 5));
-
-        // 10:02 Sydney AEDT = Oct 13, 23:02 UTC (open session - delays do not exist anymore)
-        let ts_open_delayed = 1791932520;
-        assert_eq!(get_market_session_phase(ts_open_delayed), MarketSessionPhase::OpenSessionActive);
-        assert!(is_entry_allowed(ts_open_delayed, 0));
-
-        // 10:06 Sydney AEDT = Oct 13, 23:06 UTC (open session - delays do not exist anymore)
-        let ts_open_active = 1791932760;
-        assert_eq!(get_market_session_phase(ts_open_active), MarketSessionPhase::OpenSessionActive);
-        assert!(is_entry_allowed(ts_open_active, 0));
-
-        // 11:15 Sydney AEDT = Oct 14, 00:15 UTC (open session - allowed to buy)
-        let ts_mid_day = ts_open_active + 3600 + 540;
-        assert!(is_entry_allowed(ts_mid_day, 0));
-
-        // 15:52 Sydney AEDT = Oct 14, 04:52 UTC (open session - delays do not exist anymore)
-        let ts_near_close = 1791953520;
-        assert_eq!(get_market_session_phase(ts_near_close), MarketSessionPhase::OpenSessionActive);
-        assert!(is_entry_allowed(ts_near_close, 0));
-
-        // 16:15 Sydney AEDT = Oct 14, 05:15 UTC (post-session wind-down: 1 hour after close)
-        let ts_post_session = 1791954900;
-        assert_eq!(get_market_session_phase(ts_post_session), MarketSessionPhase::PostSessionWindDown);
-        assert!(!is_entry_allowed(ts_post_session, 5));
-        assert!(is_session_exit_due(ts_post_session));
-
-        // 17:05 Sydney AEDT = Oct 14, 06:05 UTC (after 17:00 -> completely idle until 09:00 next morning)
-        let ts_evening_idle = 1791957900;
-        assert_eq!(get_market_session_phase(ts_evening_idle), MarketSessionPhase::IdleOffSession);
-        assert!(!is_entry_allowed(ts_evening_idle, 5));
-
-        // Saturday Oct 17, 2026 12:00 Sydney AEDT = Oct 17, 01:00 UTC -> Weekend is completely idle
+        let ts_mid_day = 1791936900;
         let ts_weekend = 1792198800;
-        assert_eq!(get_market_session_phase(ts_weekend), MarketSessionPhase::IdleOffSession);
+        for ts in [ts_off_session, ts_mid_day, ts_weekend] {
+            assert_eq!(get_market_session_phase(ts), MarketSessionPhase::OpenSessionActive);
+            assert!(is_entry_allowed(ts, 0));
+            assert!(!is_session_exit_due(ts));
+        }
     }
 }

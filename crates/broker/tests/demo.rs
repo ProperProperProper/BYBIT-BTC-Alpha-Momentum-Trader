@@ -1,4 +1,5 @@
-//! The paper-trading demo account: fills, resting orders, buying power, persistence.
+//! The paper-trading demo account ($100 USD starting balance, QFEX taker fees):
+//! fills, resting orders, buying power, persistence.
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use tr_broker::demo::{self, ACCOUNT_ID, DemoBook, Event, STARTING_CASH};
@@ -32,54 +33,57 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn starts_with_virtual_cash() {
     let b = DemoBook::new(t0());
+    assert_eq!(STARTING_CASH, 100.0);
     assert_eq!((b.cash, b.buying_power(), b.equity()), (STARTING_CASH, STARTING_CASH, STARTING_CASH));
     let pf = b.portfolio();
     assert!(pf.demo && !pf.simulated);
     assert_eq!(pf.accounts.len(), 1);
     assert!(pf.accounts[0].is_paper);
     assert_eq!(pf.accounts[0].id, ACCOUNT_ID);
+    assert_eq!(pf.accounts[0].currency, "USD");
 }
 
 #[test]
 fn market_orders_fill_at_the_quote() {
     let mut b = DemoBook::new(t0());
-    let o = b.submit(&order(Side::Buy, "aapl", 10.0), Some(200.0), t0()).unwrap();
-    assert_eq!((o.status.as_str(), o.execution_price, o.filled), ("EXECUTED", Some(200.0), Some(10.0)));
+    // Buy 0.2 AAPL @ $200 = $40.00; QFEX taker fee (0.10%) = $0.04
+    let o = b.submit(&order(Side::Buy, "aapl", 0.2), Some(200.0), t0()).unwrap();
+    assert_eq!((o.status.as_str(), o.execution_price, o.filled), ("EXECUTED", Some(200.0), Some(0.2)));
     assert_eq!(o.symbol, "AAPL");
-    // $2,000 trade has $10.00 CommSec fee
-    assert!(close(b.cash, STARTING_CASH - 2000.0 - 10.0));
-    assert_eq!(b.held("AAPL"), 10.0);
+    assert!(close(b.cash, STARTING_CASH - 40.0 - 0.04));
+    assert!(close(b.held("AAPL"), 0.2));
 
     // Average cost on adding, realised P&L on selling.
-    // Buy 10 AAPL @ $220 = $2,200. CommSec fee = $10.00.
-    b.submit(&order(Side::Buy, "AAPL", 10.0), Some(220.0), t0()).unwrap();
+    // Buy 0.2 AAPL @ $220 = $44.00; QFEX taker fee = $0.044
+    b.submit(&order(Side::Buy, "AAPL", 0.2), Some(220.0), t0()).unwrap();
     let p = b.position("AAPL").unwrap();
-    // Cost basis = (2010.0 + 2210.0) / 20 = 211.0
-    assert!(close(p.cost_basis.unwrap(), 211.0));
-    // Sell 5 AAPL @ $230 = $1,150. CommSec fee = $10.00.
-    b.submit(&order(Side::Sell, "AAPL", 5.0), Some(230.0), t0()).unwrap();
-    // Realized P&L = (230.0 - 211.0) * 5 - 10.0 = 85.0
-    assert!(close(b.realized, 85.0));
-    assert_eq!(b.held("AAPL"), 15.0);
-    assert!(close(b.cash, STARTING_CASH - 2010.0 - 2210.0 + 1140.0));
+    // Cost basis = (40.04 + 44.044) / 0.4 = 210.21
+    assert!(close(p.cost_basis.unwrap(), 210.21));
+    // Sell 0.1 AAPL @ $230 = $23.00; QFEX taker fee = $0.023
+    b.submit(&order(Side::Sell, "AAPL", 0.1), Some(230.0), t0()).unwrap();
+    // Realized P&L = (230.0 - 210.21) * 0.1 - 0.023 = 1.956
+    assert!(close(b.realized, 1.956));
+    assert!(close(b.held("AAPL"), 0.3));
+    assert!(close(b.cash, STARTING_CASH - 40.04 - 44.044 + 22.977));
 
     // Marking to market moves equity, not cash.
     let cash = b.cash;
     b.on_price("AAPL", 250.0, t0());
-    assert!(close(b.equity(), cash + 15.0 * 250.0));
+    assert!(close(b.equity(), cash + 0.3 * 250.0));
     assert_eq!(b.activities.len(), 3, "every fill is recorded");
-    assert!(close(b.activities[0].amount.unwrap(), 1140.0));
+    assert!(close(b.activities[0].amount.unwrap(), 22.977));
 }
 
 #[test]
 fn notional_orders_buy_fractional_shares() {
     let mut b = DemoBook::new(t0());
-    let req = OrderRequest { amount: Amount::Notional(500.0), ..order(Side::Buy, "NVDA", 0.0) };
-    let o = b.submit(&req, Some(400.0), t0()).unwrap();
-    // 500 notional - $10.00 AustralianSuper MemberDirect fee = 490.0 / 400 = 1.225 shares
-    assert_eq!(o.filled, Some(1.225));
-    // 1.225 * 400 + 10.0 fee = 500.0
-    assert!(close(b.cash, STARTING_CASH - 500.0));
+    let req = OrderRequest { amount: Amount::Notional(50.0), ..order(Side::Buy, "NVDA", 0.0) };
+    let o = b.submit(&req, Some(200.0), t0()).unwrap();
+    // 50.0 / 1.001 = 49.95004995 -> / 200.0 = 0.249750 shares
+    assert_eq!(o.filled, Some(0.24975));
+    let expected_cost = 0.24975 * 200.0 * 1.001;
+    assert!(close(b.cash, STARTING_CASH - expected_cost));
+    assert!(expected_cost <= 50.0);
 }
 
 #[test]
@@ -89,12 +93,12 @@ fn refuses_what_a_cash_account_cannot_do() {
     assert!(e.contains("Not enough buying power"), "{e}");
     let e = b.submit(&order(Side::Sell, "TSLA", 1.0), Some(250.0), t0()).unwrap_err();
     assert!(e.contains("can't sell short"), "{e}");
-    b.submit(&order(Side::Buy, "TSLA", 2.0), Some(250.0), t0()).unwrap();
-    let e = b.submit(&order(Side::Sell, "TSLA", 3.0), Some(250.0), t0()).unwrap_err();
-    assert!(e.contains("up to 2 TSLA"), "{e}");
-    let e = b.submit(&order(Side::Buy, "MSFT", 1.0), None, t0()).unwrap_err();
+    b.submit(&order(Side::Buy, "TSLA", 0.2), Some(250.0), t0()).unwrap();
+    let e = b.submit(&order(Side::Sell, "TSLA", 0.3), Some(250.0), t0()).unwrap_err();
+    assert!(e.contains("up to 0.2 TSLA"), "{e}");
+    let e = b.submit(&order(Side::Buy, "MSFT", 0.1), None, t0()).unwrap_err();
     assert!(e.contains("Waiting for a price"), "market orders need a quote: {e}");
-    let other = OrderRequest { account_id: "other-broker-uuid".into(), ..order(Side::Buy, "MSFT", 1.0) };
+    let other = OrderRequest { account_id: "other-broker-uuid".into(), ..order(Side::Buy, "MSFT", 0.1) };
     assert!(b.submit(&other, Some(400.0), t0()).is_err(), "only the demo account");
     assert!(b.orders.iter().all(|o| o.status == "EXECUTED"), "refused orders leave no trace");
 }
@@ -102,9 +106,9 @@ fn refuses_what_a_cash_account_cannot_do() {
 #[test]
 fn limit_orders_rest_until_the_price_crosses() {
     let mut b = DemoBook::new(t0());
-    let o = b.submit(&limit(Side::Buy, "AAPL", 10.0, 190.0), Some(200.0), t0()).unwrap();
+    let o = b.submit(&limit(Side::Buy, "AAPL", 0.25, 190.0), Some(200.0), t0()).unwrap();
     assert!(o.is_open());
-    assert!(close(b.buying_power(), STARTING_CASH - 1900.0), "a resting buy sets cash aside");
+    assert!(close(b.buying_power(), STARTING_CASH - 47.50), "a resting buy sets cash aside");
     assert_eq!(b.cash, STARTING_CASH);
     assert_eq!(b.watched(), vec!["AAPL".to_string()]);
 
@@ -113,16 +117,17 @@ fn limit_orders_rest_until_the_price_crosses() {
     assert_eq!(ev.len(), 1);
     let Event::Filled(f) = &ev[0] else { panic!("{ev:?}") };
     assert_eq!(f.execution_price, Some(189.5), "fills at the crossing quote, at or better than the limit");
-    assert!(ev[0].message().starts_with("Bought 10 AAPL at $189.50"));
-    // $1895.00 trade has $10.00 CommSec fee
-    assert!(close(b.cash, STARTING_CASH - 1895.0 - 10.0));
+    assert!(ev[0].message().starts_with("Bought 0.25 AAPL at $189.50"));
+    let notional = 0.25 * 189.5;
+    let fee = notional * 0.001;
+    assert!(close(b.cash, STARTING_CASH - notional - fee));
     assert!(close(b.buying_power(), b.cash), "the reservation is released");
 
     // A sell limit above the market waits for a rise and holds the shares back.
-    let s = b.submit(&limit(Side::Sell, "AAPL", 10.0, 210.0), Some(190.0), t0()).unwrap();
+    let s = b.submit(&limit(Side::Sell, "AAPL", 0.25, 210.0), Some(190.0), t0()).unwrap();
     assert!(s.is_open());
     assert_eq!(b.available("AAPL"), 0.0);
-    assert!(b.submit(&order(Side::Sell, "AAPL", 1.0), Some(190.0), t0()).is_err(), "shares are spoken for");
+    assert!(b.submit(&order(Side::Sell, "AAPL", 0.1), Some(190.0), t0()).is_err(), "shares are spoken for");
     b.on_price("AAPL", 211.0, t0());
     assert_eq!(b.held("AAPL"), 0.0);
     assert!(b.position("AAPL").is_none());
@@ -131,27 +136,27 @@ fn limit_orders_rest_until_the_price_crosses() {
 #[test]
 fn marketable_limits_fill_immediately() {
     let mut b = DemoBook::new(t0());
-    let o = b.submit(&limit(Side::Buy, "MSFT", 2.0, 420.0), Some(410.0), t0()).unwrap();
+    let o = b.submit(&limit(Side::Buy, "MSFT", 0.2, 420.0), Some(410.0), t0()).unwrap();
     assert_eq!((o.status.as_str(), o.execution_price), ("EXECUTED", Some(410.0)));
 }
 
 #[test]
 fn stops_trigger_then_fill() {
     let mut b = DemoBook::new(t0());
-    b.submit(&order(Side::Buy, "TSLA", 10.0), Some(250.0), t0()).unwrap();
-    let stop = OrderRequest { order_type: OrderType::Stop, stop: Some(240.0), ..order(Side::Sell, "TSLA", 10.0) };
+    b.submit(&order(Side::Buy, "TSLA", 0.2), Some(250.0), t0()).unwrap();
+    let stop = OrderRequest { order_type: OrderType::Stop, stop: Some(240.0), ..order(Side::Sell, "TSLA", 0.2) };
     assert!(b.submit(&stop, Some(250.0), t0()).unwrap().is_open());
     assert!(b.on_price("TSLA", 245.0, t0()).is_empty());
     let ev = b.on_price("TSLA", 238.0, t0());
     assert!(matches!(&ev[..], [Event::Filled(o)] if o.execution_price == Some(238.0)));
 
     // Stop-limit: the stop arms the order, then the limit decides the fill.
-    b.submit(&order(Side::Buy, "TSLA", 10.0), Some(238.0), t0()).unwrap();
+    b.submit(&order(Side::Buy, "TSLA", 0.2), Some(238.0), t0()).unwrap();
     let sl = OrderRequest {
         order_type: OrderType::StopLimit,
         stop: Some(230.0),
         limit: Some(228.0),
-        ..order(Side::Sell, "TSLA", 10.0)
+        ..order(Side::Sell, "TSLA", 0.2)
     };
     b.submit(&sl, Some(238.0), t0()).unwrap();
     assert!(b.on_price("TSLA", 225.0, t0()).is_empty(), "triggered, but below the sell limit");
@@ -164,12 +169,12 @@ fn stops_trigger_then_fill() {
 #[test]
 fn resting_buys_are_rejected_if_cash_ran_out() {
     let mut b = DemoBook::new(t0());
-    b.reset(1_000.0, t0());
-    b.submit(&limit(Side::Buy, "AAPL", 5.0, 150.0), Some(200.0), t0()).unwrap();
+    b.reset(100.0, t0());
+    b.submit(&limit(Side::Buy, "AAPL", 0.5, 150.0), Some(200.0), t0()).unwrap();
     // A later order cannot spend the reserved cash.
-    let e = b.submit(&order(Side::Buy, "F", 30.0), Some(10.0), t0()).unwrap_err();
+    let e = b.submit(&order(Side::Buy, "F", 3.0), Some(10.0), t0()).unwrap_err();
     assert!(e.contains("buying power"), "{e}");
-    assert!(b.submit(&order(Side::Buy, "F", 20.0), Some(10.0), t0()).is_ok());
+    assert!(b.submit(&order(Side::Buy, "F", 2.0), Some(10.0), t0()).is_ok());
     let ev = b.on_price("AAPL", 149.0, t0());
     assert!(matches!(&ev[..], [Event::Filled(_)]), "its own reservation pays for it: {ev:?}");
 }
@@ -177,17 +182,17 @@ fn resting_buys_are_rejected_if_cash_ran_out() {
 #[test]
 fn cancel_ioc_and_day_expiry() {
     let mut b = DemoBook::new(t0());
-    let o = b.submit(&limit(Side::Buy, "AAPL", 1.0, 100.0), Some(200.0), t0()).unwrap();
+    let o = b.submit(&limit(Side::Buy, "AAPL", 0.5, 100.0), Some(200.0), t0()).unwrap();
     b.cancel(&o.id, t0()).unwrap();
     assert_eq!(b.orders[0].status, "CANCELED");
     assert!(b.cancel(&o.id, t0()).is_err(), "already cancelled");
     assert_eq!(b.buying_power(), STARTING_CASH);
 
-    let ioc = OrderRequest { time_in_force: TimeInForce::Ioc, ..limit(Side::Buy, "AAPL", 1.0, 100.0) };
+    let ioc = OrderRequest { time_in_force: TimeInForce::Ioc, ..limit(Side::Buy, "AAPL", 0.5, 100.0) };
     assert_eq!(b.submit(&ioc, Some(200.0), t0()).unwrap().status, "CANCELED", "IOC never rests");
 
-    let day = b.submit(&limit(Side::Buy, "AAPL", 1.0, 100.0), Some(200.0), t0()).unwrap();
-    let gtc = OrderRequest { time_in_force: TimeInForce::Gtc, ..limit(Side::Buy, "AAPL", 1.0, 100.0) };
+    let day = b.submit(&limit(Side::Buy, "AAPL", 0.5, 100.0), Some(200.0), t0()).unwrap();
+    let gtc = OrderRequest { time_in_force: TimeInForce::Gtc, ..limit(Side::Buy, "AAPL", 0.4, 100.0) };
     let gtc = b.submit(&gtc, Some(200.0), t0()).unwrap();
     assert!(b.expire(t0() + Duration::hours(4)).is_empty(), "before the close");
     let ev = b.expire(t0() + Duration::hours(5));
@@ -202,14 +207,14 @@ fn cancel_ioc_and_day_expiry() {
 #[test]
 fn close_position_sells_everything_available() {
     let mut b = DemoBook::new(t0());
-    b.submit(&order(Side::Buy, "AMD", 12.5), Some(100.0), t0()).unwrap();
+    b.submit(&order(Side::Buy, "AMD", 0.5), Some(100.0), t0()).unwrap();
     let req = b.close_request("amd").unwrap();
-    assert_eq!((req.side, req.amount), (Side::Sell, Amount::Units(12.5)));
+    assert_eq!((req.side, req.amount), (Side::Sell, Amount::Units(0.5)));
     b.submit(&req, Some(101.0), t0()).unwrap();
     assert!(b.position("AMD").is_none());
     assert!(b.close_request("AMD").is_none());
-    // Buy $1250 (-$10 fee), Sell $1262.50 (-$10 fee) = net -$7.50
-    assert!(close(b.cash, STARTING_CASH - 7.5));
+    // Buy $50.00 (-$0.05 fee), Sell $50.50 (-$0.0505 fee) = net +$0.3995
+    assert!(close(b.cash, STARTING_CASH + 0.5 - 0.05 - 0.0505));
 }
 
 #[test]
@@ -221,8 +226,8 @@ fn persists_and_resets() {
     assert_eq!(fresh.cash, STARTING_CASH, "a missing file is a new account");
 
     let mut b = DemoBook::new(t0());
-    b.submit(&order(Side::Buy, "AAPL", 3.0), Some(200.0), t0()).unwrap();
-    b.submit(&limit(Side::Buy, "AAPL", 1.0, 150.0), Some(200.0), t0()).unwrap();
+    b.submit(&order(Side::Buy, "AAPL", 0.3), Some(200.0), t0()).unwrap();
+    b.submit(&limit(Side::Buy, "AAPL", 0.2, 150.0), Some(200.0), t0()).unwrap();
     b.save(&path).unwrap();
     let mut back = DemoBook::load(&path, t0()).unwrap();
     assert_eq!(back.cash, b.cash);
@@ -236,7 +241,7 @@ fn persists_and_resets() {
     assert_eq!(back.orders, b.orders);
     assert_eq!(back.activities, b.activities);
     // Ids keep counting after a reload.
-    let next = back.submit(&order(Side::Buy, "AAPL", 1.0), Some(200.0), t0()).unwrap();
+    let next = back.submit(&order(Side::Buy, "AAPL", 0.04), Some(200.0), t0()).unwrap();
     assert!(b.orders.iter().all(|o| o.id != next.id));
 
     back.reset(50_000.0, t0());
@@ -251,6 +256,7 @@ fn persists_and_resets() {
 #[test]
 fn history_is_bounded_but_keeps_open_orders() {
     let mut b = DemoBook::new(t0());
+    b.reset(10_000.0, t0());
     let open = b.submit(&limit(Side::Buy, "AAPL", 1.0, 1.0), Some(200.0), t0()).unwrap();
     for _ in 0..(demo::HISTORY + 20) {
         b.submit(&order(Side::Buy, "F", 1.0), Some(1.0), t0()).unwrap();
@@ -275,7 +281,7 @@ fn a_full_history_never_loses_the_order_just_placed() {
 #[test]
 fn late_quotes_never_fill_expired_day_orders() {
     let mut b = DemoBook::new(t0());
-    b.submit(&limit(Side::Buy, "AAPL", 10.0, 190.0), Some(200.0), t0()).unwrap();
+    b.submit(&limit(Side::Buy, "AAPL", 0.25, 190.0), Some(200.0), t0()).unwrap();
     let ev = b.on_price("AAPL", 185.0, t0() + Duration::days(1));
     assert!(matches!(&ev[..], [Event::Expired(_)]), "{ev:?}");
     assert_eq!((b.cash, b.held("AAPL")), (STARTING_CASH, 0.0));

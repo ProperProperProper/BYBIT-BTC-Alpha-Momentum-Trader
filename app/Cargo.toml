@@ -1,6 +1,6 @@
 [package]
 name = "asx-terminal"
-description = "ASX Alpha Momentum quantitative trading platform and execution engine"
+description = "US-QFEX Alpha Momentum quantitative trading platform and execution engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

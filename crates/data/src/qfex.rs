@@ -42,22 +42,34 @@ pub fn calculate_qfex_execution_fee(notional: f64, is_maker: bool) -> f64 {
 /// Normalizes an internal symbol (e.g. `"US.NVDA"`, `"NVDA"`, `"NVDA-USD"`, `"MRNA-USD US Equity"`)
 /// into a QFEX perpetual contract symbol (e.g. `"NVDA-USD"`, `"MRNA-USD"`).
 pub fn to_qfex_symbol(symbol: &str) -> String {
-    let trimmed = symbol
-        .trim()
-        .strip_suffix(" US Equity")
-        .or_else(|| symbol.trim().strip_suffix(" AU Equity"))
-        .or_else(|| symbol.trim().strip_suffix(" Equity"))
-        .unwrap_or(symbol.trim())
-        .trim();
-    let bare = trimmed
-        .strip_prefix("US.")
-        .or_else(|| trimmed.strip_prefix("AU."))
-        .unwrap_or(trimmed);
-    let bare = bare.strip_suffix(".AX").unwrap_or(bare);
+    let mut s = symbol.trim();
+    for suffix in [" US EQUITY", " AU EQUITY", " EQUITY"] {
+        if s.len() >= suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
+            s = s[..s.len() - suffix.len()].trim();
+            break;
+        }
+    }
+    let bare = if s.len() >= 3 && (s[..3].eq_ignore_ascii_case("US.") || s[..3].eq_ignore_ascii_case("AU.")) {
+        &s[3..]
+    } else {
+        s
+    };
+    let bare = if bare.len() >= 3 && bare[bare.len() - 3..].eq_ignore_ascii_case(".AX") {
+        &bare[..bare.len() - 3]
+    } else {
+        bare
+    };
     if bare.contains('-') {
         return bare.to_uppercase();
     }
     format!("{}-USD", bare.to_uppercase())
+}
+
+/// Extracts the clean US equity ticker from a QFEX or internal symbol
+/// (e.g. `"MRNA-USD"`, `"US.MRNA"`, `"MRNA US Equity"` -> `"MRNA"`).
+pub fn from_qfex_symbol(symbol: &str) -> String {
+    let qfex = to_qfex_symbol(symbol);
+    qfex.strip_suffix("-USD").unwrap_or(&qfex).to_string()
 }
 
 /// QFEX API credentials for authenticated endpoints.
@@ -78,7 +90,7 @@ impl QfexCredentials {
         {
             let pub_k = read_keychain("QFEX_API_KEY")?;
             let sec_k = read_keychain("QFEX_API_SECRET")?;
-            return Some(Self { public_key: pub_k, secret_key: sec_k });
+            Some(Self { public_key: pub_k, secret_key: sec_k })
         }
         #[cfg(not(target_os = "macos"))]
         None
@@ -132,12 +144,7 @@ impl QfexClient {
             .user_agent("US-QFEX-Alpha-Momentum-Trader/0.1")
             .build()
             .unwrap_or_else(|_| Client::new());
-        Self {
-            http,
-            base_url,
-            creds: QfexCredentials::from_env(),
-            books: Arc::new(RwLock::new(HashMap::new())),
-        }
+        Self { http, base_url, creds: QfexCredentials::from_env(), books: Arc::new(RwLock::new(HashMap::new())) }
     }
 
     pub fn base_url(&self) -> &str {
@@ -185,12 +192,29 @@ impl QfexClient {
     }
 
     /// Fetches OHLCV candles from QFEX REST API (`GET /candles/{symbol}`).
+    /// For 2m..9m (except native 5m), fetches 1MIN candles and resamples locally.
     pub async fn fetch_candles(&self, symbol: &str, interval: &str, limit: usize) -> Result<Vec<Bar>> {
         let qfex_sym = to_qfex_symbol(symbol);
         let url = format!("{}/candles/{}", self.base_url, qfex_sym);
-        let capped_limit = limit.min(QFEX_INITIAL_CANDLE_LIMIT).max(1) as i64;
+        let resample_tf: Option<tr_core::Timeframe> = match interval {
+            "2m" | "2MIN" => Some(tr_core::Timeframe::M2),
+            "3m" | "3MIN" => Some(tr_core::Timeframe::M3),
+            "4m" | "4MIN" => Some(tr_core::Timeframe::M4),
+            "6m" | "6MIN" => Some(tr_core::Timeframe::M6),
+            "7m" | "7MIN" => Some(tr_core::Timeframe::M7),
+            "8m" | "8MIN" => Some(tr_core::Timeframe::M8),
+            "9m" | "9MIN" => Some(tr_core::Timeframe::M9),
+            _ => None,
+        };
+        let raw_limit = if let Some(tf) = resample_tf {
+            (limit.saturating_mul(tf.minutes() as usize)).min(QFEX_INITIAL_CANDLE_LIMIT)
+        } else {
+            limit.min(QFEX_INITIAL_CANDLE_LIMIT)
+        };
+        let capped_limit = raw_limit.max(1) as i64;
         let (resolution, step_secs): (&str, i64) = match interval {
-            "1m" | "1MIN" => ("1MIN", 60),
+            "1m" | "1MIN" | "2m" | "2MIN" | "3m" | "3MIN" | "4m" | "4MIN" | "6m" | "6MIN" | "7m" | "7MIN" | "8m"
+            | "8MIN" | "9m" | "9MIN" => ("1MIN", 60),
             "5m" | "5MIN" => ("5MIN", 300),
             "15m" | "15MIN" => ("15MIN", 900),
             "4h" | "4HOUR" => ("4HOUR", 14_400),
@@ -206,11 +230,8 @@ impl QfexClient {
             ("fromISO", from_iso.as_str()),
             ("toISO", to_iso.as_str()),
         ]);
-        let resp = self
-            .apply_auth(req)?
-            .send()
-            .await
-            .with_context(|| format!("QFEX GET /candles failed for {qfex_sym}"))?;
+        let resp =
+            self.apply_auth(req)?.send().await.with_context(|| format!("QFEX GET /candles failed for {qfex_sym}"))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -222,11 +243,17 @@ impl QfexClient {
         let mut bars = parse_qfex_candles(&json);
         bars.sort_by_key(|b| b.ts);
         bars.dedup_by_key(|b| b.ts);
+        if let Some(tf) = resample_tf {
+            bars = tf.resample(&bars);
+            if bars.len() > limit {
+                bars.drain(..bars.len() - limit);
+            }
+        }
         Ok(bars)
     }
 
     /// Spawns a background WebSocket task to `wss://mds.qfex.com` subscribing to
-    /// `orderbook`, `bbo`, and `market_stats` for all given symbols.
+    /// `bbo`, `level2`, `market_stats`, and `trade` for all given symbols.
     pub fn start_mds_stream(&self, symbols: Vec<String>) {
         let qfex_syms: Vec<String> = symbols.into_iter().map(|s| to_qfex_symbol(&s)).collect();
         if qfex_syms.is_empty() {
@@ -236,7 +263,7 @@ impl QfexClient {
         tokio::spawn(async move {
             let sub_msg = serde_json::json!({
                 "type": "subscribe",
-                "channels": ["orderbook", "bbo", "market_stats", "trades"],
+                "channels": ["bbo", "level2", "market_stats", "trade"],
                 "symbols": qfex_syms,
             })
             .to_string();
@@ -247,21 +274,8 @@ impl QfexClient {
                         while let Some(Ok(msg)) = read.next().await {
                             if let Message::Text(txt) = msg
                                 && let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt)
-                                && let Some(sym) = v.get("symbol").or_else(|| v.get("ticker")).and_then(|s| s.as_str())
                             {
-                                let key = to_qfex_symbol(sym);
-                                let mut guard = books.write().await;
-                                let entry = guard.entry(key).or_default();
-                                if let Some(bids) = extract_book_levels(&v, "bids") {
-                                    entry.bids = bids;
-                                }
-                                if let Some(asks) = extract_book_levels(&v, "asks") {
-                                    entry.asks = asks;
-                                }
-                                if let Some(px) = extract_bbo_mid(&v) {
-                                    entry.mid = px;
-                                }
-                                entry.ts = chrono::Utc::now().timestamp();
+                                apply_mds_message(&books, &v).await;
                             }
                         }
                     }
@@ -287,9 +301,7 @@ impl QfexClient {
             return Ok(snap.mid);
         }
         let bars = self.fetch_candles(symbol, "1m", 2).await?;
-        bars.last()
-            .map(|b| b.close)
-            .context("QFEX /candles returned no bars for last price")
+        bars.last().map(|b| b.close).context("QFEX /candles returned no bars for last price")
     }
 
     /// Submits a paper/API order to QFEX with **strict zero leverage (1x)**.
@@ -340,11 +352,8 @@ impl QfexClient {
             "reduce_only": false,
         });
         let req = self.http.post(&url).json(&body);
-        let resp = self
-            .apply_auth(req)?
-            .send()
-            .await
-            .with_context(|| format!("QFEX POST /orders failed for {qfex_sym}"))?;
+        let resp =
+            self.apply_auth(req)?.send().await.with_context(|| format!("QFEX POST /orders failed for {qfex_sym}"))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -378,10 +387,8 @@ pub struct QfexOrderAck {
 
 #[cfg(target_os = "macos")]
 fn read_keychain(service: &str) -> Option<String> {
-    let out = std::process::Command::new("security")
-        .args(["find-generic-password", "-s", service, "-w"])
-        .output()
-        .ok()?;
+    let out =
+        std::process::Command::new("security").args(["find-generic-password", "-s", service, "-w"]).output().ok()?;
     if out.status.success() {
         let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !val.is_empty() {
@@ -442,6 +449,54 @@ fn parse_qfex_candles(json: &serde_json::Value) -> Vec<Bar> {
         .collect()
 }
 
+async fn apply_mds_message(books: &Arc<RwLock<HashMap<String, QfexBookSnapshot>>>, v: &serde_json::Value) {
+    let Some(sym) = v.get("symbol").or_else(|| v.get("ticker")).and_then(|s| s.as_str()) else {
+        return;
+    };
+    let key = to_qfex_symbol(sym);
+    let msg_type = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    let mut guard = books.write().await;
+    let entry = guard.entry(key).or_default();
+
+    let bids = extract_book_levels(v, "bid").or_else(|| extract_book_levels(v, "bids"));
+    let asks = extract_book_levels(v, "ask").or_else(|| extract_book_levels(v, "asks"));
+
+    // Preserve deep level2 book; only overwrite from level2 or if empty.
+    if let Some(b) = bids
+        && !b.is_empty()
+        && (msg_type == "level2" || entry.bids.is_empty())
+    {
+        entry.bids = b;
+    }
+    if let Some(a) = asks
+        && !a.is_empty()
+        && (msg_type == "level2" || entry.asks.is_empty())
+    {
+        entry.asks = a;
+    }
+    if msg_type == "market_stats"
+        && let Some(bbo) = v.get("bbos").and_then(|x| x.as_array()).and_then(|a| a.first())
+    {
+        if entry.bids.is_empty()
+            && let Some(b) = extract_book_levels(bbo, "bid")
+        {
+            entry.bids = b;
+        }
+        if entry.asks.is_empty()
+            && let Some(a) = extract_book_levels(bbo, "ask")
+        {
+            entry.asks = a;
+        }
+        if let Some(px) = extract_bbo_mid(bbo) {
+            entry.mid = px;
+        }
+    }
+    if let Some(px) = extract_bbo_mid(v) {
+        entry.mid = px;
+    }
+    entry.ts = chrono::Utc::now().timestamp();
+}
+
 fn extract_book_levels(json: &serde_json::Value, side: &str) -> Option<Vec<(f64, f64)>> {
     let arr = json.get(side)?.as_array()?;
     let mut levels = Vec::with_capacity(arr.len());
@@ -464,17 +519,35 @@ fn extract_book_levels(json: &serde_json::Value, side: &str) -> Option<Vec<(f64,
 }
 
 fn extract_bbo_mid(json: &serde_json::Value) -> Option<f64> {
-    if let Some(px) = json.get("mark_price").or_else(|| json.get("last")).and_then(as_f64) {
+    if let Some(px) = json
+        .get("mark_price")
+        .or_else(|| json.get("last"))
+        .or_else(|| json.get("price"))
+        .and_then(as_f64)
+        .filter(|&p| p > 0.0)
+    {
+        return Some(px);
+    }
+    if let Some(px) = json
+        .get("mark_prices")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|m| m.get("price"))
+        .and_then(as_f64)
+        .filter(|&p| p > 0.0)
+    {
         return Some(px);
     }
     let best_bid = json
-        .get("bids")
+        .get("bid")
+        .or_else(|| json.get("bids"))
         .and_then(|b| b.as_array())
         .and_then(|a| a.first())
         .and_then(|lvl| lvl.get(0).or_else(|| lvl.get("price")))
         .and_then(as_f64);
     let best_ask = json
-        .get("asks")
+        .get("ask")
+        .or_else(|| json.get("asks"))
         .and_then(|b| b.as_array())
         .and_then(|a| a.first())
         .and_then(|lvl| lvl.get(0).or_else(|| lvl.get("price")))
@@ -505,10 +578,8 @@ mod tests {
 
     #[test]
     fn hmac_signing_deterministic() {
-        let creds = QfexCredentials {
-            public_key: "qfex_pub_test".to_string(),
-            secret_key: "qfex_sec_test".to_string(),
-        };
+        let creds =
+            QfexCredentials { public_key: "qfex_pub_test".to_string(), secret_key: "qfex_sec_test".to_string() };
         let sig1 = creds.sign("abc123", 1700000000).unwrap();
         let sig2 = creds.sign("abc123", 1700000000).unwrap();
         assert_eq!(sig1, sig2);
@@ -534,5 +605,30 @@ mod tests {
         let asks = extract_book_levels(&payload, "asks").unwrap();
         assert_eq!(asks, vec![(101.0, 4.0), (102.0, 5.5)]);
         assert!(extract_book_levels(&payload, "missing").is_none());
+    }
+
+    #[tokio::test]
+    async fn mds_messages_populate_singular_bid_ask_and_preserve_level2_depth() {
+        let books = Arc::new(RwLock::new(HashMap::new()));
+        let level2 = serde_json::json!({
+            "type": "level2",
+            "symbol": "NVDA-USD",
+            "bid": [["151.67", "1.648"], ["151.66", "1.204"]],
+            "ask": [["151.68", "3.914"], ["151.69", "5.0"]]
+        });
+        apply_mds_message(&books, &level2).await;
+
+        let bbo = serde_json::json!({
+            "type": "bbo",
+            "symbol": "NVDA-USD",
+            "bid": [["151.70", "2.0"]],
+            "ask": [["151.72", "2.0"]]
+        });
+        apply_mds_message(&books, &bbo).await;
+
+        let guard = books.read().await;
+        let snap = guard.get("NVDA-USD").unwrap();
+        assert_eq!(snap.bids.len(), 2, "bbo must not wipe level2 depth");
+        assert!((snap.mid - 151.71).abs() < 1e-9);
     }
 }

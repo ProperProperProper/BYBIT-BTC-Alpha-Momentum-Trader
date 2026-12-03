@@ -25,7 +25,7 @@ fn get_repo_root() -> PathBuf {
 
 fn load_symbol_bars(symbol: &str, limit: usize) -> Vec<tr_core::Bar> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    let p = home.join("Library/Application Support/asx-terminal/bars.sqlite3");
+    let p = home.join("Library/Application Support/us-qfex-trader/bars.sqlite3");
     let sec = tr_data::security(symbol);
     if let Ok(c) = tr_data::cache::BarCache::open(&p) {
         let bars = c
@@ -108,10 +108,10 @@ fn test_reoptimize_all_strategies() {
         let old_config = load_symbol_strategy(&root, sym).ok();
         let old_baseline = if let Some(ref cfg) = old_config {
             let agg = aggregate_bars(&bars_1m, cfg.interval);
-            run_backtest(sym, cfg.interval, &agg, &cfg.params, 100_000.0, 0.95, 2.0, 0.0)
+            run_backtest(sym, cfg.interval, &agg, &cfg.params, tr_strategy::DEFAULT_TESTING_BALANCE, 0.95, 2.0, 0.0)
         } else {
             let agg = aggregate_bars(&bars_1m, 5);
-            run_backtest(sym, 5, &agg, &StrategyParams::default(), 100_000.0, 0.95, 2.0, 0.0)
+            run_backtest(sym, 5, &agg, &StrategyParams::default(), tr_strategy::DEFAULT_TESTING_BALANCE, 0.95, 2.0, 0.0)
         };
 
         println!("\n🔍 Optimizing {} (History: {} 1m bars)...", sym, bars_1m.len());
@@ -124,19 +124,19 @@ fn test_reoptimize_all_strategies() {
             old_baseline.total_trades
         );
 
-        // Precompute aggregated bars for intervals 1..=10
+        // Precompute aggregated bars for intervals 1..=9
         let agg_map: Vec<(usize, Vec<tr_core::Bar>)> =
-            (1..=10).map(|intv| (intv, aggregate_bars(&bars_1m, intv))).collect();
+            (1..=9).map(|intv| (intv, aggregate_bars(&bars_1m, intv))).collect();
 
-        // Stage 1: Sweep all 1m..10m intervals with base params to find top interval candidates
+        // Stage 1: Sweep all 1m..9m intervals with base params to find top interval candidates
         let mut interval_scores: Vec<(usize, f64)> = Vec::new();
         for &(intv, ref agg_bars) in &agg_map {
             let base_p = old_config.as_ref().map(|c| c.params.clone()).unwrap_or_default();
-            let res = run_backtest(sym, intv, agg_bars, &base_p, 100_000.0, 0.95, 2.0, 0.0);
+            let res = run_backtest(sym, intv, agg_bars, &base_p, tr_strategy::DEFAULT_TESTING_BALANCE, 0.95, 2.0, 0.0);
             interval_scores.push((intv, res.total_return_pct));
         }
         interval_scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        // Take top 4 intervals, plus intervals 3, 5, 7, 8, 9, 10
+        // Take top 4 intervals, plus intervals 3, 5, 7, 8, 9
         let mut candidate_intervals: Vec<usize> = interval_scores.iter().take(4).map(|x| x.0).collect();
         for &key_intv in &[3, 5, 7, 8, 9] {
             if !candidate_intervals.contains(&key_intv) {

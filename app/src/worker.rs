@@ -798,120 +798,49 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         Request::Portfolio(creds) => {
             let result = match creds {
                 None => {
-                    let client = tr_data::AsxClient::default();
-                    match client.fetch_paper_trading().await {
-                        Ok((funds, positions, orders)) => {
-                            let mut pf = tr_broker::Portfolio {
-                                fetched: Some(chrono::Utc::now()),
-                                demo: false,
-                                simulated: false,
-                                ..Default::default()
-                            };
-                            let acct = tr_broker::Account {
-                                id: funds.acc_id.clone(),
-                                name: "QFEX Paper Account".into(),
-                                number: funds.acc_id.clone(),
-                                institution: "QFEX Paper Engine".into(),
-                                currency: funds.currency.clone(),
-                                total: Some(funds.total_assets),
-                                cash: Some(funds.cash),
-                                buying_power: Some(funds.power),
-                                kind: "Paper".into(),
-                                status: "open".into(),
-                                is_paper: true,
-                                synced: Some(chrono::Utc::now()),
-                                connection_id: String::new(),
-                            };
-                            pf.accounts.push(acct);
-                            for p in positions {
-                                let sym = tr_broker::trading::clean_symbol(&p.symbol).unwrap_or(p.symbol);
-                                pf.positions.push(tr_broker::Position {
-                                    account_id: funds.acc_id.clone(),
-                                    symbol: sym,
-                                    description: p.name,
-                                    kind: tr_broker::InstrumentKind::Stock,
-                                    units: p.qty,
-                                    price: Some(p.price),
-                                    cost_basis: Some(p.cost_price),
-                                    multiplier: 1.0,
-                                    currency: "USD".into(),
-                                    cash_equivalent: false,
-                                    underlying: None,
-                                    market: None,
-                                });
-                            }
-                            for o in &orders {
-                                let sym =
-                                    tr_broker::trading::clean_symbol(&o.symbol).unwrap_or_else(|| o.symbol.clone());
-                                let action = if o.side == 1 { "BUY" } else { "SELL" };
-                                let status = match o.order_status {
-                                    11 => "EXECUTED",
-                                    12 => "PARTIAL",
-                                    14 | 21 => "CANCELED",
-                                    4 | 5 | 15 => "REJECTED",
-                                    _ => "PENDING",
-                                };
-                                let placed = if o.create_timestamp > 0 {
-                                    chrono::DateTime::from_timestamp(o.create_timestamp, 0)
-                                } else {
-                                    None
-                                };
-                                let updated = if o.update_timestamp > 0 {
-                                    chrono::DateTime::from_timestamp(o.update_timestamp, 0)
-                                } else {
-                                    placed
-                                };
-                                pf.orders.push(tr_broker::Order {
-                                    account_id: funds.acc_id.clone(),
-                                    id: o.order_id.clone(),
-                                    symbol: sym.clone(),
-                                    description: o.name.clone(),
-                                    kind: tr_broker::InstrumentKind::Stock,
-                                    action: action.into(),
-                                    status: status.into(),
-                                    order_type: "LIMIT".into(),
-                                    time_in_force: "DAY".into(),
-                                    quantity: Some(o.qty),
-                                    filled: Some(o.fill_qty),
-                                    limit_price: Some(o.price),
-                                    stop_price: None,
-                                    execution_price: if o.fill_avg_price > 0.0 { Some(o.fill_avg_price) } else { None },
-                                    placed,
-                                    updated,
-                                    underlying: None,
-                                    market: None,
-                                });
-                                if o.fill_qty > 0.0 {
-                                    pf.activities.push(tr_broker::Activity {
-                                        account_id: funds.acc_id.clone(),
-                                        id: format!("fill-{}", o.order_id),
-                                        kind: action.into(),
-                                        symbol: Some(sym),
-                                        description: format!(
-                                            "{} {}",
-                                            if o.side == 1 { "Bought" } else { "Sold" },
-                                            o.name
-                                        ),
-                                        units: Some(o.fill_qty),
-                                        price: Some(if o.fill_avg_price > 0.0 { o.fill_avg_price } else { o.price }),
-                                        amount: Some(
-                                            o.fill_qty
-                                                * (if o.fill_avg_price > 0.0 { o.fill_avg_price } else { o.price }),
-                                        ),
-                                        fee: Some(0.0),
-                                        currency: "USD".into(),
-                                        trade_date: updated,
-                                        settlement_date: updated,
-                                        market: None,
-                                    });
-                                }
-                            }
-                            Ok(pf)
-                        }
-                        Err(e) => Err(anyhow::anyhow!(
-                            "Failed to fetch live paper portfolio: {e:#}. Synthetic sample fallback is disabled."
-                        )),
+                    let bot = tr_strategy::PaperTradingBot::new(data_dir());
+                    let pos_val: f64 = bot.positions.values().map(|p| p.qty * p.peak_price.max(p.entry_price)).sum();
+                    let cash = bot.paper_balance;
+                    let total = cash + pos_val;
+                    let mut pf = tr_broker::Portfolio {
+                        fetched: Some(chrono::Utc::now()),
+                        demo: false,
+                        simulated: false,
+                        ..Default::default()
+                    };
+                    let acct = tr_broker::Account {
+                        id: "qfex-paper-01".into(),
+                        name: "QFEX Paper Account".into(),
+                        number: "qfex-paper-01".into(),
+                        institution: "QFEX Paper Engine".into(),
+                        currency: "USD".into(),
+                        total: Some(total),
+                        cash: Some(cash),
+                        buying_power: Some(cash),
+                        kind: "Paper".into(),
+                        status: "open".into(),
+                        is_paper: true,
+                        synced: Some(chrono::Utc::now()),
+                        connection_id: String::new(),
+                    };
+                    pf.accounts.push(acct);
+                    for p in bot.positions.values() {
+                        pf.positions.push(tr_broker::Position {
+                            account_id: "qfex-paper-01".into(),
+                            symbol: p.symbol.clone(),
+                            description: format!("{} (QFEX 24x7)", p.symbol),
+                            kind: tr_broker::InstrumentKind::Stock,
+                            units: p.qty,
+                            price: Some(p.peak_price.max(p.entry_price)),
+                            cost_basis: Some(p.entry_price),
+                            multiplier: 1.0,
+                            currency: "USD".into(),
+                            cash_equivalent: false,
+                            underlying: None,
+                            market: None,
+                        });
                     }
+                    Ok(pf)
                 }
                 Some(c) => match tr_broker::BrokerClient::new(c) {
                     Ok(client) => client.portfolio().await,
@@ -971,9 +900,39 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             crate::wallet_worker::handle(r, move |resp| out.send(Response::Hl(Box::new(resp)))).await
         }
         Request::SyncPaperTrading => {
-            let client = tr_data::AsxClient::default();
-            let res = client.fetch_paper_trading().await.map_err(|e| format!("{e:#}"));
-            s.send(Response::PaperTradingSynced(res));
+            let state_file = data_dir().join("paper_trader_state.json");
+            if state_file.exists() {
+                let bot = tr_strategy::PaperTradingBot::new(data_dir());
+                let pos_val: f64 = bot.positions.values().map(|p| p.qty * p.peak_price.max(p.entry_price)).sum();
+                let funds = tr_data::PaperFunds {
+                    acc_id: "qfex-paper-01".to_string(),
+                    trd_env: 0,
+                    total_assets: bot.paper_balance + pos_val,
+                    cash: bot.paper_balance,
+                    power: bot.paper_balance,
+                    market_val: pos_val,
+                    currency: "USD".to_string(),
+                };
+                let positions: Vec<tr_data::PaperPosition> = bot
+                    .positions
+                    .values()
+                    .map(|p| {
+                        let px = p.peak_price.max(p.entry_price);
+                        tr_data::PaperPosition {
+                            position_id: format!("qfex-pos-{}", p.symbol),
+                            symbol: p.symbol.clone(),
+                            name: p.symbol.clone(),
+                            qty: p.qty,
+                            can_sell_qty: p.qty,
+                            price: px,
+                            cost_price: p.entry_price,
+                            val: p.qty * px,
+                            pl_val: (px - p.entry_price) * p.qty,
+                        }
+                    })
+                    .collect();
+                s.send(Response::PaperTradingSynced(Ok((funds, positions, Vec::new()))));
+            }
         }
     }
 }

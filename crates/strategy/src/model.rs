@@ -47,18 +47,12 @@ impl MarketSessionPhase {
 
     pub fn description(&self) -> &'static str {
         match self {
-            Self::IdleOffSession => {
-                "Idle outside market hours (17:00–09:00 Sydney time / AEST & weekends). Sleeping; zero network/CPU load."
-            }
-            Self::WakingPreSession => {
-                "Wakes 1 hour before session open (09:00–10:00 Sydney time / AEST). Ingesting pre-market quotes & calculating grid levels. Flat position enforced."
-            }
+            Self::IdleOffSession => "Off-session idle state.",
+            Self::WakingPreSession => "Pre-session warm-up: ingesting quotes & calculating grid levels.",
             Self::OpenSessionActive => {
-                "Regular ASX market session active (10:00–16:00 Sydney time / AEST). Full algorithmic execution & risk tracking."
+                "QFEX 24x7 US Equity market session active (1.0x zero leverage, 1m–9m intervals). Full algorithmic execution & risk tracking."
             }
-            Self::PostSessionWindDown => {
-                "Post-session wind-down (16:00–17:00 Sydney time / AEST). Exiting open positions; goes completely idle at 17:00 Sydney time."
-            }
+            Self::PostSessionWindDown => "Post-session wind-down state.",
         }
     }
 
@@ -87,7 +81,7 @@ fn default_take_profit() -> f64 {
     0.0274
 }
 fn default_active_symbol() -> String {
-    "AU.CSL".to_string()
+    "MRNA-USD".to_string()
 }
 fn default_mode() -> String {
     "SIMULATE".to_string()
@@ -102,7 +96,7 @@ fn default_max_cpu() -> f64 {
     78.0
 }
 fn default_interval() -> usize {
-    60
+    5
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,8 +129,8 @@ impl Default for StrategyParams {
             entry_mode: EntryMode::AnyGridCross,
             exit_mode: ExitMode::AnyGridCrossDown,
             open_delay_minutes: default_open_delay(),
-            stop_loss_pct: default_stop_loss(),
-            take_profit_pct: default_take_profit(),
+            stop_loss_pct: 0.02,
+            take_profit_pct: 0.03,
             trailing_activation_pct: 0.0,
             trailing_stop_pct: 0.0,
         }
@@ -166,11 +160,19 @@ pub struct TradingSystemConfig {
 impl Default for TradingSystemConfig {
     fn default() -> Self {
         Self {
-            active_symbol: "AU.CSL".to_string(),
-            active_symbols: vec!["AU.CSL".into(), "AU.MQG".into(), "AU.WBC".into()],
-            market: "AU".to_string(),
+            active_symbol: "MRNA-USD".to_string(),
+            active_symbols: vec![
+                "MRNA-USD".into(),
+                "ANT-USD".into(),
+                "NVDA-USD".into(),
+                "MU-USD".into(),
+                "SNDK-USD".into(),
+                "OMH-USD".into(),
+                "APP-USD".into(),
+            ],
+            market: "QFEX".to_string(),
             minute_intervals: vec![1, 2, 3, 4, 5, 6, 7, 8, 9],
-            mode: "SIMULATE".to_string(),
+            mode: "PAPER".to_string(),
             portfolio_allocation: 0.95,
             research_workers: 2,
             max_cpu_percent: 78.0,
@@ -298,26 +300,24 @@ pub struct SignalAlert {
     pub reason: String,
 }
 
-/// AustralianSuper MemberDirect superannuation portfolio constants:
-/// Starting balance in MemberDirect is $200,000 AUD divided according to AustralianSuper MemberDirect rules:
-/// - MemberDirect Cash Account (80% ceiling): $200,000 AUD
-/// - Total Super Balance ($200k / 0.80): $250,000 AUD
-/// - Core Super Pooled Option (20% mandatory floor): $50,000 AUD
-/// - Minimum MemberDirect Cash Buffer: $400 AUD ($199,600 AUD active)
-/// - Per Individual Stock / LIC Sizing Cap: 20% of total super balance = $50,000 AUD
-pub const DEFAULT_MEMBER_DIRECT_BALANCE: f64 = tr_core::STARTING_MEMBER_DIRECT_AUD;
-pub const DEFAULT_SUPER_BALANCE: f64 = tr_core::STARTING_SUPER_BALANCE_AUD;
-pub const DEFAULT_CORE_SUPER_BALANCE: f64 = tr_core::STARTING_CORE_SUPER_AUD;
-pub const DEFAULT_TESTING_BALANCE: f64 = tr_core::STARTING_PER_STOCK_ALLOCATION_AUD;
+/// US-QFEX 24x7 zero-leverage paper portfolio constants ($100.00 USD starting balance).
+pub const DEFAULT_MEMBER_DIRECT_BALANCE: f64 = 100.0;
+pub const DEFAULT_SUPER_BALANCE: f64 = 100.0;
+pub const DEFAULT_CORE_SUPER_BALANCE: f64 = 0.0;
+pub const DEFAULT_TESTING_BALANCE: f64 = 100.0;
 
-/// Returns promoted backtest statistics for a symbol:
-/// (interval, return_pct, win_rate, profit_factor, total_trades, cumulative_pnl)
+/// Returns configured interval & summary statistics for a US-QFEX watchlist symbol:
+/// (interval_min, return_pct, win_rate, profit_factor, total_trades, cumulative_pnl_usd)
 pub fn symbol_promoted_stats(ticker: &str) -> (usize, f64, f64, f64, usize, f64) {
-    let clean = ticker.trim().trim_start_matches("AU.").trim_start_matches("US.").trim_end_matches(".AX");
-    match clean {
-        "CSL" => (360, 61.08, 100.0, 99.90, 10, 30_542.43),
-        "MQG" => (360, 26.03, 100.0, 99.90, 8, 13_014.09),
-        "WBC" => (360, 15.80, 85.7, 5.28, 7, 7_901.55),
-        _ => (360, 0.0, 0.0, 0.0, 0, 0.0),
+    let clean = tr_data::from_qfex_symbol(ticker);
+    match clean.as_str() {
+        "MRNA" => (9, 0.0, 0.0, 0.0, 0, 0.0),
+        "ANT" => (7, 0.0, 0.0, 0.0, 0, 0.0),
+        "NVDA" => (5, 0.0, 0.0, 0.0, 0, 0.0),
+        "MU" => (7, 0.0, 0.0, 0.0, 0, 0.0),
+        "SNDK" => (7, 0.0, 0.0, 0.0, 0, 0.0),
+        "OMH" => (1, 0.0, 0.0, 0.0, 0, 0.0),
+        "APP" => (7, 0.0, 0.0, 0.0, 0, 0.0),
+        _ => (5, 0.0, 0.0, 0.0, 0, 0.0),
     }
 }

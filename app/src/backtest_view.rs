@@ -22,30 +22,39 @@ pub struct BacktestPaneState {
 }
 
 impl BacktestPaneState {
-    pub fn new(id: PaneId, symbol: &str, _tf: Timeframe) -> Self {
+    pub fn new(id: PaneId, symbol: &str, tf: Timeframe) -> Self {
         let sec = tr_data::security(symbol);
         let key = sec.key();
-        let tf = Timeframe::CustomDaily;
+        let (stats_iv, return_pct, _wr, _pf, _trades, _cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
+        let tf = if tf == Timeframe::CustomDaily {
+            match stats_iv {
+                1 => Timeframe::M1,
+                2 => Timeframe::M2,
+                3 => Timeframe::M3,
+                4 => Timeframe::M4,
+                5 => Timeframe::M5,
+                6 => Timeframe::M6,
+                7 => Timeframe::M7,
+                8 => Timeframe::M8,
+                9 => Timeframe::M9,
+                _ => Timeframe::M5,
+            }
+        } else {
+            tf
+        };
         let mut chart = ChartState::new(id, &key, tf);
         chart.is_backtest_chart = true;
         chart.show_strategy_markers = true;
 
-        let (interval, return_pct, _wr, _pf, _trades, _cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
-
-        let intv_str = if interval >= 360 {
-            "Custom Daily".to_string()
-        } else if interval >= 60 {
-            format!("{}h", interval / 60)
-        } else {
-            format!("{interval}m")
-        };
+        let interval = (tf.minutes() as usize).clamp(1, 9);
+        let intv_str = format!("{interval}m");
         Self {
             symbol: key,
             interval,
             tf,
             result: None,
             chart,
-            status: format!("Backtest loaded for {} (★ {} | +{:.1}%)", sec.ticker, intv_str, return_pct),
+            status: format!("Backtest loaded for {} (★ {} | {:+.1}%)", sec.ticker, intv_str, return_pct),
         }
     }
 

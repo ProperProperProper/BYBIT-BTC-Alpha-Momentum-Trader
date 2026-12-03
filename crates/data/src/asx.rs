@@ -493,7 +493,7 @@ impl AsxClient {
                 let s = item.get("s").and_then(|v| v.as_str()).unwrap_or("");
                 let code = s.strip_prefix("ASX:").unwrap_or(s);
                 if let Some(arr) = item.get("d").and_then(|v| v.as_array()) {
-                    let last = arr.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let last = arr.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
                     let change = arr.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
                     let volume = arr.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
                     let high = arr.get(3).and_then(|v| v.as_f64()).unwrap_or(last);
@@ -523,10 +523,10 @@ impl AsxClient {
         let resp = loop {
             attempts += 1;
             let resp = self.http_client.get(&url).header("User-Agent", "Mozilla/5.0").send().await;
-            if let Ok(ref r) = resp {
-                if r.status().is_success() {
-                    break resp?;
-                }
+            if let Ok(ref r) = resp
+                && r.status().is_success()
+            {
+                break resp?;
             }
             if attempts >= 3 {
                 break resp?;
@@ -563,10 +563,10 @@ impl AsxClient {
         let resp = loop {
             attempts += 1;
             let resp = self.http_client.get(&url).header("User-Agent", "Mozilla/5.0").send().await;
-            if let Ok(ref r) = resp {
-                if r.status().is_success() {
-                    break resp?;
-                }
+            if let Ok(ref r) = resp
+                && r.status().is_success()
+            {
+                break resp?;
             }
             if attempts >= 3 {
                 break resp?;
@@ -618,10 +618,10 @@ impl AsxClient {
         let resp = loop {
             attempts += 1;
             let resp = self.http_client.get(&url).header("User-Agent", "Mozilla/5.0").send().await;
-            if let Ok(ref r) = resp {
-                if r.status().is_success() {
-                    break resp?;
-                }
+            if let Ok(ref r) = resp
+                && r.status().is_success()
+            {
+                break resp?;
             }
             if attempts >= 3 {
                 break resp?;

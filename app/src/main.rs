@@ -1,5 +1,5 @@
 //! Terminal: an automated, strategy-driven, and AI-driven quantitative trading platform
-//! and autonomous execution engine with GPU charts and institutional ASX quantitative trading.
+//! and autonomous execution engine with GPU charts and 24x7 US-QFEX quantitative trading.
 
 mod anim;
 mod app;
@@ -106,7 +106,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "asx-terminal",
+        "us-qfex-trader",
         options,
         Box::new(move |cc| Ok(Box::new(create_app(cc, tr_data::from_env(), u32::from(msaa), t0)?))),
     )

@@ -3,28 +3,10 @@ use crate::model::{BacktestResult, EntryMode, ExitMode, PromotionGate, StrategyP
 use rand::Rng;
 use tr_core::Bar;
 
-/// Aggregates 1-minute or hourly bars into higher minute interval bars or Custom Daily bars.
+/// Aggregates 1-minute bars into higher minute-interval bars (e.g. `1m..=9m`, `60m`).
 pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     if bars_1m.is_empty() {
         return Vec::new();
-    }
-    if interval_minutes >= 360 {
-        let c_bars: Vec<tr_core::Bar> = bars_1m
-            .iter()
-            .map(|b| tr_core::Bar {
-                ts: b.ts,
-                open: b.open,
-                high: b.high,
-                low: b.low,
-                close: b.close,
-                volume: b.volume,
-            })
-            .collect();
-        let cd = tr_core::aggregate_custom_daily(&c_bars);
-        return cd
-            .into_iter()
-            .map(|b| Bar { ts: b.ts, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })
-            .collect();
     }
     if interval_minutes <= 1 {
         return bars_1m.to_vec();
@@ -114,32 +96,7 @@ pub fn run_interval_sweep(
 
                 let mut partial = Vec::new();
                 for &interval in &group {
-                    let aggregated = if interval >= 360 {
-                        let c_bars: Vec<tr_core::Bar> = bars_1m
-                            .iter()
-                            .map(|b| tr_core::Bar {
-                                ts: b.ts,
-                                open: b.open,
-                                high: b.high,
-                                low: b.low,
-                                close: b.close,
-                                volume: b.volume,
-                            })
-                            .collect();
-                        let cd = tr_core::aggregate_custom_daily(&c_bars);
-                        cd.into_iter()
-                            .map(|b| Bar {
-                                ts: b.ts,
-                                open: b.open,
-                                high: b.high,
-                                low: b.low,
-                                close: b.close,
-                                volume: b.volume,
-                            })
-                            .collect()
-                    } else {
-                        aggregate_bars(bars_1m, interval)
-                    };
+                    let aggregated = aggregate_bars(bars_1m, interval);
                     let res = run_backtest(symbol, interval, &aggregated, params, capital, 0.95, 2.0, 0.0);
                     partial.push(res);
                     crate::governor::pace_for_cooling(thermal);
@@ -316,15 +273,6 @@ pub fn evaluate_promotion_gate(
                 "insufficient trades ({} < {}; minimum {} trades required over evaluation period)",
                 candidate.total_trades, MIN_PROMOTION_TRADES, MIN_PROMOTION_TRADES
             ),
-            beats_baseline: false,
-        };
-    }
-
-    // Alpha Strategy Win Rate Gate: If evaluating ASX symbols, strictly require >=80% Win Rate
-    if candidate.symbol.starts_with("AU.") && candidate.win_rate < 80.0 {
-        return PromotionGate {
-            allowed: false,
-            reason: format!("win rate below Alpha Strategy 80% requirement ({:.1}% < 80.0%)", candidate.win_rate),
             beats_baseline: false,
         };
     }

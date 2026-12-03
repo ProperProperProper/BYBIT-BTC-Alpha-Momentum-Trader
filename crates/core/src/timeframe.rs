@@ -1,16 +1,14 @@
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 
 use crate::Bar;
 
-/// Chart intervals supported: Custom Daily (primary) and 1-Hour.
+/// Chart intervals supported: 1m–9m primary intervals, plus 1h and Custom Daily.
+/// Note: `M1..=M9` MUST remain variants 0..=8 to keep wire serialization tags stable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub enum Timeframe {
-    CustomDaily,
-    H1,
     #[default]
     M1,
     M2,
@@ -21,6 +19,8 @@ pub enum Timeframe {
     M7,
     M8,
     M9,
+    H1,
+    CustomDaily,
 }
 
 impl Timeframe {
@@ -74,10 +74,7 @@ impl Timeframe {
     }
 
     pub fn is_intraday(self) -> bool {
-        match self {
-            Timeframe::CustomDaily => false,
-            _ => true,
-        }
+        !matches!(self, Timeframe::CustomDaily)
     }
 
     /// Start of the bucket containing `ts` (in UTC seconds).
@@ -92,15 +89,7 @@ impl Timeframe {
                 }
                 ts.div_euclid(self.seconds()) * self.seconds()
             }
-            Timeframe::H1 => {
-                if let Some(syd) = crate::bar::utc_to_sydney_time(ts) {
-                    let hour = syd.hour();
-                    if let Some(dt) = syd.date_naive().and_hms_opt(hour, 0, 0) {
-                        return dt.and_utc().timestamp() - syd.offset().local_minus_utc() as i64;
-                    }
-                }
-                ts.div_euclid(self.seconds()) * self.seconds()
-            }
+            Timeframe::H1 => ts.div_euclid(self.seconds()) * self.seconds(),
             _ => ts.div_euclid(self.seconds()) * self.seconds(),
         }
     }
@@ -109,9 +98,6 @@ impl Timeframe {
     pub fn resample(self, bars: &[Bar]) -> Vec<Bar> {
         if self == Timeframe::CustomDaily {
             return crate::bar::aggregate_custom_daily(bars);
-        }
-        if self == Timeframe::H1 {
-            return crate::bar::group_candles_by_date(bars);
         }
         if self == Timeframe::M1 {
             return bars.to_vec();

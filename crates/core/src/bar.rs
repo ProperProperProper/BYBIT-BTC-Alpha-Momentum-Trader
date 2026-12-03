@@ -272,14 +272,14 @@ pub fn group_candles_by_date(bars: &[Bar]) -> Vec<Bar> {
         let offset = syd.offset();
         let bucket_utc = bucket_dt.and_utc().timestamp() - offset.local_minus_utc() as i64;
 
-        if let Some(last) = out.last_mut() {
-            if last.ts == bucket_utc {
-                last.high = last.high.max(b.high);
-                last.low = last.low.min(b.low);
-                last.close = b.close;
-                last.volume += b.volume;
-                continue;
-            }
+        if let Some(last) = out.last_mut()
+            && last.ts == bucket_utc
+        {
+            last.high = last.high.max(b.high);
+            last.low = last.low.min(b.low);
+            last.close = b.close;
+            last.volume += b.volume;
+            continue;
         }
 
         out.push(Bar { ts: bucket_utc, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume });
@@ -330,7 +330,7 @@ pub fn aggregate_custom_daily(bars: &[Bar]) -> Vec<Bar> {
             .filter(|b| {
                 if let Some(syd) = utc_to_sydney_time(b.ts) {
                     let hour = syd.hour();
-                    hour >= 10 && hour <= 15
+                    (10..=15).contains(&hour)
                 } else {
                     false
                 }
@@ -462,38 +462,38 @@ impl Series {
     /// Bars older than the whole series are ignored; paging loads those. Returns true if the
     /// series changed.
     pub fn apply_live_for(tf: Timeframe, bars: &mut Vec<Bar>, live: Bar) -> bool {
-        if tf == Timeframe::CustomDaily && live.ts > 946684800 {
-            if let Some(syd_live) = utc_to_sydney_time(live.ts) {
-                // 1. Deliberately exclude weekend and public holiday prints:
-                // Never absorbed into Friday's close, and next day never absorbs them.
-                if !is_asx_trading_day(syd_live.date_naive()) {
-                    return false;
-                }
+        if tf == Timeframe::CustomDaily
+            && live.ts > 946684800
+            && let Some(syd_live) = utc_to_sydney_time(live.ts)
+        {
+            // 1. Deliberately exclude weekend and public holiday prints:
+            // Never absorbed into Friday's close, and next day never absorbs them.
+            if !is_asx_trading_day(syd_live.date_naive()) {
+                return false;
+            }
 
-                // 2. Deliberately exclude pre-10:00 prints and post-16:00 closing auction prints:
-                // Due to data delays, the closing candle is never available during that day's session
-                // for placing an order; Friday close candle must NEVER absorb delayed prints,
-                // and the next day must NEVER absorb them.
-                if syd_live.hour() < 10 || syd_live.hour() >= 16 {
-                    return false;
-                }
+            // 2. Deliberately exclude pre-10:00 prints and post-16:00 closing auction prints:
+            // Due to data delays, the closing candle is never available during that day's session
+            // for placing an order; Friday close candle must NEVER absorb delayed prints,
+            // and the next day must NEVER absorb them.
+            if syd_live.hour() < 10 || syd_live.hour() >= 16 {
+                return false;
+            }
 
-                // 3. Intraday quote updates for the current session:
-                if let Some(last) = bars.last_mut() {
-                    if let Some(syd_last) = utc_to_sydney_time(last.ts) {
-                        if syd_last.date_naive() == syd_live.date_naive() {
-                            // Custom Daily candle (opened at 10:00 AM Sydney):
-                            // Intraday ticks between 10:00 and 15:59 update the custom daily candle
-                            if syd_last.hour() == 10 && syd_live.hour() >= 10 && syd_live.hour() <= 15 {
-                                let before = *last;
-                                last.high = last.high.max(live.high);
-                                last.low = last.low.min(live.low);
-                                last.close = live.close;
-                                last.volume = last.volume.max(live.volume);
-                                return *last != before;
-                            }
-                        }
-                    }
+            // 3. Intraday quote updates for the current session:
+            if let Some(last) = bars.last_mut()
+                && let Some(syd_last) = utc_to_sydney_time(last.ts)
+                && syd_last.date_naive() == syd_live.date_naive()
+            {
+                // Custom Daily candle (opened at 10:00 AM Sydney):
+                // Intraday ticks between 10:00 and 15:59 update the custom daily candle
+                if syd_last.hour() == 10 && syd_live.hour() >= 10 && syd_live.hour() <= 15 {
+                    let before = *last;
+                    last.high = last.high.max(live.high);
+                    last.low = last.low.min(live.low);
+                    last.close = live.close;
+                    last.volume = last.volume.max(live.volume);
+                    return *last != before;
                 }
             }
         }

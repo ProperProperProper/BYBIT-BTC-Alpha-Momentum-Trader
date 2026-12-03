@@ -3,15 +3,10 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Converts an internal symbol (e.g. `"US.NVDA"` or `"NVDA"`) to a US/QFEX ticker (`"NVDA"`).
-pub fn to_asx_ticker(symbol: &str) -> String {
-    if let Some(code) = symbol.strip_prefix("US.") {
-        code.to_string()
-    } else if let Some(code) = symbol.strip_prefix("AU.") {
-        format!("{code}.AX")
-    } else {
-        symbol.to_string()
-    }
+/// Converts an internal symbol (e.g. `"MRNA-USD"`, `"US.NVDA"`, `"NVDA US Equity"`, `"NVDA"`)
+/// to a clean US stock ticker (`"MRNA"`, `"NVDA"`).
+pub fn to_us_ticker(symbol: &str) -> String {
+    tr_data::from_qfex_symbol(symbol)
 }
 
 /// OpenAI-compatible LLM backend for the native multi-agent pipeline.
@@ -24,22 +19,21 @@ pub struct AgentLlmConfig {
 }
 
 fn read_nvidia_api_key() -> Option<String> {
-    if let Ok(key) = std::env::var("NVIDIA_API_KEY") {
-        if !key.trim().is_empty() {
-            return Some(key.trim().to_string());
-        }
+    if let Ok(key) = std::env::var("NVIDIA_API_KEY")
+        && !key.trim().is_empty()
+    {
+        return Some(key.trim().to_string());
     }
     #[cfg(target_os = "macos")]
     {
         for service in ["NVIDIA_API_KEY", "nvidia-api-key", "multi-model-ai-gateway"] {
             if let Ok(out) =
                 std::process::Command::new("security").args(["find-generic-password", "-s", service, "-w"]).output()
+                && out.status.success()
             {
-                if out.status.success() {
-                    let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !key.is_empty() {
-                        return Some(key);
-                    }
+                let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !key.is_empty() {
+                    return Some(key);
                 }
             }
         }
@@ -113,7 +107,7 @@ pub fn fetch_yahoo_headlines(ticker: &str, max_items: usize) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let url = format!("https://feeds.finance.yahoo.com/rss/2.0/headline?s={ticker}&region=AU&lang=en-AU");
+    let url = format!("https://feeds.finance.yahoo.com/rss/2.0/headline?s={ticker}&region=US&lang=en-US");
     let Ok(resp) = client.get(&url).send() else {
         return Vec::new();
     };
@@ -221,7 +215,8 @@ pub fn run_native_agents_with_dir(
     cfg: &AgentLlmConfig,
     memory_dir: Option<&Path>,
 ) -> Result<AgentReport, String> {
-    let ticker = to_asx_ticker(symbol);
+    let ticker = to_us_ticker(symbol);
+    let qfex_sym = tr_data::to_qfex_symbol(symbol);
     let price_summary = fetch_yahoo_price_summary(&ticker).unwrap_or_else(|| "Live price unavailable".to_string());
     let headlines = fetch_yahoo_headlines(&ticker, 5);
     let news_block = if headlines.is_empty() {
@@ -229,7 +224,7 @@ pub fn run_native_agents_with_dir(
     } else {
         headlines.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n")
     };
-    let past = load_agent_memory(memory_dir, &ticker);
+    let past = load_agent_memory(memory_dir, &qfex_sym);
     let memory_block = if past.is_empty() {
         "None".to_string()
     } else {
@@ -241,46 +236,46 @@ pub fn run_native_agents_with_dir(
 
     let technical = chat_completion(
         cfg,
-        "You are an ASX DRBT-Grid Technical Analyst. Evaluate Donchian range-breakout momentum, quartile grid levels, and session timing.",
-        &format!("Ticker: {ticker}\nContext:\n{full_context}"),
+        "You are a US Equity / QFEX 24x7 DRBT-Grid Technical Analyst. Evaluate Donchian range-breakout momentum, quartile grid levels, and 1m–9m execution timing.",
+        &format!("Symbol: {qfex_sym} (US: {ticker})\nContext:\n{full_context}"),
     )?;
 
     let bull_case = chat_completion(
         cfg,
         "You are a Bullish DRBT-Grid Researcher. Give the strongest 3-bullet case for a range-breakout continuation.",
-        &format!("Ticker: {ticker}\nTechnicals:\n{technical}\nContext:\n{full_context}"),
+        &format!("Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{full_context}"),
     )?;
 
     let bear_case = chat_completion(
         cfg,
         "You are a Bearish DRBT-Grid Researcher. Give the strongest 3-bullet case for a false breakout or top-breakdown.",
-        &format!("Ticker: {ticker}\nTechnicals:\n{technical}\nContext:\n{full_context}"),
+        &format!("Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{full_context}"),
     )?;
 
     let risk_review = chat_completion(
         cfg,
-        "You are a DRBT-Grid Risk Manager. Evaluate the configured SL, TP, trailing stop, and ASX liquidity risk.",
-        &format!("Ticker: {ticker}\nBull:\n{bull_case}\nBear:\n{bear_case}\nContext:\n{full_context}"),
+        "You are a DRBT-Grid Risk Manager. Evaluate the configured SL, TP, trailing stop, and US equity / QFEX 24x7 zero-leverage liquidity and fee (10 bps taker) risk.",
+        &format!("Symbol: {qfex_sym} (US: {ticker})\nBull:\n{bull_case}\nBear:\n{bear_case}\nContext:\n{full_context}"),
     )?;
 
     let decision = chat_completion(
         cfg,
         "You are a DRBT-Grid Portfolio Manager. Output a clear BUY, SELL, or HOLD call aligned with the grid parameters and a 2-sentence rationale.",
         &format!(
-            "Ticker: {ticker}\nTechnical:\n{technical}\nBull:\n{bull_case}\nBear:\n{bear_case}\nRisk:\n{risk_review}"
+            "Symbol: {qfex_sym} (US: {ticker})\nTechnical:\n{technical}\nBull:\n{bull_case}\nBear:\n{bear_case}\nRisk:\n{risk_review}"
         ),
     )?;
 
     save_agent_memory(
         memory_dir,
         AgentMemoryEntry {
-            ticker: ticker.clone(),
+            ticker: qfex_sym.clone(),
             timestamp: chrono::Utc::now().to_rfc3339(),
             decision: decision.clone(),
         },
     );
 
-    let report = AgentReport { ticker, technical, bull_case, bear_case, risk_review, decision };
+    let report = AgentReport { ticker: qfex_sym, technical, bull_case, bear_case, risk_review, decision };
     spawn_stealth_observer(&report, &cfg.model, memory_dir);
     Ok(report)
 }
@@ -360,10 +355,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn converts_au_symbol_to_ax_ticker() {
-        assert_eq!(to_asx_ticker("US.NVDA"), "NVDA");
-        assert_eq!(to_asx_ticker("NVDA-USD"), "NVDA-USD");
-        assert_eq!(to_asx_ticker("MQG"), "MQG");
+    fn converts_qfex_symbol_to_us_ticker() {
+        assert_eq!(to_us_ticker("US.NVDA"), "NVDA");
+        assert_eq!(to_us_ticker("NVDA-USD"), "NVDA");
+        assert_eq!(to_us_ticker("MRNA-USD US Equity"), "MRNA");
+        assert_eq!(to_us_ticker("ANT"), "ANT");
     }
 
     #[test]
@@ -371,10 +367,10 @@ mod tests {
     fn live_native_agents_smoke_test() {
         let cfg = AgentLlmConfig::default();
         assert!(cfg.api_key.is_some(), "Expected NVIDIA_API_KEY in env or Keychain");
-        for sym in ["AU.CSL", "AU.MQG", "AU.WBC"] {
+        for sym in ["MRNA-USD", "NVDA-USD", "MU-USD"] {
             let report = run_native_agents(
                 sym,
-                "Strategy: DRBT-Grid | Interval: 360m | lookback=8, intervals=4, SL=7.0%, TP=6.2%",
+                "Strategy: DRBT-Grid | Interval: 5m | lookback=16, intervals=4, SL=3.0%, TP=2.0%",
                 &cfg,
             )
             .unwrap_or_else(|e| panic!("live_native_agents_smoke_test failed for {sym}: {e}"));

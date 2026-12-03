@@ -1,39 +1,69 @@
-//! ASX Market Data Provider.
+//! US Equities & QFEX 24x7 Market Data Provider.
 //!
-//! Routes market data to TradingView ASX scanner and public ASX feeds.
-//! DATA FEEDS ARE STRICTLY RESTRICTED TO ITEMS IN THE USER'S WATCHLIST.
+//! Routes US equities and QFEX perpetual stock contracts (`MRNA-USD`, `NVDA-USD`, etc.)
+//! to QFEX REST + `wss://mds.qfex.com`, with Yahoo Finance US fallback for US tickers
+//! not yet listed on QFEX (such as `ANT-USD` -> `ANT`, `OMH-USD` -> `OMH`), plus
+//! Binance/Coinbase for crypto and Treasury.gov/FRED for US Treasury yields.
 
-use crate::asx::{AsxClient, AsxQuote, clean_ticker};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tr_core::{AssetClass, Bar, Security, Timeframe};
 
+use crate::crypto::CryptoProvider;
+use crate::qfex::{QfexClient, from_qfex_symbol, to_qfex_symbol};
+use crate::treasury::TreasuryProvider;
+use crate::yahoo::YahooProvider;
 use crate::{
-    BarCache, LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, security,
+    BarCache, LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, is_perp,
+    perp_needs_server, security,
 };
 
+pub const DEFAULT_QFEX_WATCHLIST: [&str; 7] =
+    ["MRNA-USD", "ANT-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "OMH-USD", "APP-USD"];
+
+fn is_explicit_asx(symbol: &str) -> bool {
+    let upper = symbol.trim().to_ascii_uppercase();
+    upper.starts_with("AU.") || upper.starts_with("AX.") || upper.ends_with(".AX") || upper.ends_with(" AU EQUITY")
+}
+
+fn load_configured_watchlist() -> Vec<String> {
+    let json_paths = ["trading_system.json", "../../trading_system.json", "../trading_system.json"];
+    for path in json_paths {
+        if let Ok(content) = std::fs::read_to_string(path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
+            && let Some(arr) = val.get("active_symbols").and_then(|v| v.as_array())
+        {
+            let syms: Vec<String> =
+                arr.iter().filter_map(|v| v.as_str()).filter(|s| !is_explicit_asx(s)).map(to_qfex_symbol).collect();
+            if !syms.is_empty() {
+                return syms;
+            }
+        }
+    }
+    DEFAULT_QFEX_WATCHLIST.iter().map(|s| (*s).to_string()).collect()
+}
+
 pub struct Markets {
-    asx: AsxClient,
-    qfex: crate::QfexClient,
+    qfex: QfexClient,
+    yahoo: YahooProvider,
+    crypto: CryptoProvider,
+    treasury: TreasuryProvider,
     name: String,
     cache: Mutex<Option<BarCache>>,
 }
 
 impl Markets {
     pub fn new() -> Result<Self> {
-        let asx = AsxClient::default();
-        let qfex = crate::QfexClient::new();
+        let qfex = QfexClient::new();
+        let yahoo = YahooProvider::new()?;
+        let crypto = CryptoProvider::new()?;
+        let treasury = TreasuryProvider::new()?;
         if tokio::runtime::Handle::try_current().is_ok() {
-            qfex.start_mds_stream(
-                ["NVDA-USD", "AAPL-USD", "MSFT-USD", "TSLA-USD", "AMZN-USD", "META-USD", "GOOGL-USD", "AMD-USD"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
-            );
+            qfex.start_mds_stream(load_configured_watchlist());
         }
-        let name = "TradingView (Pure ASX Feed)".to_string();
+        let name = "QFEX (24x7 US Equities)".to_string();
         let cache = {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
             let dir = if cfg!(target_os = "macos") {
@@ -46,7 +76,39 @@ impl Markets {
             let _ = std::fs::create_dir_all(&dir);
             BarCache::open(dir.join("bars.sqlite3")).ok()
         };
-        Ok(Self { asx, qfex, name, cache: Mutex::new(cache) })
+        Ok(Self { qfex, yahoo, crypto, treasury, name, cache: Mutex::new(cache) })
+    }
+
+    fn cache_load(&self, symbol: &str, tf: Timeframe, limit: usize) -> Vec<Bar> {
+        if let Ok(guard) = self.cache.lock()
+            && let Some(c) = guard.as_ref()
+        {
+            let qfex_sym = to_qfex_symbol(symbol);
+            if let Ok(bars) = c.load(&qfex_sym, tf, limit)
+                && !bars.is_empty()
+            {
+                return bars;
+            }
+            if let Ok(bars) = c.load(symbol, tf, limit)
+                && !bars.is_empty()
+            {
+                return bars;
+            }
+        }
+        Vec::new()
+    }
+
+    fn cache_store(&self, symbol: &str, tf: Timeframe, bars: &[Bar]) {
+        if bars.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.cache.lock()
+            && let Some(c) = guard.as_mut()
+        {
+            let qfex_sym = to_qfex_symbol(symbol);
+            let _ = c.store(&qfex_sym, tf, bars);
+            let _ = c.store(symbol, tf, bars);
+        }
     }
 }
 
@@ -57,11 +119,67 @@ impl MarketData for Markets {
     }
 
     async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+        if is_perp(symbol) {
+            return Err(perp_needs_server(symbol));
+        }
+        if is_explicit_asx(symbol) {
+            bail!(
+                "SECURITY RESTRICTION: ASX/AU symbol '{symbol}' is disabled; this platform trades pure US stocks on QFEX only."
+            );
+        }
+
+        let sec = security(symbol);
+        match sec.class {
+            AssetClass::Crypto => return self.crypto.history(&sec, tf, end, limit).await,
+            AssetClass::Govt => return self.treasury.history(&sec, tf, end, limit).await,
+            AssetClass::Index | AssetClass::Fx | AssetClass::Cmdty => {
+                return self.yahoo.history(symbol, tf, end, limit).await;
+            }
+            _ => {}
+        }
+
+        // US Equities & QFEX perpetual contracts:
+        // For 1m..9m intervals, fetch 1m bars from QFEX (or Yahoo US fallback), merge with
+        // SQLite 1m cache, and resample to the requested minute interval.
+        let need_1m = matches!(
+            tf,
+            Timeframe::M1
+                | Timeframe::M2
+                | Timeframe::M3
+                | Timeframe::M4
+                | Timeframe::M5
+                | Timeframe::M6
+                | Timeframe::M7
+                | Timeframe::M8
+                | Timeframe::M9
+        );
+        if need_1m {
+            let mut all_1m = self.cache_load(symbol, Timeframe::M1, 5000);
+            let fetch_limit = (limit.saturating_mul(tf.minutes() as usize)).clamp(100, 1000);
+
+            let mut fresh = self.qfex.fetch_candles(symbol, "1m", fetch_limit).await.unwrap_or_default();
+            if fresh.is_empty() {
+                let us_ticker = from_qfex_symbol(symbol);
+                fresh = self.yahoo.history(&us_ticker, Timeframe::M1, end, fetch_limit).await.unwrap_or_default();
+            }
+            if !fresh.is_empty() {
+                self.cache_store(symbol, Timeframe::M1, &fresh);
+                all_1m.extend(fresh);
+                all_1m.sort_by_key(|b| b.ts);
+                all_1m.dedup_by_key(|b| b.ts);
+            }
+
+            if !all_1m.is_empty() {
+                let resampled = tf.resample(&all_1m);
+                return Ok(crate::clip(resampled, end, limit));
+            }
+        }
+
         let interval = match tf {
             Timeframe::M1 => "1m",
             Timeframe::M5 => "5m",
             Timeframe::H1 | Timeframe::CustomDaily => "1h",
-            _ => "1d",
+            _ => "1m",
         };
         if let Ok(bars) = self.qfex.fetch_candles(symbol, interval, limit.min(1000)).await
             && !bars.is_empty()
@@ -69,248 +187,206 @@ impl MarketData for Markets {
             return Ok(crate::clip(bars, end, limit));
         }
 
-        let sec = security(symbol);
-        if !matches!(sec.class, AssetClass::Equity | AssetClass::Etf) || !tr_core::catalog::is_asx(&sec.ticker) {
-            bail!("QFEX/Markets: no data returned for '{symbol}'");
+        let us_ticker = from_qfex_symbol(symbol);
+        let yahoo_bars = self.yahoo.history(&us_ticker, tf, end, limit).await?;
+        if yahoo_bars.is_empty() {
+            bail!("QFEX/US Market Data: no candles returned for '{symbol}'");
         }
-
-        // Strictly verify that the ticker is in the user's watchlist
-        if !self.asx.is_in_watchlist(&sec.ticker).await {
-            bail!(
-                "SECURITY RESTRICTION: Data feed for '{}' blocked. Only instruments in your watchlist are permitted.",
-                sec.ticker
-            );
-        }
-
-        // For ASX alpha compounders, fetch 1-hour candles strictly from Jan 1, 2026, grouped by date
-        if tr_core::catalog::is_asx(&sec.ticker) || sec.ticker.starts_with("AU.") || symbol.contains("AU") {
-            if let Ok(hourly) = self.asx.fetch_hourly_history(&sec.ticker, limit.max(5000)).await
-                && !hourly.is_empty()
-            {
-                let raw_mapped: Vec<Bar> = hourly
-                    .into_iter()
-                    .map(|b| Bar { ts: b.ts, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })
-                    .collect();
-                let mapped = tr_core::group_candles_by_date(&raw_mapped);
-                let final_bars =
-                    if tf == Timeframe::CustomDaily { tr_core::aggregate_custom_daily(&mapped) } else { mapped };
-
-                if let Ok(mut guard) = self.cache.lock()
-                    && let Some(c) = guard.as_mut()
-                {
-                    let _ = c.store(&sec.ticker, tf, &final_bars);
-                    let _ = c.store(symbol, tf, &final_bars);
-                }
-
-                return Ok(crate::clip(final_bars, end, limit));
-            }
-        }
-
-        // 1. Load any stored 1-minute bars from SQLite disk cache
-        let mut all_1m_bars: Vec<Bar> = Vec::new();
-        if let Ok(guard) = self.cache.lock()
-            && let Some(c) = guard.as_ref()
-        {
-            if let Ok(loaded) = c.load(&sec.ticker, Timeframe::M1, 5000) {
-                all_1m_bars = loaded;
-            }
-            if all_1m_bars.is_empty()
-                && let Ok(loaded) = c.load(symbol, Timeframe::M1, 5000)
-            {
-                all_1m_bars = loaded;
-            }
-        }
-
-        // 2. Query fresh 1-minute bars if available
-        let m1_limit = (limit * tf.minutes() as usize).max(limit).clamp(100, 1000);
-        if let Ok(fresh) = self.asx.fetch_1min_history(&sec.ticker, m1_limit).await
-            && !fresh.is_empty()
-        {
-            let mapped: Vec<Bar> = fresh
-                .into_iter()
-                .map(|b| Bar { ts: b.ts, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })
-                .collect();
-
-            // Persist new 1-minute candles to disk cache so they are stored forever
-            if let Ok(mut guard) = self.cache.lock()
-                && let Some(c) = guard.as_mut()
-            {
-                let _ = c.store(&sec.ticker, Timeframe::M1, &mapped);
-                let _ = c.store(symbol, Timeframe::M1, &mapped);
-            }
-
-            all_1m_bars.extend(mapped);
-            all_1m_bars.sort_by_key(|b| b.ts);
-            all_1m_bars.dedup_by_key(|b| b.ts);
-        }
-
-        if all_1m_bars.is_empty() {
-            // For ASX or symbols where 1m bars aren't available, fetch hourly history directly
-            if let Ok(hourly) = self.asx.fetch_hourly_history(&sec.ticker, limit).await
-                && !hourly.is_empty()
-            {
-                let mapped: Vec<Bar> = hourly
-                    .into_iter()
-                    .map(|b| Bar { ts: b.ts, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })
-                    .collect();
-                return Ok(crate::clip(mapped, end, limit));
-            }
-            bail!("No real candle data available for '{symbol}'. Synthetic fallback is disabled.");
-        }
-
-        // 3. Dynamically aggregate strictly from the real 1m candles we have
-        let aggregated = tf.resample(&all_1m_bars);
-
-        // 4. Return strictly by as much real candle data as we have
-        Ok(crate::clip(aggregated, end, limit))
+        Ok(yahoo_bars)
     }
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
         let mut out = Vec::new();
+        let mut yahoo_fallback = Vec::new();
+        let mut crypto_syms = Vec::new();
         let now = chrono::Utc::now().timestamp();
-        for key in symbols {
-            if let Ok(last) = self.qfex.fetch_last_price(key).await {
-                let prev_close = self
-                    .qfex
-                    .fetch_candles(key, "1d", 2)
-                    .await
-                    .ok()
-                    .and_then(|bars| bars.last().map(|b| b.open))
-                    .filter(|&p| p > 0.0)
-                    .unwrap_or(last);
-                out.push(Quote {
-                    symbol: key.clone(),
-                    last,
-                    prev_close,
-                    ts: now,
-                    spark: Vec::new(),
-                });
-            }
-        }
-        if !out.is_empty() {
-            return Ok(out);
-        }
 
-        let mut key_by_ticker: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut tickers = Vec::new();
         for key in symbols {
-            let sec = security(key);
-            if !matches!(sec.class, AssetClass::Equity | AssetClass::Etf) || !tr_core::catalog::is_asx(&sec.ticker) {
+            if is_perp(key) || is_explicit_asx(key) {
                 continue;
             }
-            // Strictly fetch only if the instrument is in the user's account watchlist
-            if self.asx.is_in_watchlist(&sec.ticker).await {
-                key_by_ticker.insert(sec.ticker.clone(), key.clone());
-                key_by_ticker.insert(format!("AU.{}", sec.ticker), key.clone());
-                key_by_ticker.insert(clean_ticker(key), key.clone());
-                tickers.push(sec.ticker);
+            let sec = security(key);
+            if sec.class == AssetClass::Crypto {
+                crypto_syms.push((key.clone(), sec));
+                continue;
             }
-        }
-        if tickers.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let m_quotes = self.asx.fetch_quotes(&tickers).await.unwrap_or_default();
-        let mut quote_by_sym: std::collections::HashMap<String, AsxQuote> = std::collections::HashMap::new();
-        for q in m_quotes {
-            quote_by_sym.insert(clean_ticker(&q.symbol), q);
-        }
-
-        let mut out = Vec::new();
-        for ticker in &tickers {
-            let key = key_by_ticker.get(ticker).cloned().unwrap_or_else(|| ticker.clone());
-            if let Some(q) = quote_by_sym.get(ticker) {
-                out.push(Quote {
-                    symbol: key,
-                    last: q.last,
-                    prev_close: q.prev_close,
-                    ts: q.timestamp,
-                    spark: vec![q.prev_close, q.low, q.high, q.last],
-                });
-            } else if let Ok(guard) = self.cache.lock()
-                && let Some(c) = guard.as_ref()
-            {
-                let bars =
-                    c.load(ticker, Timeframe::M1, 30).or_else(|_| c.load(&key, Timeframe::M1, 30)).unwrap_or_default();
-                if let Some(last_bar) = bars.last() {
-                    let prev_close = if bars.len() > 1 { bars.first().unwrap().open } else { last_bar.open };
-                    let spark = if bars.len() >= 4 {
-                        bars.iter().map(|b| b.close).collect()
-                    } else {
-                        vec![prev_close, last_bar.low, last_bar.high, last_bar.close]
-                    };
-                    out.push(Quote { symbol: key, last: last_bar.close, prev_close, ts: last_bar.ts, spark });
+            if matches!(sec.class, AssetClass::Equity | AssetClass::Etf) {
+                if let Some(snap) = self.qfex.get_order_book(key).await
+                    && snap.mid > 0.0
+                {
+                    let prev_close = self
+                        .cache_load(key, Timeframe::M1, 60)
+                        .first()
+                        .map(|b| b.open)
+                        .filter(|&p| p > 0.0)
+                        .unwrap_or(snap.mid);
+                    out.push(Quote {
+                        symbol: key.clone(),
+                        last: snap.mid,
+                        prev_close,
+                        ts: if snap.ts > 0 { snap.ts } else { now },
+                        spark: Vec::new(),
+                    });
+                    continue;
                 }
+                if let Ok(bars) = self.qfex.fetch_candles(key, "1m", 30).await
+                    && let Some(last_bar) = bars.last()
+                {
+                    self.cache_store(key, Timeframe::M1, &bars);
+                    let prev_close = bars.first().map(|b| b.open).filter(|&p| p > 0.0).unwrap_or(last_bar.open);
+                    let spark: Vec<f64> = bars.iter().map(|b| b.close).collect();
+                    out.push(Quote { symbol: key.clone(), last: last_bar.close, prev_close, ts: last_bar.ts, spark });
+                    continue;
+                }
+                yahoo_fallback.push(key.clone());
+            } else {
+                yahoo_fallback.push(key.clone());
             }
         }
+
+        if !crypto_syms.is_empty()
+            && let Ok(cq) = self.crypto.quotes(&crypto_syms).await
+        {
+            out.extend(cq);
+        }
+
+        if !yahoo_fallback.is_empty() {
+            let mut key_by_yahoo: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            let mut yahoo_keys = Vec::with_capacity(yahoo_fallback.len());
+            for orig in &yahoo_fallback {
+                let sec = security(orig);
+                let y_key = if matches!(sec.class, AssetClass::Equity | AssetClass::Etf) {
+                    from_qfex_symbol(orig)
+                } else {
+                    orig.clone()
+                };
+                key_by_yahoo.insert(y_key.clone(), orig.clone());
+                yahoo_keys.push(y_key);
+            }
+            if let Ok(mut yq) = self.yahoo.quotes(&yahoo_keys).await {
+                for q in &mut yq {
+                    if let Some(orig) = key_by_yahoo.get(&q.symbol) {
+                        q.symbol = orig.clone();
+                    }
+                }
+                out.extend(yq);
+            }
+        }
+
         Ok(out)
     }
 
     fn live(&self, symbol: &str, tf: Timeframe) -> Option<LiveFeed> {
+        if is_perp(symbol) || is_explicit_asx(symbol) {
+            return None;
+        }
         let sec = security(symbol);
-        if !matches!(sec.class, AssetClass::Equity | AssetClass::Etf) || !tr_core::catalog::is_asx(&sec.ticker) {
+        if sec.class == AssetClass::Crypto {
+            return Some(CryptoProvider::live(&sec, tf));
+        }
+        if !matches!(sec.class, AssetClass::Equity | AssetClass::Etf) {
             return None;
         }
 
-        let mut quote_rx = self.asx.subscribe_quotes(&sec.ticker)?;
-        let (tx, rx) = tokio::sync::mpsc::channel(100);
-
+        let qfex = self.qfex.clone();
+        let sym = symbol.to_string();
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
-            while let Some(q) = quote_rx.recv().await {
-                let bar = Bar {
-                    ts: tf.bucket_start(q.timestamp),
-                    open: q.prev_close,
-                    high: q.high,
-                    low: q.low,
-                    close: q.last,
-                    volume: q.volume as f64,
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            let mut cur_bucket: Option<i64> = None;
+            let mut open = 0.0_f64;
+            let mut high = 0.0_f64;
+            let mut low = 0.0_f64;
+            loop {
+                interval.tick().await;
+                let Ok(px) = qfex.fetch_last_price(&sym).await else {
+                    continue;
                 };
+                if !px.is_finite() || px <= 0.0 {
+                    continue;
+                }
+                let now = chrono::Utc::now().timestamp();
+                let bucket = tf.bucket_start(now);
+                if cur_bucket == Some(bucket) {
+                    high = high.max(px);
+                    low = low.min(px);
+                } else {
+                    cur_bucket = Some(bucket);
+                    open = px;
+                    high = px;
+                    low = px;
+                }
+                let bar = Bar { ts: bucket, open, high, low, close: px, volume: 0.0 };
                 if tx.send(bar).await.is_err() {
                     break;
                 }
             }
         });
-
         Some(rx)
     }
 
     async fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
-        let q = clean_ticker(query);
+        let q = query.trim().to_ascii_uppercase();
         if q.is_empty() {
             return Ok(Vec::new());
         }
-        // Search exclusively within the user's account watchlist
-        let watchlist = self.asx.fetch_watchlist().await.unwrap_or_default();
         let mut hits = Vec::new();
-        for sym in watchlist {
-            let clean = clean_ticker(&sym);
-            if clean.contains(&q) {
+        for sym in load_configured_watchlist() {
+            let clean = from_qfex_symbol(&sym);
+            if sym.contains(&q) || clean.contains(&q) {
                 hits.push(SearchHit {
-                    key: format!("{clean} AU Equity"),
-                    name: format!("{clean} (Watchlist)"),
+                    key: format!("{sym} US Equity"),
+                    name: format!("{clean} (QFEX 24x7)"),
                     class: AssetClass::Equity,
-                    exchange: Some("ASX".to_string()),
+                    exchange: Some("QFEX".to_string()),
                 });
+            }
+        }
+        if let Ok(yahoo_hits) = self.yahoo.search(query).await {
+            for h in yahoo_hits {
+                if is_explicit_asx(&h.key) {
+                    continue;
+                }
+                if !hits.iter().any(|existing| existing.key == h.key) {
+                    hits.push(h);
+                }
             }
         }
         Ok(hits)
     }
 
-    async fn news(&self, _symbol: Option<&str>) -> Result<Vec<NewsItem>> {
-        // Disabled external internet news scrapers to prevent telemetry
-        Ok(Vec::new())
+    async fn news(&self, symbol: Option<&str>) -> Result<Vec<NewsItem>> {
+        let cleaned = symbol.map(from_qfex_symbol);
+        self.yahoo.news(cleaned.as_deref().unwrap_or("US stock market")).await
     }
 
-    async fn options(&self, symbol: &str, _expiration: Option<i64>) -> Result<OptionChain> {
-        bail!("Options for {symbol} disabled")
+    async fn options(&self, symbol: &str, expiration: Option<i64>) -> Result<OptionChain> {
+        let us_ticker = from_qfex_symbol(symbol);
+        self.yahoo.options(&us_ticker, expiration).await
     }
 
-    async fn order_book(&self, symbol: &str, _depth: usize) -> Result<OrderBook> {
-        bail!("No genuine ASX order-book feed is configured for {symbol}; synthetic books are disabled")
+    async fn order_book(&self, symbol: &str, depth: usize) -> Result<OrderBook> {
+        let sec = security(symbol);
+        if sec.class == AssetClass::Crypto {
+            return self.crypto.order_book(symbol, &sec, depth).await;
+        }
+        let qfex_sym = to_qfex_symbol(symbol);
+        if let Some(snap) = self.qfex.get_order_book(&qfex_sym).await
+            && (!snap.bids.is_empty() || !snap.asks.is_empty())
+        {
+            return Ok(OrderBook {
+                symbol: qfex_sym,
+                bids: snap.bids.into_iter().take(depth.max(1)).collect(),
+                asks: snap.asks.into_iter().take(depth.max(1)).collect(),
+                source: "QFEX MDS".to_string(),
+                simulated: false,
+            });
+        }
+        bail!("Waiting for live QFEX order-book depth for {qfex_sym}")
     }
 
     async fn yield_curves(&self) -> Result<YieldCurves> {
-        bail!("Treasury curve not applicable for ASX")
+        self.treasury.curves().await
     }
 }
 
