@@ -6626,6 +6626,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tr-core",
+ "tr-data",
  "tracing",
  "zeroize",
 ]

@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 tr-core.workspace = true
+tr-data = { path = "../data" }
 anyhow.workspace = true
 chrono.workspace = true
 serde.workspace = true

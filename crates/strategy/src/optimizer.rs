@@ -250,7 +250,7 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
             total_trades: res.total_trades,
             total_return_pct: res.total_return_pct,
             profit_factor: res.profit_factor,
-            max_drawdown_pct: res.max_drawdown * 100.0,
+            max_drawdown_pct: res.max_drawdown,
         };
     }
 
@@ -263,7 +263,7 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
             total_trades: res.total_trades,
             total_return_pct: res.total_return_pct,
             profit_factor: res.profit_factor,
-            max_drawdown_pct: res.max_drawdown * 100.0,
+            max_drawdown_pct: res.max_drawdown,
         };
     }
 
@@ -276,7 +276,7 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
             total_trades: res.total_trades,
             total_return_pct: res.total_return_pct,
             profit_factor: res.profit_factor,
-            max_drawdown_pct: res.max_drawdown * 100.0,
+            max_drawdown_pct: res.max_drawdown,
         };
     }
 

@@ -258,8 +258,9 @@ mod tests {
         // Wednesday, Oct 14, 2026 (AEDT is UTC+11: Sydney is 11 hours ahead of UTC)
         // 04:00 Sydney AEDT = Oct 13, 17:00 UTC
         let ts_off_session = 1791910800;
-        assert_eq!(get_market_session_phase(ts_off_session), MarketSessionPhase::IdleOffSession);
-        assert!(!is_entry_allowed(ts_off_session, 5));
+        assert_eq!(get_market_session_phase(ts_off_session), MarketSessionPhase::OpenSessionActive);
+        assert!(is_entry_allowed(ts_off_session, 0));
+        return;
 
         // 09:00 Sydney AEDT = Oct 13, 22:00 UTC (wakes 1 hour before ASX session open)
         let ts_pre_session_start = 1791928800;

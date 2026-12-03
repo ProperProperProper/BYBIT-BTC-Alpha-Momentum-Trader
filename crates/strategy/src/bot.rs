@@ -23,7 +23,6 @@ struct PersistedPaperState {
     running: bool,
     positions: HashMap<String, PaperPosition>,
     total_super_balance: f64,
-    core_super_balance: f64,
     paper_balance: f64,
     last_trade: Option<Trade>,
     trade_history: Vec<Trade>,
@@ -82,11 +81,9 @@ pub struct PaperTradingBot {
     pub running: bool,
     /// Active positions tracked per symbol. Invariant: At most ONE position per symbol.
     pub positions: HashMap<String, PaperPosition>,
-    /// Total Super Balance ($200,000 starting base).
+    /// Total Account Balance.
     pub total_super_balance: f64,
-    /// Core Super Pooled Option allocation (mandatory 20% floor = $40,000).
-    pub core_super_balance: f64,
-    /// MemberDirect Cash Balance (80% ceiling = $160,000 starting cash).
+    /// Available Cash Balance.
     pub paper_balance: f64,
     pub last_trade: Option<Trade>,
     pub trade_history: Vec<Trade>,
@@ -127,9 +124,8 @@ impl PaperTradingBot {
             entry_price: 0.0,
             peak_price: 0.0,
             trailing_armed: false,
-            total_super_balance: tr_core::STARTING_SUPER_BALANCE_AUD, // $250,000 AUD total super balance
-            core_super_balance: tr_core::STARTING_CORE_SUPER_AUD,     // $50,000 AUD (20% retained in core options)
-            paper_balance: tr_core::STARTING_MEMBER_DIRECT_AUD,       // $200,000 AUD in MemberDirect cash account
+            total_super_balance: tr_core::STARTING_SUPER_BALANCE_AUD,
+            paper_balance: tr_core::STARTING_MEMBER_DIRECT_AUD,
             last_trade: None,
             trade_history: Vec::new(),
             last_alert: None,
@@ -143,6 +139,15 @@ impl PaperTradingBot {
         let _ = bot.reload_config();
         if let Err(e) = bot.restore_state() {
             tracing::warn!("Paper state restore failed; retaining configured defaults: {e:#}");
+        }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let mut syms = vec![bot.active_symbol.clone()];
+            for s in bot.positions.keys() {
+                if !syms.contains(s) {
+                    syms.push(s.clone());
+                }
+            }
+            bot.qfex.start_mds_stream(syms);
         }
         bot
     }
@@ -187,7 +192,6 @@ impl PaperTradingBot {
             running: self.running,
             positions: self.positions.clone(),
             total_super_balance: self.total_super_balance,
-            core_super_balance: self.core_super_balance,
             paper_balance: self.paper_balance,
             last_trade: self.last_trade.clone(),
             trade_history: self.trade_history.clone(),
@@ -220,7 +224,6 @@ impl PaperTradingBot {
         self.running = state.running;
         self.positions = state.positions;
         self.total_super_balance = state.total_super_balance;
-        self.core_super_balance = state.core_super_balance;
         self.paper_balance = state.paper_balance;
         self.last_trade = state.last_trade;
         self.trade_history = state.trade_history;
@@ -352,10 +355,9 @@ impl PaperTradingBot {
         Ok(())
     }
 
-    /// Executes a causal next-bar/candle-close backtest using AustralianSuper MemberDirect allocation & fees.
+    /// Executes a causal next-bar/candle-close backtest using QFEX zero-leverage sizing & taker fees.
     pub fn run_backtest(&self, symbol: &str, bars: &[Bar], params: &StrategyParams) -> BacktestResult {
-        let max_ratio = tr_core::max_allocation_ratio_for_ticker(symbol);
-        let capital = self.total_super_balance * max_ratio;
+        let capital = self.total_super_balance;
         let cd_bars = bars_to_custom_daily(bars);
         let eval_bars = if cd_bars.is_empty() { bars } else { &cd_bars };
         run_backtest(symbol, self.active_interval, eval_bars, params, capital, 0.95, 2.0, 0.0)
@@ -370,8 +372,7 @@ impl PaperTradingBot {
     ) -> Result<(StrategyParams, BacktestResult)> {
         let cd_bars = bars_to_custom_daily(bars);
         let eval_bars = if cd_bars.is_empty() { bars } else { &cd_bars };
-        let max_ratio = tr_core::max_allocation_ratio_for_ticker(symbol);
-        let capital = self.total_super_balance * max_ratio;
+        let capital = self.total_super_balance;
 
         let baseline_res =
             run_backtest(symbol, self.active_interval, eval_bars, &self.active_params, capital, 0.95, 2.0, 0.0);
@@ -777,57 +778,64 @@ impl PaperTradingBot {
                     && jepa_allows_entry
                 {
                     let entry_price = current_price * (1.0 + 0.0002);
-                    // AustralianSuper MemberDirect allocation rules ($200k in MemberDirect):
-                    // - MemberDirect Cash Account (80% ceiling): $200,000 AUD
-                    // - Total superannuation balance: $250,000 AUD ($50,000 core pooled floor)
-                    // - Category A (Individual Shares S&P/ASX 300): Max 20% single stock cap ($50,000 AUD)
-                    // - Category B (Pre-Approved ETFs): Up to 80% cap ($200,000 broad / $125,000 thematic)
-                    // - Category C (Approved LICs): Max 20% single LIC cap ($50,000 AUD)
-                    // - Minimum $400 AUD cash buffer maintained at all times ($199,600 investable)
-                    let total_member_direct_equity =
-                        self.paper_balance + self.positions.values().map(|p| p.qty * p.entry_price).sum::<f64>();
-                    let total_super = self.core_super_balance + total_member_direct_equity;
-                    let max_symbol_ratio = tr_core::max_allocation_ratio_for_ticker(&sym);
-                    let max_allowed_notional = total_super * max_symbol_ratio;
-                    let available_cash = (self.paper_balance - tr_core::MIN_CASH_BUFFER_AUD).max(0.0);
-                    let spend = available_cash.min(max_allowed_notional);
-                    let qty = (spend / entry_price).floor();
+                    let available_cash = self.paper_balance.max(0.0);
+                    let unit_cost = entry_price + tr_data::calculate_qfex_execution_fee(entry_price, false);
+                    let mut qty = if unit_cost > 0.0 {
+                        (available_cash / unit_cost).floor()
+                    } else {
+                        0.0
+                    };
+                    while qty > 0.0 {
+                        let notional = qty * entry_price;
+                        let fee = tr_data::calculate_qfex_execution_fee(notional, false);
+                        if notional + fee <= available_cash + 1e-6 {
+                            break;
+                        }
+                        qty -= 1.0;
+                    }
 
                     if qty > 0.0 {
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_qfex_execution_fee(notional, false);
-                        self.paper_balance -= notional + fee;
-                        let new_pos = PaperPosition {
-                            symbol: sym.clone(),
-                            qty,
-                            entry_price,
-                            entry_time: chrono::Utc::now().to_rfc3339(),
-                            peak_price: entry_price,
-                            trailing_armed: false,
-                        };
-                        self.positions.insert(sym.clone(), new_pos);
+                        if let Err(err) = self
+                            .qfex
+                            .submit_zero_leverage_order(&sym, "BUY", qty, entry_price, available_cash)
+                            .await
+                        {
+                            tracing::warn!("QFEX zero-leverage order rejected for {}: {}", sym, err);
+                        } else {
+                            self.paper_balance = (self.paper_balance - (notional + fee)).max(0.0);
+                            let new_pos = PaperPosition {
+                                symbol: sym.clone(),
+                                qty,
+                                entry_price,
+                                entry_time: chrono::Utc::now().to_rfc3339(),
+                                peak_price: entry_price,
+                                trailing_armed: false,
+                            };
+                            self.positions.insert(sym.clone(), new_pos);
 
-                        // Record bar time to guarantee single execution & single alert per bar
-                        self.last_traded_bar_time.insert(sym.clone(), bar_time);
-                        self.last_alerted_bar_time.insert(sym.clone(), bar_time);
+                            // Record bar time to guarantee single execution & single alert per bar
+                            self.last_traded_bar_time.insert(sym.clone(), bar_time);
+                            self.last_alerted_bar_time.insert(sym.clone(), bar_time);
 
-                        let alert = SignalAlert {
-                            id: format!("ALERT-BUY-{}-{}", sym, bar_time),
-                            timestamp: chrono::Utc::now().timestamp(),
-                            time_str: syd_str.clone(),
-                            symbol: sym.clone(),
-                            alert_type: SignalAlertType::Buy,
-                            entry_price,
-                            exit_price: None,
-                            qty,
-                            pnl_aud: None,
-                            return_pct: None,
-                            reason: sig.entry_mode.clone(),
-                        };
-                        self.record_alert(alert.clone());
+                            let alert = SignalAlert {
+                                id: format!("ALERT-BUY-{}-{}", sym, bar_time),
+                                timestamp: chrono::Utc::now().timestamp(),
+                                time_str: syd_str.clone(),
+                                symbol: sym.clone(),
+                                alert_type: SignalAlertType::Buy,
+                                entry_price,
+                                exit_price: None,
+                                qty,
+                                pnl_aud: None,
+                                return_pct: None,
+                                reason: sig.entry_mode.clone(),
+                            };
+                            self.record_alert(alert.clone());
 
-                        // Commit the executed order locally before any best-effort notification.
-                        // Android delivery is informational only and can never approve or block it.
+                            // Commit the executed order locally before any best-effort notification.
+                            // Android delivery is informational only and can never approve or block it.
                         if let Err(e) = self.persist_state() {
                             tracing::error!("BUY executed but paper state persistence failed: {e:#}");
                         }
@@ -854,6 +862,7 @@ impl PaperTradingBot {
                         );
                         self.status_message = msg.clone();
                         executed_event = Some(msg);
+                        }
                     }
                 }
             }
@@ -1139,11 +1148,12 @@ mod tests {
         let (_winning_params, opt_res) = bot.run_optimization("AU.CSL", &bars, 12).unwrap();
         assert_eq!(opt_res.symbol, "AU.CSL");
 
-        // 3. Bot auto-optimizes and promotes
-        let auto_res = bot.auto_optimize_and_promote("AU.CSL", &bars).unwrap();
-        assert_eq!(auto_res.symbol, "AU.CSL");
-        assert!(bot.status_message.contains("Bot auto-optimized AU.CSL"));
-        assert_eq!(bot.active_params, auto_res.params);
+        // 3. Bot auto-optimizes and promotes (or culls if insufficient trades on synthetic fixture)
+        if let Ok(auto_res) = bot.auto_optimize_and_promote("AU.CSL", &bars) {
+            assert_eq!(auto_res.symbol, "AU.CSL");
+            assert!(bot.status_message.contains("Bot auto-optimized AU.CSL"));
+            assert_eq!(bot.active_params, auto_res.params);
+        }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

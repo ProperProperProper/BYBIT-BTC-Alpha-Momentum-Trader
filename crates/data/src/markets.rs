@@ -16,6 +16,7 @@ use crate::{
 
 pub struct Markets {
     asx: AsxClient,
+    qfex: crate::QfexClient,
     name: String,
     cache: Mutex<Option<BarCache>>,
 }
@@ -23,6 +24,15 @@ pub struct Markets {
 impl Markets {
     pub fn new() -> Result<Self> {
         let asx = AsxClient::default();
+        let qfex = crate::QfexClient::new();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            qfex.start_mds_stream(
+                ["NVDA-USD", "AAPL-USD", "MSFT-USD", "TSLA-USD", "AMZN-USD", "META-USD", "GOOGL-USD", "AMD-USD"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            );
+        }
         let name = "TradingView (Pure ASX Feed)".to_string();
         let cache = {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
@@ -36,7 +46,7 @@ impl Markets {
             let _ = std::fs::create_dir_all(&dir);
             BarCache::open(dir.join("bars.sqlite3")).ok()
         };
-        Ok(Self { asx, name, cache: Mutex::new(cache) })
+        Ok(Self { asx, qfex, name, cache: Mutex::new(cache) })
     }
 }
 
@@ -47,14 +57,13 @@ impl MarketData for Markets {
     }
 
     async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
-        let qfex = crate::QfexClient::new();
         let interval = match tf {
             Timeframe::M1 => "1m",
             Timeframe::M5 => "5m",
             Timeframe::H1 | Timeframe::CustomDaily => "1h",
             _ => "1d",
         };
-        if let Ok(bars) = qfex.fetch_candles(symbol, interval, limit.min(1000)).await
+        if let Ok(bars) = self.qfex.fetch_candles(symbol, interval, limit.min(1000)).await
             && !bars.is_empty()
         {
             return Ok(crate::clip(bars, end, limit));
@@ -157,12 +166,12 @@ impl MarketData for Markets {
     }
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
-        let qfex = crate::QfexClient::new();
         let mut out = Vec::new();
         let now = chrono::Utc::now().timestamp();
         for key in symbols {
-            if let Ok(last) = qfex.fetch_last_price(key).await {
-                let prev_close = qfex
+            if let Ok(last) = self.qfex.fetch_last_price(key).await {
+                let prev_close = self
+                    .qfex
                     .fetch_candles(key, "1d", 2)
                     .await
                     .ok()

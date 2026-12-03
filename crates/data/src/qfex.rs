@@ -252,6 +252,12 @@ impl QfexClient {
                                 let key = to_qfex_symbol(sym);
                                 let mut guard = books.write().await;
                                 let entry = guard.entry(key).or_default();
+                                if let Some(bids) = extract_book_levels(&v, "bids") {
+                                    entry.bids = bids;
+                                }
+                                if let Some(asks) = extract_book_levels(&v, "asks") {
+                                    entry.asks = asks;
+                                }
                                 if let Some(px) = extract_bbo_mid(&v) {
                                     entry.mid = px;
                                 }
@@ -436,6 +442,27 @@ fn parse_qfex_candles(json: &serde_json::Value) -> Vec<Bar> {
         .collect()
 }
 
+fn extract_book_levels(json: &serde_json::Value, side: &str) -> Option<Vec<(f64, f64)>> {
+    let arr = json.get(side)?.as_array()?;
+    let mut levels = Vec::with_capacity(arr.len());
+    for lvl in arr {
+        let price = lvl.get(0).or_else(|| lvl.get("price")).and_then(as_f64);
+        let size = lvl
+            .get(1)
+            .or_else(|| lvl.get("size"))
+            .or_else(|| lvl.get("qty"))
+            .or_else(|| lvl.get("quantity"))
+            .and_then(as_f64)
+            .unwrap_or(0.0);
+        if let Some(p) = price
+            && p > 0.0
+        {
+            levels.push((p, size.max(0.0)));
+        }
+    }
+    Some(levels)
+}
+
 fn extract_bbo_mid(json: &serde_json::Value) -> Option<f64> {
     if let Some(px) = json.get("mark_price").or_else(|| json.get("last")).and_then(as_f64) {
         return Some(px);
@@ -494,5 +521,18 @@ mod tests {
         let err = client.submit_zero_leverage_order("NVDA-USD", "BUY", 10.0, 150.0, 1000.0).await;
         assert!(err.is_err());
         assert!(err.unwrap_err().to_string().contains("STRICT ZERO LEVERAGE VIOLATION"));
+    }
+
+    #[test]
+    fn extract_book_levels_parses_array_and_object_levels() {
+        let payload = serde_json::json!({
+            "bids": [[100.5, 2.0], ["99.5", "3.5"], [0.0, 1.0]],
+            "asks": [{"price": 101.0, "size": 4.0}, {"price": "102.0", "qty": "5.5"}]
+        });
+        let bids = extract_book_levels(&payload, "bids").unwrap();
+        assert_eq!(bids, vec![(100.5, 2.0), (99.5, 3.5)]);
+        let asks = extract_book_levels(&payload, "asks").unwrap();
+        assert_eq!(asks, vec![(101.0, 4.0), (102.0, 5.5)]);
+        assert!(extract_book_levels(&payload, "missing").is_none());
     }
 }

@@ -809,9 +809,9 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                             };
                             let acct = tr_broker::Account {
                                 id: funds.acc_id.clone(),
-                                name: "ASX Paper Account".into(),
+                                name: "QFEX Paper Account".into(),
                                 number: funds.acc_id.clone(),
-                                institution: "ASX Paper Engine".into(),
+                                institution: "QFEX Paper Engine".into(),
                                 currency: funds.currency.clone(),
                                 total: Some(funds.total_assets),
                                 cash: Some(funds.cash),

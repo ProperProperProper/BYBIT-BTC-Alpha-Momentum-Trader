@@ -82,9 +82,9 @@ pub fn run_backtest(
                 let entry_notional = entry_price * position_qty;
                 let exit_notional = exit_p * position_qty;
                 let entry_comm =
-                    if commission > 0.0 { commission } else { tr_core::member_direct_brokerage(entry_notional) };
+                    if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(entry_notional, false) };
                 let exit_comm =
-                    if commission > 0.0 { commission } else { tr_core::member_direct_brokerage(exit_notional) };
+                    if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(exit_notional, false) };
                 let costs = entry_comm + exit_comm;
                 let gross = (exit_p - entry_price) * position_qty;
                 let net = gross - costs;
@@ -120,7 +120,7 @@ pub fn run_backtest(
                 if qty > 0.0 {
                     let notional = qty * fill_p;
                     let entry_comm =
-                        if commission > 0.0 { commission } else { tr_core::member_direct_brokerage(notional) };
+                        if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(notional, false) };
                     cash -= notional + entry_comm;
                     position_qty = qty;
                     entry_price = fill_p;
@@ -148,8 +148,8 @@ pub fn run_backtest(
         let exit_p = last_sig.close * (1.0 - slip);
         let entry_notional = entry_price * position_qty;
         let exit_notional = exit_p * position_qty;
-        let entry_comm = if commission > 0.0 { commission } else { tr_core::member_direct_brokerage(entry_notional) };
-        let exit_comm = if commission > 0.0 { commission } else { tr_core::member_direct_brokerage(exit_notional) };
+        let entry_comm = if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(entry_notional, false) };
+        let exit_comm = if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(exit_notional, false) };
         let costs = entry_comm + exit_comm;
         let gross = (exit_p - entry_price) * position_qty;
         let net = gross - costs;
@@ -171,7 +171,7 @@ pub fn run_backtest(
     }
 
     let ending_equity = cash;
-    let total_return_pct = ((ending_equity - capital) / capital) * 100.0;
+    let total_return_pct = if capital > 0.0 { ((ending_equity - capital) / capital) * 100.0 } else { 0.0 };
 
     let total_trades = trades.len();
     let wins = trades.iter().filter(|t| t.net_pnl > 0.0).count();

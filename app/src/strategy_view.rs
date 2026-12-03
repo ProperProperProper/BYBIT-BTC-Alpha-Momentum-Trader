@@ -229,7 +229,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
     state.bot.running = snap.running;
     state.bot.paper_balance = snap.paper_balance;
     state.bot.total_super_balance = snap.total_super_balance;
-    state.bot.core_super_balance = snap.core_super_balance;
     state.bot.position_qty = snap.position_qty;
     state.bot.entry_price = snap.entry_price;
     state.bot.peak_price = snap.peak_price;
@@ -565,26 +564,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         if let Some(sym) = to_switch {
             do_switch_symbol(state, &sym, &mut actions);
-        }
-
-        // --- 2b. AustralianSuper MemberDirect Category & Allocation Limits ---
-        if let Some(sec) = tr_core::lookup_member_direct(&state.symbol) {
-            ui.add_space(dp(4.0));
-            ui.horizontal_wrapped(|ui| {
-                let cat_color = match sec.category {
-                    tr_core::MemberDirectCategory::IndividualShareAsx300 => Color32::from_rgb(100, 200, 255),
-                    tr_core::MemberDirectCategory::ApprovedEtf => Color32::from_rgb(120, 255, 160),
-                    tr_core::MemberDirectCategory::ApprovedLic => Color32::from_rgb(255, 200, 100),
-                };
-                ui.label(RichText::new("🇦🇺 MEMBERS DIRECT:").font(mono(10.5)).strong().color(amber()));
-                ui.label(RichText::new(sec.category.label()).font(mono(10.5)).strong().color(cat_color));
-                ui.label(RichText::new("·").color(muted()));
-                ui.label(RichText::new(format!("Allocation Cap: {:.0}%", sec.max_allocation_ratio * 100.0)).font(mono(10.5)).color(text()));
-                ui.label(RichText::new("·").color(muted()));
-                ui.label(RichText::new("Min Cash Buffer: $400 AUD").font(mono(10.5)).color(muted()));
-                ui.label(RichText::new("·").color(muted()));
-                ui.label(RichText::new("Max Total MD: 80% (20% Core Floor)").font(mono(10.5)).color(muted()));
-            });
         }
 
         ui.add_space(dp(8.0));

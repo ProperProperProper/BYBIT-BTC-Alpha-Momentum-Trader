@@ -361,9 +361,9 @@ mod tests {
 
     #[test]
     fn converts_au_symbol_to_ax_ticker() {
-        assert_eq!(to_asx_ticker("AU.CSL"), "CSL.AX");
-        assert_eq!(to_asx_ticker("WBC.AX"), "WBC.AX");
-        assert_eq!(to_asx_ticker("MQG"), "MQG.AX");
+        assert_eq!(to_asx_ticker("US.NVDA"), "NVDA");
+        assert_eq!(to_asx_ticker("NVDA-USD"), "NVDA-USD");
+        assert_eq!(to_asx_ticker("MQG"), "MQG");
     }
 
     #[test]

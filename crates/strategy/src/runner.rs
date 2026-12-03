@@ -47,7 +47,7 @@ impl BotSnapshot {
             session_phase: bot.session_phase,
             paper_balance: bot.paper_balance,
             total_super_balance: bot.total_super_balance,
-            core_super_balance: bot.core_super_balance,
+            core_super_balance: 0.0,
             position_qty: bot.position_qty,
             entry_price: bot.entry_price,
             peak_price: bot.peak_price,

@@ -534,14 +534,14 @@ impl DemoBook {
             (o.is_buy(), o.quantity.unwrap_or(0.0), o.symbol.clone())
         };
         let value = units * px;
-        let brokerage = tr_core::member_direct_brokerage(value);
+        let brokerage = tr_data::calculate_qfex_execution_fee(value, false);
         if buy {
             // This order's own reservation is part of the cash it may use.
             let own = self.orders[i].limit_price.or(self.orders[i].stop_price).map_or(0.0, |l| l * units);
             let available = self.cash - (self.reserved() - own);
             if value + brokerage > available + EPS {
                 return Err(format!(
-                    "not enough cash (needs ${:.2} incl ${:.2} MemberDirect fee, ${:.2} available)",
+                    "not enough cash (needs ${:.2} incl ${:.2} QFEX taker fee, ${:.2} available)",
                     value + brokerage,
                     brokerage,
                     available.max(0.0)
