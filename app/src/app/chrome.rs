@@ -685,7 +685,9 @@ impl TerminalApp {
                 let pt = ui.painter();
 
                 // Top Line: Ticker & Interval badge on left, Return / PnL on right
-                pt.text(pos2(r.left() + 6.0, r.top() + 6.0), Align2::LEFT_TOP, &sec.ticker, mono(11.5), theme::text());
+                let ticker_galley = pt.layout_no_wrap(sec.ticker.clone(), mono(11.5), theme::text());
+                let intv_x = r.left() + 6.0 + ticker_galley.size().x + 6.0;
+                pt.galley(pos2(r.left() + 6.0, r.top() + 6.0), ticker_galley, theme::text());
                 let interval_badge = if interval >= 360 {
                     "★ Custom Daily".to_string()
                 } else if interval >= 60 {
@@ -693,7 +695,6 @@ impl TerminalApp {
                 } else {
                     format!("★ {interval}m")
                 };
-                let intv_x = r.left() + 48.0;
                 pt.text(pos2(intv_x, r.top() + 7.0), Align2::LEFT_TOP, &interval_badge, mono(10.0), theme::amber());
 
                 let pnl_col = if cum_pnl >= 0.0 { theme::up() } else { theme::down() };

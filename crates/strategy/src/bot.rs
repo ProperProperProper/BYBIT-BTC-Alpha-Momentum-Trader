@@ -899,7 +899,7 @@ impl PaperTradingBot {
             self.ingestion_cursor = self.ingestion_cursor.wrapping_add(1);
             let sym = universe[idx].clone();
             let latest_ts = cache_opt.as_ref().and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
-            if latest_ts.is_some_and(|ts| now_ts - ts < 300) {
+            if latest_ts.is_some_and(|ts| now_ts - ts < 3600) {
                 continue;
             }
             target = Some((idx, sym, latest_ts));
@@ -1003,16 +1003,26 @@ impl PaperTradingBot {
         self.top_six_candidates = top_six.clone();
 
         // Update GUI watchlist & paper-trading symbols ONLY after optimization completes successfully.
-        if !top_six.is_empty()
-            && let Ok(mut sys) = load_trading_system(&self.config_root)
-        {
-            sys.active_symbols = top_six.iter().map(|r| tr_data::to_qfex_symbol(&r.symbol)).collect();
-            if !sys.active_symbols.contains(&sys.active_symbol)
-                && let Some(first) = sys.active_symbols.first()
-            {
-                sys.active_symbol = first.clone();
+        if !top_six.is_empty() {
+            if let Some(best) = top_six.first() {
+                let best_sym = tr_data::to_qfex_symbol(&best.symbol);
+                let active_sym = tr_data::to_qfex_symbol(&self.active_symbol);
+                let active_in_top_six = top_six.iter().any(|r| tr_data::to_qfex_symbol(&r.symbol) == active_sym);
+                if !active_in_top_six && !self.positions.contains_key(&active_sym) {
+                    self.active_symbol = best_sym;
+                    self.active_interval = best.interval;
+                    self.active_params = best.params.clone();
+                }
             }
-            let _ = save_trading_system(&self.config_root, &sys);
+            if let Ok(mut sys) = load_trading_system(&self.config_root) {
+                sys.active_symbols = top_six.iter().map(|r| tr_data::to_qfex_symbol(&r.symbol)).collect();
+                if !sys.active_symbols.contains(&sys.active_symbol)
+                    && let Some(first) = sys.active_symbols.first()
+                {
+                    sys.active_symbol = first.clone();
+                }
+                let _ = save_trading_system(&self.config_root, &sys);
+            }
         }
 
         self.pending_full_universe_test = false;
@@ -1114,6 +1124,46 @@ impl PaperTradingBot {
                     exit_reason = Some("OPEN_CROSSED_GRID_DOWN");
                 }
 
+                // Signal-only JEPA & AI exit assessment: allow extending profit take on
+                // TAKE_PROFIT or OPEN_CROSSED_GRID_DOWN when JEPA is BULLISH or AI says BUY
+                // (never override hard STOP_LOSS or TRAILING_STOP).
+                if let Some(reason) = exit_reason
+                    && (reason == "TAKE_PROFIT" || reason == "OPEN_CROSSED_GRID_DOWN")
+                {
+                    let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym);
+                    let jepa_dir = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
+                    let jepa_conf = jepa_forecast.as_ref().map(|j| j.confidence).unwrap_or(0.0);
+                    let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
+                    let ai_bullish = cached_agent
+                        .as_ref()
+                        .is_some_and(|(stance, _, _)| *stance == crate::trading_agents::AgentStance::Buy);
+                    let bg_ctx = format!(
+                        "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: EXIT ({}) | JEPA: {} ({:.0}%) | LastPx: {:.2}",
+                        sym,
+                        strat_iv_label,
+                        reason,
+                        jepa_dir,
+                        jepa_conf * 100.0,
+                        current_price
+                    );
+                    let _ =
+                        crate::trading_agents::trigger_background_agent_if_stale(&self.config_root, &sym, bg_ctx, 900);
+                    // Extend profit take only on high-conviction BULLISH JEPA (>=60% confidence) or AI BUY without BEARISH JEPA,
+                    // and arm trailing protection so gains are locked in if momentum fades.
+                    if (jepa_dir == "BULLISH" && jepa_conf >= 0.60) || (ai_bullish && jepa_dir != "BEARISH") {
+                        exit_reason = None;
+                        pos.trailing_armed = true;
+                        pos.peak_price = pos.peak_price.max(current_price);
+                        self.status_message = format!(
+                            "HOLD {} ({}): JEPA={} ({:.0}%) extending profit take (trailing armed)",
+                            sym,
+                            reason,
+                            jepa_dir,
+                            jepa_conf * 100.0
+                        );
+                    }
+                }
+
                 if let Some(reason) = exit_reason {
                     let exit_price = current_price * (1.0 - 0.0002);
                     let entry_notional = pos.entry_price * pos.qty;
@@ -1190,9 +1240,9 @@ impl PaperTradingBot {
                 // B. Handle Flat Position Entry:
                 // HARD RULES:
                 // 1. Only ONE position open per symbol.
-                // 2. Maximum 4 concurrent symbol positions across entire portfolio.
+                // 2. Maximum 1 concurrent symbol position across entire portfolio (98% allocation).
                 // 3. Strict 1.0x zero leverage with QFEX fractional lot sizing (0.001 lot step).
-                const MAX_CONCURRENT_POSITIONS: usize = 4;
+                const MAX_CONCURRENT_POSITIONS: usize = 1;
                 if self.positions.len() >= MAX_CONCURRENT_POSITIONS {
                     continue;
                 }
@@ -1221,7 +1271,10 @@ impl PaperTradingBot {
                 {
                     // Signal-only JEPA & AI triggering: only evaluate when a BUY signal actually occurs.
                     let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym);
-                    let jepa_allows_entry = jepa_forecast.as_ref().map(|j| j.direction != "BEARISH").unwrap_or(true);
+                    let jepa_allows_entry = jepa_forecast
+                        .as_ref()
+                        .map(|j| !(j.direction == "BEARISH" && j.confidence >= 0.55))
+                        .unwrap_or(true);
                     let jepa_dir_str = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
                     let bg_ctx = format!(
                         "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: BUY ({:?}) | JEPA: {} | LastPx: {:.2}",

@@ -21,6 +21,8 @@ pub enum Action {
     OpenProfile(String),
     Track(String, bool),
     AddToWatchlist(String),
+    /// Replace the watchlist with the exact promoted top-6 symbols.
+    SyncWatchlist(Vec<String>),
     /// Load a security into every pane of a colour link group.
     LinkedSymbol(crate::layouts::Link, String),
     /// Run a command line (`AAPL OMON`, `PORT REFRESH`) without adding it to the history.

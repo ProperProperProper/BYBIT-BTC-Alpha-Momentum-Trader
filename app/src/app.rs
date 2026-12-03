@@ -749,7 +749,17 @@ impl TerminalApp {
                     })
                     .collect();
                 filtered.dedup();
+                filtered.truncate(6);
                 app.watchlist = filtered;
+            }
+            if let Ok(sys) = tr_strategy::load_trading_system(&crate::worker::data_dir())
+                && !sys.active_symbols.is_empty()
+            {
+                let top_six: Vec<String> =
+                    sys.active_symbols.iter().map(|sym| tr_data::security(sym).key()).take(6).collect();
+                if !top_six.is_empty() {
+                    app.watchlist = top_six;
+                }
             }
             app.sidebar_open = s.sidebar;
             if let Some(w) = s.sidebar_width {
@@ -839,6 +849,14 @@ impl TerminalApp {
                     if !self.watchlist.contains(&key) {
                         self.status = format!("Added {key} to the watchlist");
                         self.watchlist.push(key);
+                        self.last_quotes = None;
+                        self.save_settings();
+                    }
+                }
+                Action::SyncWatchlist(syms) => {
+                    let new_keys: Vec<String> = syms.into_iter().map(|s| tr_data::security(&s).key()).take(6).collect();
+                    if self.watchlist != new_keys && !new_keys.is_empty() {
+                        self.watchlist = new_keys;
                         self.last_quotes = None;
                         self.save_settings();
                     }

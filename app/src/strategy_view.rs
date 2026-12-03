@@ -242,8 +242,14 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
     state.bot.positions = snap.positions;
     state.bot.trade_history = snap.trade_history;
     state.bot.session_phase = snap.session_phase;
+    let backtest_updated = snap.last_backtest_completed_ts != state.bot.last_backtest_completed_ts;
     state.bot.last_backtest_completed_ts = snap.last_backtest_completed_ts;
     state.bot.status_message = snap.status_message.clone();
+    if !snap.top_six_candidates.is_empty() && (state.sweep_results.is_empty() || backtest_updated) {
+        state.sweep_results = snap.top_six_candidates.clone();
+        let top_syms: Vec<String> = snap.top_six_candidates.iter().map(|r| r.symbol.clone()).collect();
+        actions.push(Action::SyncWatchlist(top_syms));
+    }
 
     egui::CollapsingHeader::new("QFEX API Credentials (24x7 Paper / Zero Leverage)")
         .default_open(!state.bot.qfex.has_credentials())
