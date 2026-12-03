@@ -11,11 +11,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use tokio::sync::Mutex;
 use tr_chart::gpu::{LineKind, LineRef};
 use tr_chart::scene::{Overlay, SeriesGpu, line_ref, marker_ref};
 use tr_core::indicators::registry::{Input, Plot, Tone};
-use tr_core::{Bar, Security, Series, Timeframe};
+use tr_core::{Bar, Series, Timeframe};
 #[cfg(not(target_arch = "wasm32"))]
 use tr_data::BarCache;
 use tr_data::{Provider, Quote, SearchHit, YieldCurves, rt};
@@ -387,13 +386,7 @@ impl Worker {
     pub fn spawn(ctx: egui::Context, provider: Provider) -> anyhow::Result<Self> {
         let (tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
         let (out, rx) = mpsc::channel();
-        let shared = Arc::new(Shared {
-            provider,
-            series: Default::default(),
-            sources: Default::default(),
-            out,
-            ctx,
-        });
+        let shared = Arc::new(Shared { provider, series: Default::default(), sources: Default::default(), out, ctx });
         rt::spawn(async move {
             while let Some(req) = req_rx.recv().await {
                 let s = shared.clone();

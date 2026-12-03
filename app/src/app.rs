@@ -1833,5 +1833,4 @@ mod tests {
         merge_quotes(&mut shown, &["xyz:SP500".into()], vec![]);
         assert!(shown.contains_key("xyz:GOLD"), "a perp nobody asked about this time stays");
     }
-
 }

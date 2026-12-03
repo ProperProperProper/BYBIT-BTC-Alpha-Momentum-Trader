@@ -494,7 +494,7 @@ impl TerminalApp {
 
     /// Point a symbol-driven pane at `symbol`. Returns whether it follows symbols.
     pub(super) fn set_pane_symbol(&mut self, i: usize, symbol: &str) -> bool {
-        let id = self.panes[i].id;
+        let _id = self.panes[i].id;
         let key = tr_data::security(symbol).key();
         match &mut self.panes[i].kind {
             PaneKind::Chart(c) => {

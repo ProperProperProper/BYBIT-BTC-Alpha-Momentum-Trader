@@ -164,7 +164,7 @@ impl BrokerState {
 /// map. Options are never repriced from their underlying.
 pub fn live_price(
     quotes: &std::collections::HashMap<String, tr_data::Quote>,
-    testnet: &std::collections::HashMap<String, f64>,
+    _testnet: &std::collections::HashMap<String, f64>,
     p: &Position,
 ) -> Option<f64> {
     if p.kind == tr_broker::InstrumentKind::Option {

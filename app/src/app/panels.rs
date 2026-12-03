@@ -10,7 +10,6 @@ use crate::action::Action;
 use crate::markets_view;
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
-use crate::worker::Request;
 
 impl TerminalApp {
     /// Draw pane `i` into `rect`. Returns its actions and whether it was clicked.
@@ -30,7 +29,7 @@ impl TerminalApp {
             actions.append(&mut c.actions);
             return (actions, clicked);
         }
-        let freshness = self.congress_freshness();
+        let _freshness = self.congress_freshness();
         let inner = rect.shrink2(vec2(dp(8.0), dp(4.0)));
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner).id_salt(("pane", id)));
         child.set_clip_rect(inner.intersect(ui.clip_rect()));
