@@ -882,7 +882,7 @@ impl PaperTradingBot {
                 // Pace QFEX REST candle pulls to avoid bursting the exchange API
                 // during the daily full-universe sweep.
                 if idx > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 }
                 let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
                 self.process_sweep_symbol(&sym, &active_norm, bars_1m);
