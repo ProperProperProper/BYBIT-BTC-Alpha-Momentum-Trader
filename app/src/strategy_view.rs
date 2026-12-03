@@ -363,7 +363,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     let bars_1m = load_real_history(&state.symbol, 1000);
                     let agg = resolve_interval_bars(&bars_1m, None, state.active_interval);
                     if let Some(latest_ts) = agg.last().map(|b| b.ts)
-                        && state.last_agent_bar_time != Some(latest_ts) {
+                        && state.last_agent_bar_time.is_none_or(|last| latest_ts - last >= 900) {
                             state.last_agent_bar_time = Some(latest_ts);
                             auto_trigger = true;
                         }
