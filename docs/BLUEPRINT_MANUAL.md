@@ -1,102 +1,94 @@
-# US-QFEX Alpha Momentum Trader — System Blueprint & Operations Manual
+# US-QFEX Alpha Momentum Trader — Complete Engineering & Operations Manual
 
-## 1. Executive Blueprint
+## 1. System Architecture & Runtime Topology
 
-`US-QFEX Alpha Momentum Trader` is a 24×7 US-Equity Perpetuals (`-USD`) quantitative trading platform built in Rust. It separates **market-data ingestion**, **walk-forward strategy optimization**, **self-supervised JEPA/AI gating**, and **zero-leverage paper execution** into deterministic, crash-safe pipelines backed by SQLite (`bars.sqlite3`) and JSON state (`paper_trader_state.json`, `trading_system.json`).
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                         QFEX REST / WebSocket API                       │
-└───────────────┬─────────────────────────────────────┬───────────────────┘
-                │ 1s pacing + 429/503 retry           │ Live quotes
-                ▼                                     ▼
-┌───────────────────────────────┐     ┌───────────────────────────────────┐
-│  Scheduler 1: Discovery       │     │  Scheduler 2: Candle Ingestion    │
-│  (Daily / Manual)             │     │  - Backfill < 7,200 1m bars       │
-│  -> active_universe (SQLite)  │     │  - Delta top-up >= 3,600s         │
-└───────────────┬───────────────┘     │  - Immutable ON CONFLICT IGNORE   │
-                │                     └───────────────┬───────────────────┘
-                ▼                                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                bars.sqlite3 (Canonical 1m + Aggregated TFs)             │
-└───────────────┬─────────────────────────────────────┬───────────────────┘
-                │ 10,000 1m bars / symbol             │ Live 1m + MTF
-                ▼                                     ▼
-┌───────────────────────────────┐     ┌───────────────────────────────────┐
-│  Scheduler 3: Walk-Forward    │     │  PaperTradingBot::tick()          │
-│  (Every 60m post-completion)  │     │  - Evaluates all 6 active_symbols │
-│  - >= 120 bars / interval     │────►│  - MAX_CONCURRENT_POSITIONS = 1   │
-│  - Top-6 -> trading_system    │     │  - Entry/Exit JEPA + AI Gates     │
-└───────────────────────────────┘     └───────────────────────────────────┘
-```
+- **Binary:** `us-qfex-trader` (`/Applications/US-QFEX Alpha Momentum Trader.app/Contents/MacOS/us-qfex-trader`)
+- **State Directory:** `~/Library/Application Support/us-qfex-trader/`
+- **Workspace Crates:**
+  - `crates/core` (`tr-core`): `Bar`, `Timeframe`, `AssetClass`, `Security`, technical indicators.
+  - `crates/data` (`tr-data`): QFEX REST/WebSocket client (`qfex.rs`), SQLite `BarCache` (`cache.rs`), 24h market-data aggregator (`markets.rs`).
+  - `crates/strategy` (`tr-strategy`): DRBT-Grid signal engine, `RiskTracker`, walk-forward `optimizer.rs`, self-supervised `jepa.rs`, `trading_agents.rs`, `PaperTradingBot` (`bot.rs`), `BotRunner` (`runner.rs`).
+  - `crates/broker` (`tr-broker`): Order/portfolio abstractions and local secret store.
+  - `crates/chart` (`tr-chart`): `wgpu` candlestick, PGRID overlay, and trade-marker renderer.
+  - `crates/macos` (`tr-macos`): macOS native notifications, modal alerts, and audio alarms.
+  - `app` (`us-qfex-trader`): Desktop GUI (`eframe`/`egui`), Watchlist, Strategy Lab, Backtest Runner, and `Worker` async bridge.
 
 ---
 
-## 2. Data & Persistence Blueprint
+## 2. Configuration & State Schemas
 
-All runtime state lives in `~/Library/Application Support/us-qfex-trader/`:
+### 2.1 `trading_system.json`
+| Field | Type | Purpose |
+|---|---|---|
+| `active_symbol` | `String` | Primary promoted QFEX symbol (e.g. `"ZS-USD"`). |
+| `active_symbols` | `Vec<String>` | Exact Top-6 promoted symbols from the latest backtest cycle. |
+| `market` | `String` | Always `"QFEX"`. |
+| `minute_intervals` | `Vec<usize>` | `[4, 7, 9, 14, 19, 29, 44, 59, 60]`. |
+| `mode` | `String` | `"PAPER"`. |
+| `portfolio_allocation` | `f64` | `0.95` (95%–98% cash allocation). |
+| `research_workers` | `usize` | Parallel E-core worker count. |
+| `max_cpu_percent` | `f64` | Thermal/CPU ceiling (`78.0`). |
 
-| File | Format | Purpose | Mutability |
-|---|---|---|---|
-| `bars.sqlite3` | SQLite (WAL) | `bars (symbol, tf, ts, o, h, l, c, v)` & `active_universe` | **Append-only / Immutable** (`ON CONFLICT DO NOTHING`) |
-| `paper_trader_state.json` | JSON | `running`, `active_symbol`, `active_interval`, `active_params`, `paper_balance`, `positions`, `trade_history` | Updated on every trade, promotion, or status change |
-| `trading_system.json` | JSON | `active_symbol`, `active_symbols` (Top-6), `minute_intervals`, `mode` | Updated atomically by `run_backtest_scheduler` |
-| `strategies/*.json` | JSON | Per-symbol promoted interval, params, and backtest stats | Updated per optimization cycle |
-| `jepa_weights.json` | JSON | Online-updated 8-D JEPA encoder/predictor weights | Updated incrementally on unseen bars |
-| `agent_memory.json` | JSON | Ticker-isolated AI agent stances & lessons | Updated on signal-triggered AI runs |
+### 2.2 `paper_trader_state.json`
+| Field | Type | Purpose |
+|---|---|---|
+| `version` | `u32` | Schema version (`1`). |
+| `active_symbol` | `String` | Currently tracked primary symbol. |
+| `active_interval` | `usize` | Promoted interval in minutes (`4, 7, 9, 14, 19, 29, 44, 59, 60`). |
+| `active_params` | `StrategyParams` | `grid_lookback`, `grid_intervals`, `entry_mode`, `exit_mode`, `stop_loss_pct`, `take_profit_pct`, `trailing_activation_pct`, `trailing_stop_pct`. |
+| `running` | `bool` | Whether `PaperTradingBot::tick()` is active. |
+| `positions` | `HashMap<String, OpenPosition>` | Open positions keyed by QFEX symbol (`MAX_CONCURRENT_POSITIONS = 1`). |
+| `paper_balance` | `f64` | Available USD cash (`$100.00` starting balance). |
+| `last_backtest_completed_ts` | `Option<i64>` | Unix timestamp of last completed 60m backtest cycle. |
+| `status_message` | `String` | Latest execution/quote status. |
 
 ---
 
-## 3. Strategy & Walk-Forward Optimization Blueprint
+## 3. Market Data, Rate Limiting & SQLite Immutability (`crates/data`)
 
-### 3.1 DRBT-Grid Open-Cross
+### 3.1 QFEX Client (`qfex.rs`)
+- **Base URL:** `https://api.qfex.com` (overridable via `QFEX_API_BASE`).
+- **Symbol Normalization:** `to_qfex_symbol("NVDA") -> "NVDA-USD"`. `ANT-USD` and `OMH-USD` are permanently excluded.
+- **Pacing (`pace_request`):** Enforces `>= 1,000ms` between HTTP requests.
+- **Retry (`send_get_with_retry`):** Parses `Retry-After` on `429` and applies exponential backoff (`2^attempt`s) on `429` / `503`.
+- **Range Fetch (`fetch_1m_candles_range`):** Queries `/candles/{sym}?resolution=1MIN&fromISO=...&toISO=...`, sorts by `ts`, deduplicates by `ts`.
+
+### 3.2 `BarCache` (`cache.rs`)
+- **SQLite Schema (`bars.sqlite3`, WAL mode):**
+  ```sql
+  CREATE TABLE bars (
+      symbol TEXT NOT NULL, tf TEXT NOT NULL, ts INTEGER NOT NULL,
+      o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL, v REAL NOT NULL,
+      PRIMARY KEY (symbol, tf, ts)
+  ) WITHOUT ROWID;
+  ```
+- **Immutability:** `store()` uses `INSERT INTO bars ... ON CONFLICT (symbol, tf, ts) DO NOTHING`. Stored candles can never be modified.
+- **Backfill & Delta:**
+  - `bar_count(sym, M1) < 7200` → backfills `1,000`-bar chunks backwards from `earliest_bar_ts` (`MIN(ts)`).
+  - `bar_count >= 7200` → skips if `now_ts - latest_bar_ts < 3600`, else fetches delta since `latest_bar_ts`.
+
+---
+
+## 4. Strategy, Walk-Forward & Paper Execution (`crates/strategy`)
+
+### 4.1 DRBT-Grid Open-Cross & Walk-Forward (`optimizer.rs`)
 - **Intervals:** `4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, 1h (60)`.
-- **Grid:** Donchian channel (`grid_lookback ∈ 5..=120`) partitioned into `grid_intervals ∈ 2..=20` levels.
-- **Causal Execution:** Signals are evaluated on closed bars (`evaluate_signals`) and executed at the next bar / live quote with `±0.02%` slippage and QFEX fees (`0.10%` taker / `0.05%` maker).
+- **Hard 120-Bar Rule:** `run_interval_sweep_with_hourly` skips any interval where `eval_bars.len() < 120`.
+- **Evidence Gate:** `MIN_PROMOTION_TRADES = 1`.
+- **Top-6 Ranking (`rank_top_six_candidates`):** Qualifies `total_trades >= 3 && win_rate >= 80.0 && total_return_pct > 0.0`, sorts by qualification → `win_rate` → `total_return_pct`, keeps top 6.
 
-### 3.2 Walk-Forward & Ranking Rules
-1. **120-Bar Minimum:** `eval_bars.len() >= 120` is required for any interval to participate in optimization.
-2. **Evidence Gate:** `MIN_PROMOTION_TRADES = 1`.
-3. **Top-6 Selection (`rank_top_six_candidates`):**
-   - Qualifies candidates with `total_trades >= 3`, `win_rate >= 80.0%`, `total_return_pct > 0.0%`.
-   - Ranks by qualification → `win_rate` (desc) → `total_return_pct` (desc), keeping the **top 6**.
-
----
-
-## 4. Live Execution, Risk & JEPA/AI Blueprint
-
-- **Capital & Leverage:** `$100.00` USD starting balance, **`1.0x` zero leverage**, `0.001` fractional lot step, `~98%` cash allocation per trade.
-- **Position Limit:** `MAX_CONCURRENT_POSITIONS = 1` across all 6 `active_symbols`.
-- **Entry Gate:** `BUY` signals are vetoed if AI stance is `SELL` or JEPA predicts `BEARISH` with `confidence >= 55%`.
-- **Exit Gate:**
-  - **Hard Exits (`STOP_LOSS`, `TRAILING_STOP`):** Executed immediately, never overridden.
-  - **Soft Exits (`TAKE_PROFIT`, `OPEN_CROSSED_GRID_DOWN`):** Held to extend profit take if JEPA is `BULLISH` (`confidence >= 60%`) or AI is `BUY` (and JEPA != `BEARISH`), arming `trailing_armed = true` and updating `peak_price`.
+### 4.2 Live Paper Execution (`bot.rs::tick`)
+- **Multi-Symbol Scan:** Evaluates all 6 `active_symbols` from `trading_system.json` + any open position.
+- **Sizing & Fees:** `1.0x` zero leverage, `0.001` fractional lot step, `±0.02%` slippage, `0.10%` taker / `0.05%` maker QFEX fee.
+- **Hard Position Limit:** `MAX_CONCURRENT_POSITIONS = 1`.
+- **Symbol Rotation:** When `run_backtest_scheduler` finishes, if `active_symbol` is not in `top_six` and is flat, `active_symbol` switches to `top_six[0]`. Open positions on removed symbols are managed until exit.
 
 ---
 
-## 5. Desktop UI Blueprint (`app/`)
+## 5. JEPA & Native AI Agents (`jepa.rs`, `trading_agents.rs`)
 
-- **Sidebar (`chrome.rs`):**
-  - **Watchlist:** Synced to the exact 6 `active_symbols` from `trading_system.json`.
-  - **Backtest Results & Winning Strats:** Displays each of the 6 symbols with its promoted `★ <interval>`, net PnL, return %, win rate, profit factor, and trade count. Clicking opens `BacktestPaneState` on that exact `Timeframe`.
-- **Bottom Status Strip:** Shows active Fetch/Backtest/JEPA progress only when active.
-- **Strategy Lab (`strategy_view.rs`):** Displays `sweep_results` (Top-6) and manual controls for discovery, backtest, and AI/JEPA inspection.
-
----
-
-## 6. Operations & Verification Manual
-
-```sh
-# 1. Format & lint
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets
-
-# 2. Full test suite
-cargo test --workspace
-
-# 3. Release build & deploy (macOS)
-cargo build --release -p us-qfex-trader
-pkill -x us-qfex-trader || true
-cp -f target/release/us-qfex-trader "/Applications/US-QFEX Alpha Momentum Trader.app/Contents/MacOS/us-qfex-trader"
-open -a "/Applications/US-QFEX Alpha Momentum Trader.app"
-```
+- **8-D Latent Encoder:** `[log_ret, range, body, upper_wick, lower_wick, vol_ratio, dct_c1, dct_c2]`.
+- **Signal-Only Triggering:** Never triggered by fetches, ingestion, or backtests—only on live `BUY`/`EXIT` signals or manual Strategy Lab runs.
+- **Entry Gate:** Vetoes `BUY` if AI stance is `SELL` or JEPA is `BEARISH` with `confidence >= 55%`.
+- **Exit Gate:** Hard `STOP_LOSS` and `TRAILING_STOP` execute immediately. `TAKE_PROFIT` and `OPEN_CROSSED_GRID_DOWN` hold to extend profit take if JEPA is `BULLISH` (`confidence >= 60%`) or AI is `BUY` (and JEPA != `BEARISH`), arming `trailing_armed = true` and updating `peak_price`.
+- **LLM Config:** `chat_template_kwargs: { "enable_thinking": false }`, `max_tokens: 256`, ticker-isolated `agent_memory.json`, LaTeX stripped.
