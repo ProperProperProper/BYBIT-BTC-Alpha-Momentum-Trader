@@ -459,7 +459,7 @@ impl PaperTradingBot {
             initial_cutoff_ts,
         );
 
-        let count = candidate_count.clamp(16, 4_096);
+        let count = candidate_count.clamp(16, 100_000);
         let train_seed_slice = match initial_cutoff_ts {
             Some(cutoff) => {
                 let n = baseline_eval_bars.partition_point(|b| b.ts < cutoff);
@@ -469,7 +469,10 @@ impl PaperTradingBot {
         };
         // Seed generation only observes the earliest warmup training prefix (never future folds).
         let jepa_opt = crate::jepa::evaluate_jepa(train_seed_slice);
+        let persisted_seeds = crate::storage::load_profitable_params(&self.config_root, symbol, 512);
+        let mut warm_seeds: Vec<StrategyParams> = persisted_seeds.iter().map(|s| s.params.clone()).collect();
         let ai_seeds = crate::trading_agents::load_cached_ai_param_seeds(&self.config_root, symbol, 7200);
+        warm_seeds.extend(ai_seeds.iter().cloned());
         let stats_summary = format!(
             "wf_iv={} folds={} trades={} wr={:.1}% ret={:+.2}% pf={:.2}",
             format_interval_label(best_interval),
@@ -489,7 +492,7 @@ impl PaperTradingBot {
             1800,
         );
         let base_candidates =
-            generate_jepa_informed_candidates(count, &self.active_params, jepa_opt.as_ref(), &ai_seeds);
+            generate_jepa_informed_candidates(count, &self.active_params, jepa_opt.as_ref(), &warm_seeds);
         let mut any_interval_evaluated = false;
 
         for &iv in &STRATEGY_INTERVALS {
@@ -515,7 +518,7 @@ impl PaperTradingBot {
                     count,
                     &self.active_params,
                     long_interval_jepa.as_ref(),
-                    &ai_seeds,
+                    &warm_seeds,
                 );
                 &interval_candidates
             } else {
@@ -636,6 +639,15 @@ impl PaperTradingBot {
         if tr_data::to_qfex_symbol(symbol) == tr_data::to_qfex_symbol(&self.active_symbol) {
             self.active_interval = best_interval;
         }
+        if best_result.total_trades > 0 && best_result.total_return_pct > 0.0 {
+            let _ = crate::storage::save_profitable_params(
+                &self.config_root,
+                symbol,
+                best_interval,
+                &best_params,
+                &best_result,
+            );
+        }
         Ok((best_params, best_result))
     }
 
@@ -645,7 +657,7 @@ impl PaperTradingBot {
     /// the symbol in `trading_system.json` so all watchlist symbols continue to be monitored 24x7.
     pub fn auto_optimize_and_promote(&mut self, symbol: &str, bars: &[Bar]) -> Result<BacktestResult> {
         let prev_interval = self.active_interval;
-        let candidate_budget = if cfg!(test) { 64 } else { 256 };
+        let candidate_budget = if cfg!(test) { 64 } else { 100_000 };
         let (winning_params, result) = self.run_optimization(symbol, bars, candidate_budget)?;
         if result.total_trades > 0 {
             let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);

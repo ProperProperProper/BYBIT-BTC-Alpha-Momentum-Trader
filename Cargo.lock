@@ -6737,6 +6737,7 @@ dependencies = [
  "chrono",
  "rand 0.9.5",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",
