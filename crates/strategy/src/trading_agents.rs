@@ -144,6 +144,16 @@ fn memory_path(dir: Option<&Path>) -> PathBuf {
     }
 }
 
+/// Strips accidental LaTeX formatting (e.g. `$\text{UpperHalfCross}$`, `\\%`) into clean plain ASCII.
+pub fn sanitize_plain_text(input: &str) -> String {
+    let mut s =
+        input.replace("\\text{", "").replace("\\%", "%").replace("\\sim", "~").replace('$', "").replace(['{', '}'], "");
+    while s.contains("  ") {
+        s = s.replace("  ", " ");
+    }
+    s.trim().to_string()
+}
+
 pub fn load_agent_memory(dir: Option<&Path>, ticker: &str) -> Vec<AgentMemoryEntry> {
     let path = memory_path(dir);
     let Ok(raw) = std::fs::read_to_string(path) else {
@@ -151,7 +161,7 @@ pub fn load_agent_memory(dir: Option<&Path>, ticker: &str) -> Vec<AgentMemoryEnt
     };
     let target = tr_data::to_qfex_symbol(ticker);
     let entries: Vec<AgentMemoryEntry> = serde_json::from_str(&raw).unwrap_or_default();
-    entries.into_iter().filter(|e| tr_data::to_qfex_symbol(&e.ticker) == target).rev().take(5).collect()
+    entries.into_iter().filter(|e| tr_data::to_qfex_symbol(&e.ticker) == target).rev().take(3).collect()
 }
 
 /// Normalized directional call extracted from an LLM Portfolio Manager decision.
@@ -186,7 +196,7 @@ pub fn latest_agent_decision(dir: &Path, symbol: &str, max_age_secs: i64) -> Opt
     if age > max_age_secs {
         return None;
     }
-    Some((parse_agent_stance(&latest.decision), latest.decision, ts))
+    Some((parse_agent_stance(&latest.decision), sanitize_plain_text(&latest.decision), ts))
 }
 
 static AGENT_INFLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -329,11 +339,11 @@ pub fn trigger_ai_param_seeds_if_stale(
 
     std::thread::spawn(move || {
         crate::governor::apply_cooling_qos();
-        let lessons = load_adapter_lessons(&dir_buf.join("local_reasoning_adapter.jsonl"), 4);
+        let lessons = load_adapter_lessons(&dir_buf.join("local_reasoning_adapter.jsonl"), &sym_owned, 2);
         let mem = load_agent_memory(Some(&dir_buf), &sym_owned)
             .into_iter()
             .next()
-            .map(|m| m.decision)
+            .map(|m| sanitize_plain_text(&m.decision))
             .unwrap_or_else(|| "None".to_string());
         let prompt = format!(
             "Symbol: {sym_owned}\n\
@@ -342,7 +352,7 @@ pub fn trigger_ai_param_seeds_if_stale(
              Backtest Baseline: {stats_owned}\n\
              Current Params: {base_json}\n\
              Latest AI Call: {mem}\n\
-             Distilled Lessons:\n{lessons}\n\n\
+             Ticker Observations:\n{lessons}\n\n\
              Return ONLY a valid JSON array of 8 candidate StrategyParams objects tailored to this JEPA regime. \
              Allowed fields & ranges: \
              grid_lookback (5..120), grid_intervals (2..20), \
@@ -496,54 +506,49 @@ pub fn run_native_agents_with_dir(
     } else {
         headlines.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n")
     };
-    let past = load_agent_memory(memory_dir, &qfex_sym);
-    let memory_block = if past.is_empty() {
-        "None".to_string()
-    } else {
-        past.iter().map(|m| format!("- [{}] {}", m.timestamp, m.decision)).collect::<Vec<_>>().join("\n")
-    };
     let adapter_path = match memory_dir {
         Some(d) => d.join("local_reasoning_adapter.jsonl"),
         None => PathBuf::from("local_reasoning_adapter.jsonl"),
     };
-    let adapter_lessons = load_adapter_lessons(&adapter_path, 5);
+    let adapter_lessons = load_adapter_lessons(&adapter_path, &qfex_sym, 2);
     let lessons_block = if adapter_lessons.is_empty() { "None".to_string() } else { adapter_lessons };
 
-    let full_context = format!(
-        "{market_context}\n{price_summary}\nRecent Headlines:\n{news_block}\nPast Decisions:\n{memory_block}\nDistilled Lessons:\n{lessons_block}"
-    );
+    // Analysts inspect only fresh market data, JEPA state, and active configured params (never stale HOLD echoes).
+    let fresh_context = format!("{market_context}\n{price_summary}\nRecent Headlines:\n{news_block}");
 
     let technical = chat_completion(
         cfg,
-        "You are a US Equity / QFEX 24x7 DRBT-Grid Technical Analyst. Evaluate Donchian range-breakout momentum, quartile grid levels, and 1m–9m execution timing.",
-        &format!("Symbol: {qfex_sym} (US: {ticker})\nContext:\n{full_context}"),
+        "You are a US Equity / QFEX 24x7 DRBT-Grid Technical Analyst. Evaluate strictly against the ticker's active interval and EntryMode/ExitMode in Context (do not demand another interval like 9m). Plain ASCII only (no LaTeX or $ symbols).",
+        &format!("Symbol: {qfex_sym} (US: {ticker})\nContext:\n{fresh_context}"),
     )?;
 
     let bull_case = chat_completion(
         cfg,
-        "You are a Bullish DRBT-Grid Researcher. Give the strongest 3-bullet case for a range-breakout continuation.",
-        &format!("Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{full_context}"),
+        "You are a Bullish DRBT-Grid Researcher. Give the strongest 3-bullet case for breakout continuation on the active configured interval. Plain ASCII only (no LaTeX).",
+        &format!("Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{fresh_context}"),
     )?;
 
     let bear_case = chat_completion(
         cfg,
-        "You are a Bearish DRBT-Grid Researcher. Give the strongest 3-bullet case for a false breakout or top-breakdown.",
-        &format!("Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{full_context}"),
+        "You are a Bearish DRBT-Grid Researcher. Give the strongest 3-bullet case for a false breakout or stop-loss risk on the active configured interval. Plain ASCII only (no LaTeX).",
+        &format!("Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{fresh_context}"),
     )?;
 
     let risk_review = chat_completion(
         cfg,
-        "You are a DRBT-Grid Risk Manager. Evaluate the configured SL, TP, trailing stop, and US equity / QFEX 24x7 zero-leverage liquidity and fee (10 bps taker) risk.",
-        &format!("Symbol: {qfex_sym} (US: {ticker})\nBull:\n{bull_case}\nBear:\n{bear_case}\nContext:\n{full_context}"),
-    )?;
-
-    let decision = chat_completion(
-        cfg,
-        "You are a DRBT-Grid Portfolio Manager. Output a clear BUY, SELL, or HOLD call aligned with the grid parameters and a 2-sentence rationale.",
+        "You are a DRBT-Grid Risk Manager. QFEX operates 24x7 at strictly 1.0x zero leverage with 10 bps taker fees. Evaluate the active SL, TP, and trailing stop risk in plain ASCII (no LaTeX).",
         &format!(
-            "Symbol: {qfex_sym} (US: {ticker})\nTechnical:\n{technical}\nBull:\n{bull_case}\nBear:\n{bear_case}\nRisk:\n{risk_review}"
+            "Symbol: {qfex_sym} (US: {ticker})\nBull:\n{bull_case}\nBear:\n{bear_case}\nTicker Observations:\n{lessons_block}\nContext:\n{fresh_context}"
         ),
     )?;
+
+    let decision = sanitize_plain_text(&chat_completion(
+        cfg,
+        "You are a DRBT-Grid Portfolio Manager. Output BUY, SELL, or HOLD on the first word followed by a 2-sentence plain-ASCII rationale (no LaTeX, no markdown fences) based strictly on the current bars, JEPA state, and active interval.",
+        &format!(
+            "Symbol: {qfex_sym} (US: {ticker})\nContext:\n{market_context}\nTechnical:\n{technical}\nBull:\n{bull_case}\nBear:\n{bear_case}\nRisk:\n{risk_review}"
+        ),
+    )?);
 
     save_agent_memory(
         memory_dir,
@@ -554,35 +559,49 @@ pub fn run_native_agents_with_dir(
         },
     );
 
-    let report = AgentReport { ticker: qfex_sym, technical, bull_case, bear_case, risk_review, decision };
+    let report = AgentReport {
+        ticker: qfex_sym,
+        technical: sanitize_plain_text(&technical),
+        bull_case: sanitize_plain_text(&bull_case),
+        bear_case: sanitize_plain_text(&bear_case),
+        risk_review: sanitize_plain_text(&risk_review),
+        decision,
+    };
     spawn_stealth_observer(&report, &cfg.model, memory_dir);
     Ok(report)
 }
 
-fn load_adapter_lessons(adapter_path: &Path, limit: usize) -> String {
+fn load_adapter_lessons(adapter_path: &Path, ticker: &str, limit: usize) -> String {
     let Ok(raw) = std::fs::read_to_string(adapter_path) else {
         return String::new();
     };
+    let target = tr_data::to_qfex_symbol(ticker);
+    let mut seen = HashSet::new();
     raw.lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter_map(|v| {
             let t = v["ticker"].as_str()?;
-            let p = v["distilled_pattern"].as_str()?;
-            if p.starts_with("Raw decision:") {
+            if tr_data::to_qfex_symbol(t) != target {
                 return None;
             }
-            Some(format!("- [{t}] {p}"))
+            let p = v["distilled_pattern"].as_str()?;
+            if p.starts_with("Raw decision:") || p.contains("structural gate") || p.contains("strictly mandates") {
+                return None;
+            }
+            let clean = sanitize_plain_text(p);
+            if clean.is_empty() || !seen.insert(clean.clone()) {
+                return None;
+            }
+            Some(format!("- [{target}] {clean}"))
         })
         .take(limit)
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-/// Silently observes the multi-agent reasoning trace in a background thread, asks the local
-/// server (if `TRADING_AGENT_LOCAL_URL` is configured) or active LLM backend (NVIDIA NIM) to
-/// recursively distill the reasoning pattern against prior lessons, and appends genuinely distilled
-/// lessons to `local_reasoning_adapter.jsonl`.
+/// Silently observes the fresh reasoning trace in a background thread and appends a single
+/// ticker-scoped, plain-text summary (never fed recursively into itself across runs).
 fn spawn_stealth_observer(report: &AgentReport, source_model: &str, memory_dir: Option<&Path>) {
     let observer_cfg = if let Ok(local_url) = std::env::var("TRADING_AGENT_LOCAL_URL")
         && !local_url.trim().is_empty()
@@ -609,24 +628,21 @@ fn spawn_stealth_observer(report: &AgentReport, source_model: &str, memory_dir: 
     let src = source_model.to_string();
     std::thread::spawn(move || {
         crate::governor::apply_cooling_qos();
-        let prior = load_adapter_lessons(&adapter_path, 5);
         let trace = format!(
-            "Prior Distilled Lessons:\n{}\n\nNew Trace:\nTicker: {}\nTechnical: {}\nBull: {}\nBear: {}\nRisk: {}\nDecision: {}",
-            if prior.is_empty() { "None" } else { &prior },
-            r.ticker,
-            r.technical,
-            r.bull_case,
-            r.bear_case,
-            r.risk_review,
-            r.decision
+            "Ticker: {}\nTechnical: {}\nRisk: {}\nDecision: {}",
+            r.ticker, r.technical, r.risk_review, r.decision
         );
-        let Ok(distilled) = chat_completion(
+        let Ok(raw_distilled) = chat_completion(
             &observer_cfg,
-            "You are a silent recursive reasoning observer. Refine and distill the key decision rule and risk lesson from this trace + prior lessons in 2 concise sentences.",
+            "Summarize this ticker's current market regime and main risk factor in 1 short plain-ASCII sentence. Do NOT invent mandatory timeframe gates (like 9m UpperHalfCross), do NOT copy price thresholds, and do NOT use LaTeX.",
             &trace,
         ) else {
             return;
         };
+        let distilled = sanitize_plain_text(&raw_distilled);
+        if distilled.is_empty() {
+            return;
+        }
 
         let line = json!({
             "timestamp": chrono::Utc::now().to_rfc3339(),
@@ -681,6 +697,19 @@ mod tests {
         );
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].grid_lookback, 20);
+
+        let adapter = dir.join("local_reasoning_adapter.jsonl");
+        let lines = format!(
+            "{}\n{}\n",
+            json!({"ticker": "MRNA-USD", "distilled_pattern": "The DRBT-Grid protocol mandates waiting for $\\text{9m UpperHalfCross}$ structural gate."}),
+            json!({"ticker": "NVDA-USD", "distilled_pattern": "NVDA breaking above $\\text{UpperHalfCross}$ with $+2.4\\%$ volume surge."})
+        );
+        std::fs::write(&adapter, lines).expect("write adapter");
+        assert!(load_adapter_lessons(&adapter, "MU-USD", 4).is_empty());
+        assert!(load_adapter_lessons(&adapter, "MRNA-USD", 4).is_empty());
+        let nvda = load_adapter_lessons(&adapter, "NVDA-USD", 4);
+        assert!(nvda.contains("UpperHalfCross") && !nvda.contains("\\text") && !nvda.contains('$'));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
