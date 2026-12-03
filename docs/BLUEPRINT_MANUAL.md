@@ -54,7 +54,7 @@
   - `active_universe (symbol TEXT PRIMARY KEY, updated_ts INTEGER)`
 - **Methods:**
   - `open(path)` / `open_in_memory()`
-  - `store(&mut self, symbol: &str, tf: Timeframe, bars: &[Bar]) -> Result<()>`: Uses `ON CONFLICT (symbol, tf, ts) DO NOTHING` — stored candles are **immutable**.
+  - `store(&mut self, symbol: &str, tf: Timeframe, bars: &[Bar]) -> Result<()>`: Uses `ON CONFLICT (symbol, tf, ts) DO UPDATE SET ... WHERE bars.ts >= (strftime('%s', 'now') - 120)` — **what:** allows the currently-forming live bar (`< 120s` old) to update its close/high/low/volume, **why:** ensures live `1m` bars reflect their final close without ever mutating closed historical bars.
   - `latest_bar_ts(&self, symbol: &str, tf: Timeframe) -> Option<i64>`: `MAX(ts)` for delta top-up.
   - `earliest_bar_ts(&self, symbol: &str, tf: Timeframe) -> Option<i64>`: `MIN(ts)` for historical backfill.
   - `bar_count(&self, symbol: &str, tf: Timeframe) -> usize`: `COUNT(*)` for `7,200`-bar backfill threshold.
@@ -313,9 +313,9 @@ Given `bars[i - grid_lookback .. i]` on any timeframe `T ∈ {4m, 7m, 9m, 14m, 1
 
 ## 9. Edge Cases, Failure Modes & Invariant Guarantees
 
-1. **Zero-Duplicate & Immutable History:**
-   - `bars.sqlite3` enforces `PRIMARY KEY (symbol, tf, ts)` and `ON CONFLICT (symbol, tf, ts) DO NOTHING`.
-   - Backfill (`fromISO`/`toISO` below `earliest_bar_ts`), hourly delta top-up (above `latest_bar_ts`), and live `tick()` can never overwrite or duplicate an existing candle.
+1. **Zero-Duplicate & Closed-Bar Immutability:**
+   - `bars.sqlite3` enforces `PRIMARY KEY (symbol, tf, ts)` and `ON CONFLICT (symbol, tf, ts) DO UPDATE SET ... WHERE bars.ts >= (strftime('%s', 'now') - 120)`.
+   - **Why:** Live forming candles update accurately as ticks arrive, while closed historical bars (`> 120s` old) are strictly immutable across backfills, hourly delta top-ups, and `tick()` runs.
 2. **Open-Position Protection During Symbol Rotation:**
    - If `active_symbol` drops out of `top_six` while holding an open position, `run_backtest_scheduler` does **not** force-close or abandon it.
    - `tick()` always appends `self.positions.keys()` to `symbols_to_check`, managing the position until exit, after which the removed symbol is no longer evaluated.
