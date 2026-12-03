@@ -893,22 +893,40 @@ impl PaperTradingBot {
 
         let now_ts = chrono::Utc::now().timestamp();
         let cache_opt = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")).ok();
-        let mut target: Option<(usize, String, Option<i64>)> = None;
+        let mut target: Option<(usize, String, Option<i64>, Option<i64>, usize)> = None;
         for _ in 0..universe.len() {
             let idx = self.ingestion_cursor % universe.len();
             self.ingestion_cursor = self.ingestion_cursor.wrapping_add(1);
             let sym = universe[idx].clone();
             let latest_ts = cache_opt.as_ref().and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
-            if latest_ts.is_some_and(|ts| now_ts - ts < 3600) {
+            let earliest_ts = cache_opt.as_ref().and_then(|c| c.earliest_bar_ts(&sym, Timeframe::M1));
+            let count = cache_opt.as_ref().map_or(0, |c| c.bar_count(&sym, Timeframe::M1));
+            let needs_backfill = count < 7200 && earliest_ts.is_some();
+            if !needs_backfill && latest_ts.is_some_and(|ts| now_ts - ts < 3600) {
                 continue;
             }
-            target = Some((idx, sym, latest_ts));
+            target = Some((idx, sym, latest_ts, earliest_ts, count));
             break;
         }
-        let Some((idx, sym, latest_ts)) = target else {
+        let Some((idx, sym, latest_ts, earliest_ts, count)) = target else {
             self.candle_ingestion_progress = format!("Up-to-date ({}/{})", universe.len(), universe.len());
             return Ok(());
         };
+
+        if count < 7200
+            && let Some(min_ts) = earliest_ts
+        {
+            self.candle_ingestion_progress =
+                format!("Backfilling {}/{} ({}, {}/7200)", idx + 1, universe.len(), sym, count);
+            let from_ts = min_ts - 1000 * 60;
+            if let Ok(older_bars) = self.qfex.fetch_1m_candles_range(&sym, from_ts, min_ts).await
+                && !older_bars.is_empty()
+            {
+                let accumulated = self.merge_candles(&sym, older_bars);
+                self.persist_all_intervals(&sym, &accumulated, None);
+            }
+            return Ok(());
+        }
 
         let delta_limit = match latest_ts {
             Some(ts) => (((now_ts - ts) / 60).max(0) as usize + 2).clamp(2, 1000),

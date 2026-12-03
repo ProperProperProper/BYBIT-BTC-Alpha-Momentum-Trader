@@ -399,6 +399,34 @@ impl QfexClient {
 
     /// Fetches OHLCV candles from QFEX REST API (`GET /candles/{symbol}`).
     /// For 2m..9m (except native 5m), fetches 1MIN candles and resamples locally.
+    /// Fetches `1MIN` candles for `symbol` between `from_ts` and `to_ts` (Unix seconds).
+    pub async fn fetch_1m_candles_range(&self, symbol: &str, from_ts: i64, to_ts: i64) -> Result<Vec<Bar>> {
+        let qfex_sym = to_qfex_symbol(symbol);
+        let url = format!("{}/candles/{}", self.base_url, qfex_sym);
+        let from_iso = chrono::DateTime::from_timestamp(from_ts, 0)
+            .unwrap_or_else(chrono::Utc::now)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let to_iso = chrono::DateTime::from_timestamp(to_ts, 0)
+            .unwrap_or_else(chrono::Utc::now)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let resp = self
+            .send_get_with_retry(
+                &url,
+                &[("resolution", "1MIN"), ("fromISO", from_iso.as_str()), ("toISO", to_iso.as_str())],
+            )
+            .await?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            bail!("QFEX /candles returned {status} for {qfex_sym}: {body}");
+        }
+        let json: serde_json::Value = resp.json().await.context("QFEX /candles invalid JSON")?;
+        let mut bars = parse_qfex_candles(&json);
+        bars.sort_by_key(|b| b.ts);
+        bars.dedup_by_key(|b| b.ts);
+        Ok(bars)
+    }
+
     pub async fn fetch_candles(&self, symbol: &str, interval: &str, limit: usize) -> Result<Vec<Bar>> {
         let qfex_sym = to_qfex_symbol(symbol);
         let url = format!("{}/candles/{}", self.base_url, qfex_sym);

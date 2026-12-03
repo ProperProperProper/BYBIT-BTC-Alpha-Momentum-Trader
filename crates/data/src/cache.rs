@@ -80,6 +80,24 @@ impl BarCache {
             .flatten()
     }
 
+    pub fn earliest_bar_ts(&self, symbol: &str, tf: Timeframe) -> Option<i64> {
+        self.conn
+            .query_row("SELECT MIN(ts) FROM bars WHERE symbol = ?1 AND tf = ?2", params![symbol, tf.label()], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .ok()
+            .flatten()
+    }
+
+    pub fn bar_count(&self, symbol: &str, tf: Timeframe) -> usize {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM bars WHERE symbol = ?1 AND tf = ?2", params![symbol, tf.label()], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+
     /// The most recent `limit` cached bars, ascending.
     pub fn load(&self, symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Bar>> {
         let mut st = self.conn.prepare_cached(
