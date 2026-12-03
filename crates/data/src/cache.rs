@@ -81,6 +81,7 @@ impl BarCache {
             .flatten()
     }
 
+    /// Returns the earliest stored Unix timestamp (`MIN(ts)`) for `symbol` and `tf`, used for historical backfill.
     pub fn earliest_bar_ts(&self, symbol: &str, tf: Timeframe) -> Option<i64> {
         self.conn
             .query_row("SELECT MIN(ts) FROM bars WHERE symbol = ?1 AND tf = ?2", params![symbol, tf.label()], |r| {
@@ -90,6 +91,7 @@ impl BarCache {
             .flatten()
     }
 
+    /// Returns the total number of stored bars for `symbol` and `tf`, used to check the `7,200`-bar backfill threshold.
     pub fn bar_count(&self, symbol: &str, tf: Timeframe) -> usize {
         self.conn
             .query_row("SELECT COUNT(*) FROM bars WHERE symbol = ?1 AND tf = ?2", params![symbol, tf.label()], |r| {

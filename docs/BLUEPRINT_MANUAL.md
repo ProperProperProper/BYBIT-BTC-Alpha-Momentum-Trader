@@ -194,3 +194,8 @@ pkill -x us-qfex-trader || true
 cp -f target/release/us-qfex-trader "/Applications/US-QFEX Alpha Momentum Trader.app/Contents/MacOS/us-qfex-trader"
 open -a "/Applications/US-QFEX Alpha Momentum Trader.app"
 ```
+
+---
+
+## 11. Function-by-Function Annotated Reference
+
