@@ -277,3 +277,34 @@ Given `bars[i - grid_lookback .. i]` on any timeframe `T ∈ {4m, 7m, 9m, 14m, 1
     "SELECT COUNT(DISTINCT symbol), COUNT(*), datetime(MAX(ts), 'unixepoch') FROM bars WHERE tf = '1m';"
   ```
 - **Free Build Cache:** `cargo clean` frees `target/` (~17–19 GB) without affecting `/Applications/US-QFEX Alpha Momentum Trader.app`.
+
+---
+
+## 8. Exhaustive Reference: Intervals, Modes, Environment & UI
+
+### 8.1 Strategy Intervals & `Timeframe` Mapping
+| Minutes | `Timeframe` Variant | Label | Min `1m` Bars for `120` Candles |
+|---|---|---|---|
+| `4` | `Timeframe::M4` | `4m` | `480` |
+| `7` | `Timeframe::M7` | `7m` | `840` |
+| `9` | `Timeframe::M9` | `9m` | `1,080` |
+| `14` | `Timeframe::M14` | `14m` | `1,680` |
+| `19` | `Timeframe::M19` | `19m` | `2,280` |
+| `29` | `Timeframe::M29` | `29m` | `3,480` |
+| `44` | `Timeframe::M44` | `44m` | `5,280` |
+| `59` | `Timeframe::M59` | `59m` | `7,080` |
+| `60` | `Timeframe::H1` | `1h` | `7,200` |
+
+### 8.2 Environment Variables
+- `QFEX_API_BASE`: Override QFEX REST base URL (default `https://api.qfex.com`).
+- `QFEX_PUBLIC_KEY` / `QFEX_SECRET_KEY`: QFEX API credentials (falls back to macOS Keychain).
+- `TR_HISTORY_LIMIT`: Override `default_limit(tf)` (`5,000` bars).
+- `TR_PROVIDER`: Override market-data provider (`sample` for offline testing).
+
+### 8.3 Thermal & CPU Governance (`governor.rs`)
+- `detect_cpu_topology()`: Detects Apple Silicon E-cores and limits parallel interval sweep workers to `e_cores.min(intervals.len()).max(1)`.
+- `apply_cooling_qos()` & `pace_for_cooling(thermal)`: Pins background sweep threads to Darwin background QoS and paces loops when thermal pressure rises.
+
+### 8.4 Desktop UI Panes & Shortcuts
+- **Sidebar (`chrome.rs`):** `Watchlist` (exact Top-6), `Backtest Results & Winning Strats` (clicking opens `BacktestPaneState` on the exact promoted `Timeframe`), `Portfolio`, `Positions` (`POS`), `Orders` (`ORD`), `Accounts` (`ACCT`), `Brokerage Settings`.
+- **Shortcuts:** `⌘K` (Command Palette), `F5` (Watchlist), `F12` (Frame Timing), `Esc` (Close active modal/ticket).
