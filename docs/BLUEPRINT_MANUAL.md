@@ -255,7 +255,7 @@ open -a "/Applications/US-QFEX Alpha Momentum Trader.app"
   - `active_universe (symbol TEXT PRIMARY KEY, updated_ts INTEGER)`
 - **Methods:**
   - `open(path)` / `open_in_memory()`
-  - `store(&mut self, symbol: &str, tf: Timeframe, bars: &[Bar]) -> Result<()>`: Uses `ON CONFLICT (symbol, tf, ts) DO NOTHING` — stored candles are **immutable**.
+  - `store(&mut self, symbol: &str, tf: Timeframe, bars: &[Bar]) -> Result<()>`: Uses `ON CONFLICT (symbol, tf, ts) DO UPDATE SET ... WHERE bars.ts >= (strftime('%s', 'now') - 120)` — live forming bars update in-place while closed historical bars remain strictly immutable.
   - `latest_bar_ts(&self, symbol: &str, tf: Timeframe) -> Option<i64>`: `MAX(ts)` for delta top-up.
   - `earliest_bar_ts(&self, symbol: &str, tf: Timeframe) -> Option<i64>`: `MIN(ts)` for historical backfill.
   - `bar_count(&self, symbol: &str, tf: Timeframe) -> usize`: `COUNT(*)` for `7,200`-bar backfill threshold.
@@ -324,37 +324,41 @@ open -a "/Applications/US-QFEX Alpha Momentum Trader.app"
 # Chapter 3: `tr-broker`, `tr-chart`, and `tr-macos`
 
 ## 1. `tr-broker` (`crates/broker/src/`)
-- **`model.rs`**: `Account`, `Position`, `Order`, `InstrumentKind` (`Stock`, `Etf`, `Option`, `Future`), `Portfolio`, `totals()`.
-- **`client.rs` / `trading.rs`**: Signed broker-gateway order preview, placement, cancellation, and capability checks.
-- **`secrets.rs`**: macOS Keychain & private file-store secret management (never logs secrets in `Debug`).
-- **`sample.rs`**: Deterministic offline simulator for unit/integration tests.
+- **What it is:** The brokerage abstraction, portfolio accounting, and local credential-store crate (`Account`, `Position`, `Order`, `InstrumentKind`, `Portfolio`).
+- **How it works:** Models multi-account holdings, computes mark-to-market `Portfolio::totals()`, handles signed gateway order previews/cancellations (`client.rs`, `trading.rs`), and stores API secrets in macOS Keychain / private file stores (`secrets.rs`) with `Debug` redaction. Includes an offline deterministic simulator (`sample.rs`) for integration tests.
+- **How it ties in:** Feeds `Portfolio` and `Order` types into `TerminalApp` (`portfolio_view.rs`, `trading.rs`) and `Worker::SyncPaperTrading` (`paper_trader_state.json` → `PaperFunds` / `PaperPosition`).
 
 ## 2. `tr-chart` (`crates/chart/src/`)
-- **`gpu.rs`**: `wgpu` instanced candlestick, volume, and line-series renderer (`SeriesGpu::build`, `ChartCallback`, `Reveal`).
-- **`scene.rs`**: `ChartType` (`Candles`, `Bars`, `Line`, `Area`), `PricePane`, `Overlay`, `LineKind`, `marker_ref`.
-- **`viewport.rs` & `scale.rs`**: `Viewport` (zoom, pan, `visible_range`) and `PriceScale` (linear/log).
-- **`drawings.rs`**: Interactive chart drawing tools (`Anchor`, `Drawing`, `Shape`, `Tool`).
+- **What it is:** A `wgpu` GPU-accelerated financial charting engine (`gpu.rs`, `scene.rs`, `viewport.rs`, `scale.rs`, `drawings.rs`).
+- **How it works:** Pre-builds instanced GPU vertex/pyramid buffers (`SeriesGpu::build`) on a background pool (`build_gpu`), maps bar indices and prices via `Viewport` (`visible_range`) and `PriceScale` (linear/log), and renders `Candles`, `Bars`, `Line`, `Area`, volume histograms, Donchian `PGRID` overlays, and `B`/`S` trade markers at 60+ FPS.
+- **How it ties in:** `ChartState` (`app/src/chart_view.rs`) and `BacktestPaneState` (`app/src/backtest_view.rs`) own `SeriesGpu` + `Viewport` instances and invoke `ChartCallback` inside `egui` paint callbacks.
 
 ## 3. `tr-macos` (`crates/macos/src/`)
-- **`send_desktop_notification(title, subtitle, body, sound)`**: Native macOS banner notifications.
-- **`show_system_modal_alert(title, body, is_buy)`**: Native macOS alert modal for live BUY/SELL signals.
-- **`play_loud_alarm_sequence(is_buy)`**: Audio alert sequence on signal execution.
+- **What it is:** Native macOS desktop alerting bridge (`send_desktop_notification`, `show_system_modal_alert`, `play_loud_alarm_sequence`).
+- **How it works:** Invokes macOS Notification Center banners, native modal dialogs, and system audio alerts (`Sosumi` / alarm sequence) without blocking the async trading loop.
+- **How it ties in:** Called directly by `PaperTradingBot::tick()` whenever a live `BUY` or `SELL` paper trade executes, surfacing immediate audible and visual alerts even when the app window is minimized.
+
 # Chapter 4: `us-qfex-trader` (`app/src/`) — Desktop UI & Async Worker
 
 ## 1. `action.rs` — Shared UI Actions
-- **`Action`**: `OpenChart`, `OpenTicker`, `AddToWatchlist`, `SyncWatchlist(Vec<String>)`, `LinkedSymbol`, `Command(String)`, `ShowStratChart(String, Timeframe)`.
+- **What it is:** Centralized UI event enum (`Action`) and legacy `FeedFilter` stub (`app/src/action.rs`).
+- **How it works:** Any pane (`chrome.rs`, `strategy_view.rs`, `chart_view.rs`, `portfolio_view.rs`) emits `Vec<Action>` (`OpenChart`, `AddToWatchlist`, `SyncWatchlist(Vec<String>)`, `LinkedSymbol`, `Command(String)`, `ShowStratChart(String, Timeframe)`).
+- **How it ties in:** `TerminalApp::update()` collects all emitted `Action`s each frame and dispatches them centrally, keeping pane rendering pure and decoupled from global app state.
 
 ## 2. `app.rs` (`TerminalApp`)
-- **Startup (`App::new`):** Loads `settings.json`, filters out `ANT-USD`/`OMH-USD`, and syncs `app.watchlist` directly from `trading_system.json` (`active_symbols`, capped at 6).
-- **Action Dispatch:** `Action::SyncWatchlist(syms)` replaces `self.watchlist` with the exact 6 promoted symbols and persists `settings.json`. `Action::ShowStratChart(s, tf)` opens `BacktestPaneState` on `tf`.
+- **What it is:** Top-level `eframe::App` state machine owning workspace panes, `watchlist`, `quotes`, `worker`, `demo`, `prefs`, and `broker`.
+- **How it works:** On startup (`App::new`), loads `settings.json`, purges blacklisted/legacy symbols (`ANT-USD`, `OMH-USD`), and syncs `self.watchlist` from `trading_system.json` (`active_symbols`, capped at 6). Every frame it drains `Worker::rx`, dispatches `Action`s, and persists layout/settings changes.
+- **How it ties in:** Acts as the central hub connecting user commands (`⌘K` palette, sidebar clicks, toolbar buttons) to `Worker` requests and `BotRunner` snapshots.
 
 ## 3. `app/chrome.rs` — Sidebar & Status Strip
-- **Watchlist:** Renders the 6 `self.watchlist` symbols with 24h QFEX quotes.
-- **Backtest Results & Winning Strats:** Reads `tr_strategy::symbol_promoted_stats(&sec.ticker)` for each symbol in `self.watchlist`, dynamically measures ticker width so the `★ <interval>` badge never overlaps, and maps all intervals (`M4..M59, H1, H6`) to their exact `Timeframe`.
+- **What it is:** Renders the left source-list sidebar (`Watchlist`, `AI Quantitative Engine`, `Backtest Results & Winning Strats`, `Portfolio` shortcuts) and top/bottom status bars.
+- **How it works:** Loops over the exact 6 `self.watchlist` symbols, fetches `tr_strategy::symbol_promoted_stats(&sec.ticker)` for each, dynamically measures ticker text width (`layout_no_wrap`) so the `★ <interval>` badge never overlaps, and maps every strategy interval (`4m..59m, 1h, 6h`) to its exact `Timeframe`.
+- **How it ties in:** Clicking a row in **Backtest Results & Winning Strats** emits `Action::ShowStratChart(ticker, tf)`, opening `BacktestPaneState` on that exact interval.
 
 ## 4. `strategy_view.rs` & `backtest_view.rs`
-- **`strategy_panel`:** Syncs `BotRunner::get_snapshot()` into `StrategyPaneState`, populates `sweep_results` from `snap.top_six_candidates`, and emits `Action::SyncWatchlist` when `last_backtest_completed_ts` updates.
-- **`BacktestPaneState::new`:** Opens dedicated `is_backtest_chart = true` chart with `show_strategy_markers = true` on the exact promoted `Timeframe`.
+- **What it is:** `StrategyPaneState` (Strategy Lab / Bot control panel) and `BacktestPaneState` (dedicated per-symbol backtest chart runner).
+- **How it works:** `strategy_panel` polls `BotRunner::get_snapshot()`, updates `sweep_results` from `snap.top_six_candidates`, and emits `Action::SyncWatchlist` when `last_backtest_completed_ts` advances. `BacktestPaneState::new` initializes a dedicated `is_backtest_chart = true` chart with `show_strategy_markers = true` on the promoted `Timeframe`.
+- **How it ties in:** Bridges `BotRunner` (background unattended engine) to `TerminalApp` (`self.watchlist`, `settings.json`, and GPU backtest charts).
 
 ## 5. `worker.rs` — Async Background Bridge
 - **What it is:** A non-blocking Tokio worker (`Worker { tx: UnboundedSender<Request>, rx: mpsc::Receiver<Response>, _rt: Runtime }`) that decouples all network I/O, SQLite cache reads, and GPU vertex-buffer builds (`SeriesGpu::build`) from the 60 FPS `eframe`/`egui` render loop.
