@@ -199,3 +199,163 @@ open -a "/Applications/US-QFEX Alpha Momentum Trader.app"
 
 ## 11. Function-by-Function Annotated Reference
 
+# Chapter 1: `tr-core` & `tr-data` — Domain Primitives, QFEX Client, and Immutable Storage
+
+## 1. `tr-core` (`crates/core/src/`)
+
+### 1.1 `bar.rs` — OHLCV & Session Primitives
+- **`pub struct Bar`**: `{ pub ts: i64, pub open: f64, pub high: f64, pub low: f64, pub close: f64, pub volume: f64 }`.
+  - `ts` is Unix epoch seconds (UTC). All strategy and chart pipelines sort ascending by `ts` and deduplicate by `ts`.
+- **`pub struct Series`**: `{ pub symbol: String, pub tf: Timeframe, pub bars: Vec<Bar> }`.
+- **Session Helpers:** `utc_to_sydney_time(ts)`, `is_session_trading_day(date)`, `prev_session_trading_day(date)`, `is_session_holiday(date)`, `session_holiday_name(date)`, `is_session_early_close(date)`, `group_sessions_by_week(bars)`, `group_candles_by_date(bars)`, `aggregate_custom_daily(bars)`.
+
+### 1.2 `timeframe.rs` — Canonical & Strategy Timeframes
+- **`pub enum Timeframe`**: `M1, M2, M3, M4, M5, M6, M7, M8, M9, M14, M19, M29, M44, M59, H1, H6, CustomDaily`.
+- **`Timeframe::ALL`**: `[M1, M4, M7, M9, M14, M19, M29, M44, M59, H1]` — canonical `1m` feed plus the 9 strategy aggregate intervals.
+- **`Timeframe::resample(&self, bars_1m: &[Bar]) -> Vec<Bar>`**: Aggregates `1m` bars into bucketed OHLCV bars (`ts` aligned to interval boundary).
+
+### 1.3 `security.rs` & `catalog.rs`
+- **`pub enum AssetClass`**: `Equity, Etf, Crypto, Forex, Index, Commodity, Bond, Perp`.
+- **`pub struct Security`**: `{ ticker, name, class, yellow_key, ... }` with `key()` normalization.
+- **`looks_like_ticker(s: &str) -> bool`** & **`is_fiat(code: &str) -> bool`**.
+
+---
+
+## 2. `tr-data` (`crates/data/src/`)
+
+### 2.1 `qfex.rs` — QFEX 24×7 US-Equity Perpetuals Client
+- **Constants:**
+  - `QFEX_INITIAL_CANDLE_LIMIT: usize = 1000` (per-request API cap).
+  - `QFEX_STOCK_TAKER_FEE_RATE: f64 = 0.0010` (10 bps).
+  - `QFEX_STOCK_MAKER_FEE_RATE: f64 = 0.0005` (5 bps).
+- **Symbol Normalization:**
+  - `pub fn to_qfex_symbol(symbol: &str) -> String`: Normalizes equity tickers to `<TICKER>-USD`.
+  - `pub fn from_qfex_symbol(symbol: &str) -> String`: Strips `-USD`.
+- **Authentication & Signing:**
+  - `QfexCredentials::from_env() -> Option<Self>`: Reads `QFEX_PUBLIC_KEY` / `QFEX_SECRET_KEY` (with macOS Keychain fallback).
+  - `QfexCredentials::sign(&self, nonce: &str, unix_ts: u64) -> Result<String>`: HMAC-SHA256 signature.
+- **Rate Limiting & Retry:**
+  - `pub fn parse_retry_after(header_val: Option<&str>, attempt: u32) -> Duration`: Parses `Retry-After` seconds or computes exponential backoff (`2^attempt`s).
+  - `QfexClient::pace_request(&self)`: Enforces `>= 1,000ms` between HTTP requests.
+  - `QfexClient::send_get_with_retry(&self, url: &str, query: &[(&str, &str)]) -> Result<reqwest::Response>`: Paced GET with automatic `429` / `503` retry.
+- **Market Data & Execution:**
+  - `fetch_single_stock_symbols(&self) -> Result<Vec<String>>`: Discovers active QFEX `-USD` single-stock contracts, permanently excluding `ANT-USD` and `OMH-USD`.
+  - `fetch_1m_candles_range(&self, symbol: &str, from_ts: i64, to_ts: i64) -> Result<Vec<Bar>>`: Fetches `1MIN` bars in `[from_ts, to_ts]` via `fromISO`/`toISO`, sorted & deduplicated by `ts`.
+  - `fetch_candles(&self, symbol: &str, interval: &str, limit: usize) -> Result<Vec<Bar>>`: Fetches up to `1,000` bars and resamples `M2..M9`.
+  - `fetch_hourly_history(&self, symbol: &str, limit: usize) -> Result<Vec<Bar>>`: Fetches `1HOUR` bars.
+  - `start_mds_stream(&self, symbols: Vec<String>)` / `get_order_book(&self, symbol: &str) -> Option<QfexBookSnapshot>`: WebSocket L2 order book stream.
+  - `fetch_last_price(&self, symbol: &str) -> Result<f64>`: Latest mid/close price.
+  - `submit_zero_leverage_order(...)`: Enforces `1.0x` zero-leverage notional check.
+
+### 2.2 `cache.rs` — Immutable SQLite `BarCache`
+- **Database:** `~/Library/Application Support/us-qfex-trader/bars.sqlite3` (`PRAGMA journal_mode = WAL`).
+- **Tables:**
+  - `bars (symbol TEXT, tf TEXT, ts INTEGER, o REAL, h REAL, l REAL, c REAL, v REAL, PRIMARY KEY (symbol, tf, ts)) WITHOUT ROWID`
+  - `qfex_symbols (symbol TEXT PRIMARY KEY, status TEXT, fetched_at INTEGER)`
+  - `active_universe (symbol TEXT PRIMARY KEY, updated_ts INTEGER)`
+- **Methods:**
+  - `open(path)` / `open_in_memory()`
+  - `store(&mut self, symbol: &str, tf: Timeframe, bars: &[Bar]) -> Result<()>`: Uses `ON CONFLICT (symbol, tf, ts) DO NOTHING` — stored candles are **immutable**.
+  - `latest_bar_ts(&self, symbol: &str, tf: Timeframe) -> Option<i64>`: `MAX(ts)` for delta top-up.
+  - `earliest_bar_ts(&self, symbol: &str, tf: Timeframe) -> Option<i64>`: `MIN(ts)` for historical backfill.
+  - `bar_count(&self, symbol: &str, tf: Timeframe) -> usize`: `COUNT(*)` for `7,200`-bar backfill threshold.
+  - `load(&self, symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Bar>>`: Loads most recent `limit` bars ascending by `ts`.
+  - `save_active_universe(&mut self, symbols: &[String])` / `load_active_universe(&self) -> Result<Vec<String>>`: Persists/loads `active_universe`, filtering out `ANT-USD` and `OMH-USD`.
+# Chapter 2: `tr-strategy` — DRBT-Grid, Walk-Forward Optimizer, Paper Bot & JEPA/AI
+
+## 1. Core Strategy & Risk (`model.rs`, `signals.rs`, `risk.rs`)
+
+### 1.1 `StrategyParams` (`model.rs`)
+- `grid_lookback: usize` (`5..=120`) — Donchian high/low window.
+- `grid_intervals: usize` (`2..=20`) — Number of quartile grid levels.
+- `entry_mode: EntryMode` (`LowerHalfCross`, `AnyGridCross`, etc.).
+- `exit_mode: ExitMode` (`TopBreakdown`, `AnyGridCrossDown`, etc.).
+- `stop_loss_pct: f64`, `take_profit_pct: f64`, `trailing_activation_pct: f64`, `trailing_stop_pct: f64` (`0.2%` step grid).
+
+### 1.2 `STRATEGY_INTERVALS` & `MIN_PROMOTION_TRADES` (`lib.rs`)
+- `STRATEGY_INTERVALS: [usize; 9] = [4, 7, 9, 14, 19, 29, 44, 59, 60]` (`4m..1h`).
+- `MIN_PROMOTION_TRADES: usize = 1` (hard rule).
+
+### 1.3 `RiskTracker` (`risk.rs`)
+- Tracks `entry_price`, `qty`, `peak_price`, and `trailing_armed`.
+- `evaluate_intrabar_exit(current_price) -> Option<&'static str>`: Checks `STOP_LOSS`, `TRAILING_STOP`, and `TAKE_PROFIT`.
+
+---
+
+## 2. Walk-Forward Optimizer (`optimizer.rs`)
+
+- **`run_interval_sweep_with_hourly(symbol, bars_1m, _, intervals, params, capital) -> Vec<BacktestResult>`**:
+  - Distributes intervals across Apple Silicon E-cores (`apply_cooling_qos`, `pace_for_cooling`).
+  - **Hard 120-Bar Minimum:** `if eval_bars.len() < 120 { continue; }` — intervals without 120 aggregated bars are ineligible.
+  - Sorts results descending by `total_return_pct`.
+- **`evaluate_alpha_strat_qualification(...)`**: Enforces `MIN_PROMOTION_TRADES = 1` and drawdown/win-rate qualification.
+
+---
+
+## 3. `PaperTradingBot` (`bot.rs`) & `BotRunner` (`runner.rs`)
+
+### 3.1 Three Independent Schedulers (`bot.rs`)
+1. **`run_discovery_scheduler(&mut self, force: bool)`:** Daily/manual QFEX active-symbol discovery, persisted to `active_universe` in `bars.sqlite3`.
+2. **`run_candle_ingestion_scheduler(&mut self)`:**
+   - **Backfill:** If `bar_count < 7,200` and `earliest_bar_ts` exists, fetches `1,000` `1m` bars older than `earliest_bar_ts` via `fetch_1m_candles_range`.
+   - **Delta:** Otherwise skips symbols with `now_ts - latest_bar_ts < 3600` (1h) and fetches only missing `1m` bars since `latest_bar_ts`.
+3. **`run_backtest_scheduler(&mut self, force: bool)`:**
+   - Runs `3,600s` (60m) after `last_backtest_completed_ts`.
+   - Loads `10,000` `1m` bars per symbol from `bars.sqlite3`.
+   - Calls `rank_top_six_candidates(results)`: qualifies `total_trades >= 3 && win_rate >= 80.0 && total_return_pct > 0.0`, sorts by qualification → `win_rate` → `total_return_pct`, keeps **top 6**.
+   - Updates `trading_system.json` (`active_symbols`). If `active_symbol` dropped out of `top_six` and is flat, promotes `top_six[0]`.
+
+### 3.2 Live Execution (`tick()`)
+- Evaluates all **6** `active_symbols` from `trading_system.json` + any open position.
+- **`MAX_CONCURRENT_POSITIONS = 1`** across the entire account.
+- **Sizing:** `1.0x` zero leverage, `0.001` fractional lot step, `±0.02%` slippage, QFEX fees (`0.10%` taker).
+- **Entry Gate:** Vetoes `BUY` if AI stance is `SELL` or JEPA is `BEARISH` (`confidence >= 55%`).
+- **Exit Gate:** Hard `STOP_LOSS`/`TRAILING_STOP` execute immediately; `TAKE_PROFIT`/`OPEN_CROSSED_GRID_DOWN` hold & arm `trailing_armed = true` + update `peak_price` if JEPA is `BULLISH` (`confidence >= 60%`) or AI is `BUY` (and JEPA != `BEARISH`).
+
+---
+
+## 4. JEPA & Native AI (`jepa.rs`, `trading_agents.rs`)
+
+- **`evaluate_jepa_with_dir(bars, dir, symbol) -> Option<JepaForecast>`**:
+  - 8-D latent encoder: `[log_ret, range, body, upper_wick, lower_wick, vol_ratio, dct_c1, dct_c2]`.
+  - Elastic identity regularization + VICReg-style variance floor; persisted to `jepa_weights.json`.
+- **`trading_agents.rs`**:
+  - Signal-only triggering (`trigger_background_agent_if_stale`), `chat_template_kwargs: { "enable_thinking": false }`, `max_tokens: 256`, ticker-isolated `agent_memory.json`, LaTeX stripped.
+# Chapter 3: `tr-broker`, `tr-chart`, and `tr-macos`
+
+## 1. `tr-broker` (`crates/broker/src/`)
+- **`model.rs`**: `Account`, `Position`, `Order`, `InstrumentKind` (`Stock`, `Etf`, `Option`, `Future`), `Portfolio`, `totals()`.
+- **`client.rs` / `trading.rs`**: Signed broker-gateway order preview, placement, cancellation, and capability checks.
+- **`secrets.rs`**: macOS Keychain & private file-store secret management (never logs secrets in `Debug`).
+- **`sample.rs`**: Deterministic offline simulator for unit/integration tests.
+
+## 2. `tr-chart` (`crates/chart/src/`)
+- **`gpu.rs`**: `wgpu` instanced candlestick, volume, and line-series renderer (`SeriesGpu::build`, `ChartCallback`, `Reveal`).
+- **`scene.rs`**: `ChartType` (`Candles`, `Bars`, `Line`, `Area`), `PricePane`, `Overlay`, `LineKind`, `marker_ref`.
+- **`viewport.rs` & `scale.rs`**: `Viewport` (zoom, pan, `visible_range`) and `PriceScale` (linear/log).
+- **`drawings.rs`**: Interactive chart drawing tools (`Anchor`, `Drawing`, `Shape`, `Tool`).
+
+## 3. `tr-macos` (`crates/macos/src/`)
+- **`send_desktop_notification(title, subtitle, body, sound)`**: Native macOS banner notifications.
+- **`show_system_modal_alert(title, body, is_buy)`**: Native macOS alert modal for live BUY/SELL signals.
+- **`play_loud_alarm_sequence(is_buy)`**: Audio alert sequence on signal execution.
+# Chapter 4: `us-qfex-trader` (`app/src/`) — Desktop UI & Async Worker
+
+## 1. `action.rs` — Shared UI Actions
+- **`Action`**: `OpenChart`, `OpenTicker`, `AddToWatchlist`, `SyncWatchlist(Vec<String>)`, `LinkedSymbol`, `Command(String)`, `ShowStratChart(String, Timeframe)`.
+
+## 2. `app.rs` (`TerminalApp`)
+- **Startup (`App::new`):** Loads `settings.json`, filters out `ANT-USD`/`OMH-USD`, and syncs `app.watchlist` directly from `trading_system.json` (`active_symbols`, capped at 6).
+- **Action Dispatch:** `Action::SyncWatchlist(syms)` replaces `self.watchlist` with the exact 6 promoted symbols and persists `settings.json`. `Action::ShowStratChart(s, tf)` opens `BacktestPaneState` on `tf`.
+
+## 3. `app/chrome.rs` — Sidebar & Status Strip
+- **Watchlist:** Renders the 6 `self.watchlist` symbols with 24h QFEX quotes.
+- **Backtest Results & Winning Strats:** Reads `tr_strategy::symbol_promoted_stats(&sec.ticker)` for each symbol in `self.watchlist`, dynamically measures ticker width so the `★ <interval>` badge never overlaps, and maps all intervals (`M4..M59, H1, H6`) to their exact `Timeframe`.
+
+## 4. `strategy_view.rs` & `backtest_view.rs`
+- **`strategy_panel`:** Syncs `BotRunner::get_snapshot()` into `StrategyPaneState`, populates `sweep_results` from `snap.top_six_candidates`, and emits `Action::SyncWatchlist` when `last_backtest_completed_ts` updates.
+- **`BacktestPaneState::new`:** Opens dedicated `is_backtest_chart = true` chart with `show_strategy_markers = true` on the exact promoted `Timeframe`.
+
+## 5. `worker.rs` — Async Background Bridge
+- **`default_limit(tf)` / `initial_limit(tf)`:** Requests `5,000` bars for all strategy timeframes (`M1..M59, H1, H6`).
+- **`Request::SyncPaperTrading`:** Reads `paper_trader_state.json` snapshot into the portfolio view.
