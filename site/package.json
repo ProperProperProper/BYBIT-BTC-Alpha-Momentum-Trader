@@ -36,6 +36,16 @@
 	"overrides": {
 		"@vercel/analytics": {
 			"@sveltejs/kit": "$@sveltejs/kit"
+		},
+		"tar": "8.0.2",
+		"ethers": {
+			"ws": "8.23.0"
+		},
+		"viem": {
+			"ws": "8.23.0"
+		},
+		"@walletconnect/jsonrpc-ws-connection": {
+			"ws": "7.5.14"
 		}
 	}
 }
