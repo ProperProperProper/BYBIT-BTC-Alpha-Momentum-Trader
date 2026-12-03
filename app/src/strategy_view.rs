@@ -359,8 +359,12 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     .add_enabled(!state.agent_running, egui::Button::new(RichText::new(agent_btn).color(amber())))
                     .clicked();
                 let mut auto_trigger = false;
-                // AI agents are manual-only. QFEX candle updates must never
-                // generate repeated LLM requests or rate-limit storms.
+                // Run AI agents once, only after a completed fetch/backtest sweep.
+                if let Some(completed) = state.bot.last_backtest_completed_ts
+                    && state.last_agent_bar_time != Some(completed) {
+                    state.last_agent_bar_time = Some(completed);
+                    auto_trigger = true;
+                }
                 if manual_trigger || auto_trigger {
                     state.agent_running = true;
                     state.agent_report = None;
