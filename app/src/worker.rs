@@ -32,7 +32,7 @@ use crate::theme;
 pub type PaneId = u64;
 
 /// Minutes between Congress disclosure checks (`TR_CONGRESS_REFRESH_MIN`; 0 disables).
-pub const CONGRESS_REFRESH_MIN: u64 = 30;
+pub const CONGRESS_REFRESH_MIN: u64 = 0;
 
 /// The least time between a chart's reloads after its provider ended the live feed.
 const RELOAD_AFTER_FEED_ENDS: Duration = Duration::from_secs(5);
