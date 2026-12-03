@@ -891,20 +891,24 @@ impl PaperTradingBot {
             return Ok(());
         }
 
-        let idx = self.ingestion_cursor % universe.len();
-        self.ingestion_cursor = self.ingestion_cursor.wrapping_add(1);
-        let sym = universe[idx].clone();
-
         let now_ts = chrono::Utc::now().timestamp();
-        let latest_ts = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
-            .ok()
-            .and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
-        if let Some(ts) = latest_ts
-            && now_ts - ts < 300
-        {
-            self.candle_ingestion_progress = format!("Up-to-date {}/{} ({})", idx + 1, universe.len(), sym);
-            return Ok(());
+        let cache_opt = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")).ok();
+        let mut target: Option<(usize, String, Option<i64>)> = None;
+        for _ in 0..universe.len() {
+            let idx = self.ingestion_cursor % universe.len();
+            self.ingestion_cursor = self.ingestion_cursor.wrapping_add(1);
+            let sym = universe[idx].clone();
+            let latest_ts = cache_opt.as_ref().and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
+            if latest_ts.is_some_and(|ts| now_ts - ts < 300) {
+                continue;
+            }
+            target = Some((idx, sym, latest_ts));
+            break;
         }
+        let Some((idx, sym, latest_ts)) = target else {
+            self.candle_ingestion_progress = format!("Up-to-date ({}/{})", universe.len(), universe.len());
+            return Ok(());
+        };
 
         let delta_limit = match latest_ts {
             Some(ts) => (((now_ts - ts) / 60).max(0) as usize + 2).clamp(2, 1000),
