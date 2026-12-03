@@ -1,4 +1,7 @@
-use crate::backtest::{run_backtest, run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_mask};
+use crate::backtest::{
+    run_backtest, run_backtest_range_with_jepa_mask, run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_mask,
+    stitch_walk_forward_results,
+};
 use crate::exits::RiskTracker;
 use crate::grid::{evaluate_signals, get_market_session_phase, is_entry_allowed, utc_to_us_eastern};
 use crate::model::{
@@ -425,14 +428,24 @@ impl PaperTradingBot {
         let mut best_interval = self.active_interval.clamp(1, 9);
         let mut best_params = self.active_params.clone();
 
-        // Chronological walk-forward split: optimize strictly on the first 65% in-sample window
-        // and verify/score finalists blindly on the remaining unseen 35% forward bars.
-        let walk_forward_cutoff_ts = if bars.len() >= 60 {
-            let train_1m_len = ((bars.len() * 65) / 100).max(20).min(bars.len() - 10);
-            Some(bars[train_1m_len].ts)
+        // Beginning-to-end expanding multi-fold walk-forward validation:
+        // Steps chronologically from post-warmup [30%..100%] in 5 unseen forward folds:
+        // [0..30%)->[30..44%), [0..44%)->[44..58%), [0..58%)->[58..72%), [0..72%)->[72..86%), [0..86%)->[86..100%].
+        // Each fold selects its winner strictly on past data (< fold_start) and grades blindly inside [fold_start, fold_end).
+        let fold_fractions = [30usize, 44, 58, 72, 86, 100];
+        let wf_bounds_ts: Vec<Option<i64>> = if bars.len() >= 100 {
+            let idxs: Vec<usize> = fold_fractions.iter().map(|&pct| (bars.len() * pct) / 100).collect();
+            idxs.into_iter()
+                .enumerate()
+                .map(|(i, idx)| if i == fold_fractions.len() - 1 { None } else { Some(bars[idx].ts) })
+                .collect()
+        } else if bars.len() >= 60 {
+            let split = ((bars.len() * 65) / 100).max(20).min(bars.len() - 10);
+            vec![Some(bars[split].ts), None]
         } else {
-            None
+            Vec::new()
         };
+        let initial_cutoff_ts = wf_bounds_ts.first().copied().flatten();
 
         let initial_bars = aggregate_bars(bars, best_interval);
         let baseline_eval_bars = if initial_bars.len() < 10 { bars } else { &initial_bars };
@@ -447,23 +460,24 @@ impl PaperTradingBot {
             2.0,
             0.0,
             &baseline_mask,
-            walk_forward_cutoff_ts,
+            initial_cutoff_ts,
         );
 
         let count = candidate_count.clamp(16, 4_096);
-        let train_seed_slice = match walk_forward_cutoff_ts {
+        let train_seed_slice = match initial_cutoff_ts {
             Some(cutoff) => {
                 let n = baseline_eval_bars.partition_point(|b| b.ts < cutoff);
                 if n >= 6 { &baseline_eval_bars[..n] } else { baseline_eval_bars }
             }
             None => baseline_eval_bars,
         };
-        // Restrict AI/JEPA optimization seed synthesis to in-sample history only (no OOS leakage).
+        // Seed generation only observes the earliest warmup training prefix (never future folds).
         let jepa_opt = crate::jepa::evaluate_jepa(train_seed_slice);
         let ai_seeds = crate::trading_agents::load_cached_ai_param_seeds(&self.config_root, symbol, 7200);
         let stats_summary = format!(
-            "wf_iv={}m oos_trades={} wr={:.1}% ret={:+.2}% pf={:.2}",
+            "wf_iv={}m folds={} trades={} wr={:.1}% ret={:+.2}% pf={:.2}",
             best_interval,
+            wf_bounds_ts.len().saturating_sub(1).max(1),
             best_result.total_trades,
             best_result.win_rate,
             best_result.total_return_pct,
@@ -490,69 +504,79 @@ impl PaperTradingBot {
             any_interval_evaluated = true;
             let eval_jepa_mask = crate::jepa::evaluate_jepa_causal_mask(&eval_bars);
 
-            if let Some(cutoff) = walk_forward_cutoff_ts
-                && eval_bars.len() >= 25
-            {
-                let train_count = eval_bars.partition_point(|b| b.ts < cutoff);
-                let oos_count = eval_bars.len().saturating_sub(train_count);
-                if train_count >= 15 && oos_count >= 8 {
+            if wf_bounds_ts.len() >= 2 && eval_bars.len() >= 40 {
+                let mut fold_results = Vec::with_capacity(wf_bounds_ts.len() - 1);
+                let mut running_cap = capital;
+                let mut latest_fold_params = self.active_params.clone();
+
+                for pair in wf_bounds_ts.windows(2) {
+                    let Some(start_ts) = pair[0] else { continue };
+                    let end_ts = pair[1];
+                    let train_count = eval_bars.partition_point(|b| b.ts < start_ts);
+                    let end_count = end_ts.map_or(eval_bars.len(), |et| eval_bars.partition_point(|b| b.ts < et));
+                    if train_count < 12 || end_count <= train_count {
+                        continue;
+                    }
+
                     let train_bars = &eval_bars[..train_count];
                     let train_mask = &eval_jepa_mask[..train_count];
-                    let mut in_sample_scored: Vec<(bool, f64, &StrategyParams)> = candidates
-                        .iter()
-                        .map(|cand| {
-                            let tr_res = run_backtest_with_jepa_mask(
-                                symbol, iv, train_bars, cand, capital, 0.95, 2.0, 0.0, train_mask,
-                            );
-                            let q = tr_res.total_trades >= 2 && tr_res.win_rate >= 80.0;
-                            let score = if tr_res.total_trades >= 2 {
-                                tr_res.total_return_pct
-                            } else {
-                                -1000.0 + tr_res.total_trades as f64
-                            };
-                            (q, score, cand)
-                        })
-                        .collect();
-                    in_sample_scored.sort_by(|a, b| {
-                        b.0.cmp(&a.0).then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
-                    });
+                    let mut fold_winner = &self.active_params;
+                    let mut best_in_sample_score = f64::NEG_INFINITY;
+                    let mut best_in_sample_qual = false;
 
-                    // Evaluate top 8 in-sample trained finalists + baseline blindly on unseen OOS slice (`ts >= cutoff`).
-                    let mut oos_finalists: Vec<&StrategyParams> =
-                        in_sample_scored.into_iter().take(8).map(|(_, _, p)| p).collect();
-                    oos_finalists.push(&self.active_params);
-
-                    for cand in oos_finalists {
-                        let oos_res = run_backtest_windowed_with_jepa_mask(
-                            symbol,
-                            iv,
-                            &eval_bars,
-                            cand,
-                            capital,
-                            0.95,
-                            2.0,
-                            0.0,
-                            &eval_jepa_mask,
-                            Some(cutoff),
+                    for cand in &candidates {
+                        let tr_res = run_backtest_with_jepa_mask(
+                            symbol, iv, train_bars, cand, capital, 0.95, 2.0, 0.0, train_mask,
                         );
-                        if oos_res.total_trades >= 3 {
-                            let qualifies = oos_res.win_rate >= 80.0;
-                            let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 80.0;
-                            if (qualifies && !current_qualifies)
-                                || (qualifies == current_qualifies
-                                    && oos_res.total_return_pct > best_result.total_return_pct)
+                        if tr_res.total_trades >= 2 {
+                            let q = tr_res.win_rate >= 80.0 && tr_res.total_return_pct > 0.0;
+                            let score = tr_res.total_return_pct + tr_res.win_rate * 0.02;
+                            if (q && !best_in_sample_qual) || (q == best_in_sample_qual && score > best_in_sample_score)
                             {
-                                best_interval = iv;
-                                best_params = cand.clone();
-                                best_result = oos_res;
+                                best_in_sample_qual = q;
+                                best_in_sample_score = score;
+                                fold_winner = cand;
                             }
+                        }
+                    }
+
+                    let fold_oos = run_backtest_range_with_jepa_mask(
+                        symbol,
+                        iv,
+                        &eval_bars,
+                        fold_winner,
+                        running_cap,
+                        0.95,
+                        2.0,
+                        0.0,
+                        &eval_jepa_mask,
+                        Some(start_ts),
+                        end_ts,
+                    );
+                    running_cap = fold_oos.ending_equity.max(0.01);
+                    latest_fold_params = fold_winner.clone();
+                    fold_results.push(fold_oos);
+                }
+
+                if !fold_results.is_empty() {
+                    let stitched = stitch_walk_forward_results(symbol, iv, &latest_fold_params, capital, &fold_results);
+                    if stitched.total_trades >= 3 {
+                        let qualifies = stitched.win_rate >= 80.0;
+                        let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 80.0;
+                        if (qualifies && !current_qualifies)
+                            || (qualifies == current_qualifies
+                                && stitched.total_return_pct > best_result.total_return_pct)
+                        {
+                            best_interval = iv;
+                            best_params = latest_fold_params;
+                            best_result = stitched;
                         }
                     }
                     continue;
                 }
             }
 
-            // Fallback when bar series is too short for a 65/35 walk-forward split
+            // Fallback only for very short bar slices
             for cand in &candidates {
                 let res =
                     run_backtest_with_jepa_mask(symbol, iv, &eval_bars, cand, capital, 0.95, 2.0, 0.0, &eval_jepa_mask);
@@ -603,7 +627,7 @@ impl PaperTradingBot {
     /// the symbol in `trading_system.json` so all watchlist symbols continue to be monitored 24x7.
     pub fn auto_optimize_and_promote(&mut self, symbol: &str, bars: &[Bar]) -> Result<BacktestResult> {
         let prev_interval = self.active_interval;
-        let candidate_budget = if cfg!(test) { 64 } else { 512 };
+        let candidate_budget = if cfg!(test) { 64 } else { 256 };
         let (winning_params, result) = self.run_optimization(symbol, bars, candidate_budget)?;
         if result.total_trades > 0 {
             let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
@@ -1402,17 +1426,17 @@ mod tests {
         assert_eq!(res.symbol, "MRNA-USD");
         assert!(res.ending_equity > 0.0);
 
-        // 2. Bot runs 1m..9m blind walk-forward optimization (scores only unseen >= 65% cutoff trades)
+        // 2. Bot runs 1m..9m beginning-to-end expanding multi-fold walk-forward optimization
         let (_winning_params, opt_res) = bot.run_optimization("MRNA-USD", &bars, 16).unwrap();
         assert_eq!(opt_res.symbol, "MRNA-USD");
         assert!((1..=9).contains(&bot.active_interval));
-        let oos_cutoff = bars[(bars.len() * 65) / 100].ts;
+        let oos_cutoff = bars[(bars.len() * 30) / 100].ts;
+        let mut prev_entry_ts = 0_i64;
         for tr in &opt_res.trades {
             let entry_ts: i64 = tr.entry_time.parse().unwrap();
-            assert!(
-                entry_ts >= oos_cutoff,
-                "Walk-forward winner reported pre-cutoff in-sample trade: {entry_ts} < {oos_cutoff}"
-            );
+            assert!(entry_ts >= oos_cutoff, "Walk-forward winner reported pre-warmup trade: {entry_ts} < {oos_cutoff}");
+            assert!(entry_ts >= prev_entry_ts, "Stitched walk-forward trades must be chronological");
+            prev_entry_ts = entry_ts;
         }
 
         // 3. Bot auto-optimizes and promotes (or culls if insufficient trades on synthetic fixture)

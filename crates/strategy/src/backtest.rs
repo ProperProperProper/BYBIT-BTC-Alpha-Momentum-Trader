@@ -102,6 +102,37 @@ pub fn run_backtest_windowed_with_jepa_mask(
     jepa_allow_entry: &[bool],
     oos_start_ts: Option<i64>,
 ) -> BacktestResult {
+    run_backtest_range_with_jepa_mask(
+        symbol,
+        interval,
+        candles,
+        params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        jepa_allow_entry,
+        oos_start_ts,
+        None,
+    )
+}
+
+/// Simulates completed candles using causal grid + JEPA signals warmed up from `candles[0]`,
+/// restricting trade execution and equity scoring to the half-open window `[oos_start_ts, oos_end_ts)`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_backtest_range_with_jepa_mask(
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    params: &StrategyParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    jepa_allow_entry: &[bool],
+    oos_start_ts: Option<i64>,
+    oos_end_ts: Option<i64>,
+) -> BacktestResult {
     let signals = evaluate_signals(candles, params);
     let mut cash = capital;
     let mut position_qty = 0.0;
@@ -113,6 +144,7 @@ pub fn run_backtest_windowed_with_jepa_mask(
     let mut peak_equity = capital;
     let mut max_drawdown = 0.0;
     let mut candle_cursor = 0usize;
+    let mut last_in_window_sig: Option<&crate::model::StrategySignal> = None;
 
     for sig in &signals {
         while candle_cursor < candles.len() && candles[candle_cursor].ts < sig.bar_time {
@@ -123,6 +155,12 @@ pub fn run_backtest_windowed_with_jepa_mask(
         {
             continue;
         }
+        if let Some(end_ts) = oos_end_ts
+            && sig.bar_time >= end_ts
+        {
+            break;
+        }
+        last_in_window_sig = Some(sig);
         let jepa_allowed = if candle_cursor < candles.len() && candles[candle_cursor].ts == sig.bar_time {
             jepa_allow_entry.get(candle_cursor).copied().unwrap_or(true)
         } else {
@@ -225,9 +263,9 @@ pub fn run_backtest_windowed_with_jepa_mask(
         }
     }
 
-    // Close any trailing position at final bar close
+    // Close any trailing position strictly at the final in-window candle (never past oos_end_ts)
     if position_qty > 0.0
-        && let Some(last_sig) = signals.last()
+        && let Some(last_sig) = last_in_window_sig
     {
         let exit_p = last_sig.close * (1.0 - slip);
         let entry_notional = entry_price * position_qty;
@@ -299,6 +337,76 @@ pub fn run_backtest_windowed_with_jepa_mask(
     }
 }
 
+/// Stitches chronological out-of-sample fold results into one end-to-end walk-forward [`BacktestResult`].
+pub fn stitch_walk_forward_results(
+    symbol: &str,
+    interval: usize,
+    latest_params: &StrategyParams,
+    initial_capital: f64,
+    folds: &[BacktestResult],
+) -> BacktestResult {
+    let mut all_trades = Vec::new();
+    let mut max_dd_pct = 0.0_f64;
+    let mut running_equity = initial_capital;
+    let mut peak_equity = initial_capital;
+
+    for fold in folds {
+        all_trades.extend(fold.trades.iter().cloned());
+        max_dd_pct = max_dd_pct.max(fold.max_drawdown);
+    }
+
+    for tr in &all_trades {
+        running_equity += tr.net_pnl;
+        if running_equity > peak_equity {
+            peak_equity = running_equity;
+        }
+        if peak_equity > 0.0 {
+            let dd = ((peak_equity - running_equity) / peak_equity) * 100.0;
+            if dd > max_dd_pct {
+                max_dd_pct = dd;
+            }
+        }
+    }
+
+    let ending_equity = folds.last().map(|f| f.ending_equity).unwrap_or(initial_capital);
+    let total_return_pct =
+        if initial_capital > 0.0 { ((ending_equity - initial_capital) / initial_capital) * 100.0 } else { 0.0 };
+    let total_trades = all_trades.len();
+    let wins = all_trades.iter().filter(|t| t.net_pnl > 0.0).count();
+    let win_rate = if total_trades > 0 { (wins as f64 / total_trades as f64) * 100.0 } else { 0.0 };
+    let gross_profit: f64 = all_trades.iter().filter(|t| t.net_pnl > 0.0).map(|t| t.net_pnl).sum();
+    let gross_loss: f64 = all_trades.iter().filter(|t| t.net_pnl < 0.0).map(|t| t.net_pnl.abs()).sum();
+    let profit_factor = if gross_loss > 0.0 {
+        gross_profit / gross_loss
+    } else if gross_profit > 0.0 {
+        99.9
+    } else {
+        0.0
+    };
+    let returns: Vec<f64> = all_trades.iter().map(|t| t.return_pct).collect();
+    let mean_ret = if !returns.is_empty() { returns.iter().sum::<f64>() / returns.len() as f64 } else { 0.0 };
+    let var = if returns.len() > 1 {
+        returns.iter().map(|r| (r - mean_ret).powi(2)).sum::<f64>() / (returns.len() - 1) as f64
+    } else {
+        0.0
+    };
+    let sharpe = if var.sqrt() > 0.0 { (mean_ret / var.sqrt()) * (252.0_f64).sqrt() } else { 0.0 };
+
+    BacktestResult {
+        symbol: symbol.to_string(),
+        interval,
+        params: latest_params.clone(),
+        trades: all_trades,
+        total_return_pct,
+        win_rate,
+        profit_factor,
+        max_drawdown: max_dd_pct,
+        total_trades,
+        sharpe,
+        ending_equity,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +471,46 @@ mod tests {
             let entry_ts: i64 = tr.entry_time.parse().unwrap();
             assert!(entry_ts >= cutoff, "OOS trade entered before blind cutoff: {entry_ts} < {cutoff}");
         }
+    }
+
+    #[test]
+    fn multi_fold_walk_forward_stitches_equity_and_respects_end_ts() {
+        let bars = mk_bars(150);
+        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let mask = vec![true; bars.len()];
+        let boundaries = [45usize, 80, 115, 150];
+        let mut capital = 100.0;
+        let mut folds = Vec::new();
+        for w in boundaries.windows(2) {
+            let start_ts = bars[w[0]].ts;
+            let end_ts = (w[1] < bars.len()).then(|| bars[w[1]].ts);
+            let res = run_backtest_range_with_jepa_mask(
+                "ANT-USD",
+                1,
+                &bars,
+                &params,
+                capital,
+                0.95,
+                0.0,
+                0.0,
+                &mask,
+                Some(start_ts),
+                end_ts,
+            );
+            for tr in &res.trades {
+                let entry_ts: i64 = tr.entry_time.parse().unwrap();
+                let exit_ts: i64 = tr.exit_time.parse().unwrap();
+                assert!(entry_ts >= start_ts, "Entry before fold start: {entry_ts} < {start_ts}");
+                if let Some(et) = end_ts {
+                    assert!(exit_ts < et, "Exit leaked past fold end: {exit_ts} >= {et}");
+                }
+            }
+            capital = res.ending_equity;
+            folds.push(res);
+        }
+        let stitched = stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &folds);
+        assert_eq!(stitched.ending_equity, folds.last().unwrap().ending_equity);
+        let expected_ret = ((stitched.ending_equity - 100.0) / 100.0) * 100.0;
+        assert!((stitched.total_return_pct - expected_ret).abs() < 1e-6);
     }
 }

@@ -1,4 +1,6 @@
-use crate::backtest::{run_backtest, run_backtest_windowed_with_jepa_mask};
+use crate::backtest::{
+    run_backtest, run_backtest_range_with_jepa_mask, run_backtest_windowed_with_jepa_mask, stitch_walk_forward_results,
+};
 use crate::jepa::JepaForecast;
 use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams};
 use rand::Rng;
@@ -405,13 +407,20 @@ pub fn generate_ranked_proposals_with_dir(
     data_dir: Option<&std::path::Path>,
 ) -> Vec<StrategyParams> {
     let eval_bars = aggregate_bars(bars_1m, interval.clamp(1, 9));
-    let oos_split = if eval_bars.len() >= 35 { Some((eval_bars.len() * 65) / 100) } else { None };
-    let train_slice = match oos_split {
-        Some(s) => &eval_bars[..s],
+    let fold_bounds: Vec<(usize, Option<usize>)> = if eval_bars.len() >= 75 {
+        let pts = [30usize, 44, 58, 72, 86, 100].into_iter().map(|p| (eval_bars.len() * p) / 100).collect::<Vec<_>>();
+        pts.windows(2).map(|w| (w[0], (w[1] < eval_bars.len()).then_some(w[1]))).collect()
+    } else if eval_bars.len() >= 35 {
+        vec![((eval_bars.len() * 65) / 100, None)]
+    } else {
+        Vec::new()
+    };
+    let train_slice = match fold_bounds.first() {
+        Some((s, _)) => &eval_bars[..*s],
         None => &eval_bars,
     };
-    let jepa = match (data_dir, oos_split) {
-        (Some(dir), None) => crate::jepa::evaluate_jepa_with_dir(train_slice, Some(dir), symbol),
+    let jepa = match (data_dir, fold_bounds.is_empty()) {
+        (Some(dir), true) => crate::jepa::evaluate_jepa_with_dir(train_slice, Some(dir), symbol),
         _ => crate::jepa::evaluate_jepa(train_slice),
     };
     let ai_seeds = data_dir
@@ -423,7 +432,7 @@ pub fn generate_ranked_proposals_with_dir(
                 train_slice,
                 jepa.as_ref(),
                 base,
-                "Strategy Lab walk-forward train slice",
+                "Strategy Lab multi-fold walk-forward",
                 1800,
             );
             seeds
@@ -435,22 +444,46 @@ pub fn generate_ranked_proposals_with_dir(
         return pool.into_iter().take(count).collect();
     }
     let jepa_mask = crate::jepa::evaluate_jepa_causal_mask(&eval_bars);
-    let cutoff = oos_split.map(|s| eval_bars[s].ts);
     let mut scored: Vec<(bool, f64, StrategyParams)> = pool
         .into_iter()
         .map(|cand| {
-            let res = run_backtest_windowed_with_jepa_mask(
-                symbol,
-                interval.clamp(1, 9),
-                &eval_bars,
-                &cand,
-                DEFAULT_TESTING_BALANCE,
-                0.95,
-                2.0,
-                0.0,
-                &jepa_mask,
-                cutoff,
-            );
+            let res = if !fold_bounds.is_empty() {
+                let mut running_cap = DEFAULT_TESTING_BALANCE;
+                let mut folds = Vec::with_capacity(fold_bounds.len());
+                for &(start_idx, end_idx_opt) in &fold_bounds {
+                    let start_ts = eval_bars[start_idx].ts;
+                    let end_ts = end_idx_opt.map(|ei| eval_bars[ei].ts);
+                    let f = run_backtest_range_with_jepa_mask(
+                        symbol,
+                        interval.clamp(1, 9),
+                        &eval_bars,
+                        &cand,
+                        running_cap,
+                        0.95,
+                        2.0,
+                        0.0,
+                        &jepa_mask,
+                        Some(start_ts),
+                        end_ts,
+                    );
+                    running_cap = f.ending_equity.max(0.01);
+                    folds.push(f);
+                }
+                stitch_walk_forward_results(symbol, interval.clamp(1, 9), &cand, DEFAULT_TESTING_BALANCE, &folds)
+            } else {
+                run_backtest_windowed_with_jepa_mask(
+                    symbol,
+                    interval.clamp(1, 9),
+                    &eval_bars,
+                    &cand,
+                    DEFAULT_TESTING_BALANCE,
+                    0.95,
+                    2.0,
+                    0.0,
+                    &jepa_mask,
+                    None,
+                )
+            };
             let qualifies = res.total_trades >= 3 && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
             let score = if res.total_trades >= 3 { res.total_return_pct + res.win_rate * 0.05 } else { -1000.0 };
             (qualifies, score, cand)
