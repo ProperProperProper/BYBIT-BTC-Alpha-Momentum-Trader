@@ -867,47 +867,34 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         // Interval sweep results table
         if !state.sweep_results.is_empty() {
             ui.add_space(dp(6.0));
-            ui.horizontal(|ui| {
+            egui::Grid::new("strategy_sweep_grid").striped(true).spacing([dp(16.0), dp(4.0)]).show(ui, |ui| {
                 ui.label(RichText::new("Interval").strong().color(muted()));
-                ui.add_space(dp(16.0));
                 ui.label(RichText::new("Return %").strong().color(muted()));
-                ui.add_space(dp(16.0));
                 ui.label(RichText::new("Cum PnL (USD)").strong().color(muted()));
-                ui.add_space(dp(16.0));
                 ui.label(RichText::new("Win Rate").strong().color(muted()));
-                ui.add_space(dp(16.0));
                 ui.label(RichText::new("Profit Factor").strong().color(muted()));
-                ui.add_space(dp(16.0));
                 ui.label(RichText::new("Max DD %").strong().color(muted()));
-                ui.add_space(dp(16.0));
                 ui.label(RichText::new("Trades").strong().color(muted()));
-                ui.add_space(dp(16.0));
                 ui.label(RichText::new("Sharpe").strong().color(muted()));
-            });
+                ui.label("");
+                ui.label("");
+                ui.end_row();
 
-            for (idx, r) in state.sweep_results.iter().enumerate() {
-                let is_winner = idx == 0;
-                let text_color = if is_winner { amber() } else { text() };
-                let intv_str = format_interval_label(r.interval);
-                ui.horizontal(|ui| {
+                for (idx, r) in state.sweep_results.iter().enumerate() {
+                    let is_winner = idx == 0;
+                    let text_color = if is_winner { amber() } else { text() };
+                    let intv_str = format_interval_label(r.interval);
                     let star = if is_winner { "★ " } else { "  " };
                     ui.label(RichText::new(format!("{star}{intv_str}")).font(mono(11.0)).color(text_color));
-                    ui.add_space(dp(20.0));
                     let ret_color = if r.total_return_pct >= 0.0 { up() } else { down() };
                     ui.label(RichText::new(format!("{:+.2}%", r.total_return_pct)).font(mono(11.0)).color(ret_color));
-                    ui.add_space(dp(16.0));
                     let cum_pnl = r.ending_equity - tr_strategy::DEFAULT_TESTING_BALANCE;
                     let pnl_color = if cum_pnl >= 0.0 { up() } else { down() };
                     ui.label(RichText::new(format!("{:+.2}", cum_pnl)).font(mono(11.0)).color(pnl_color));
-                    ui.add_space(dp(16.0));
                     ui.label(RichText::new(format!("{:.1}%", r.win_rate)).font(mono(11.0)).color(text()));
-                    ui.add_space(dp(20.0));
                     ui.label(RichText::new(format!("{:.2}", r.profit_factor)).font(mono(11.0)).color(text()));
-                    ui.add_space(dp(24.0));
                     ui.label(RichText::new(format!("{:.2}%", r.max_drawdown)).font(mono(11.0)).color(down()));
-                    ui.add_space(dp(24.0));
                     ui.label(RichText::new(format!("{}", r.total_trades)).font(mono(11.0)).color(text()));
-                    ui.add_space(dp(20.0));
                     ui.label(RichText::new(format!("{:.2}", r.sharpe)).font(mono(11.0)).color(text()));
 
                     if ui.button("Apply").clicked() {
@@ -925,14 +912,21 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         7 => tr_core::Timeframe::M7,
                         8 => tr_core::Timeframe::M8,
                         9 => tr_core::Timeframe::M9,
+                        14 => tr_core::Timeframe::M14,
+                        19 => tr_core::Timeframe::M19,
+                        29 => tr_core::Timeframe::M29,
+                        44 => tr_core::Timeframe::M44,
+                        59 => tr_core::Timeframe::M59,
                         60 => tr_core::Timeframe::H1,
-                        _ => tr_core::Timeframe::M5,
+                        360 => tr_core::Timeframe::H6,
+                        _ => tr_core::Timeframe::M4,
                     };
                     if ui.button(RichText::new("Chart").color(up())).on_hover_text("View on chart with Buy/Sell markers").clicked() {
                         actions.push(Action::ShowStratChart(state.symbol.clone(), tf));
                     }
-                });
-            }
+                    ui.end_row();
+                }
+            });
         }
 
         // AI proposals section
