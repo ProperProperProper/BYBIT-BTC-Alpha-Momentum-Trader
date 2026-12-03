@@ -57,11 +57,9 @@ impl StrategyPaneState {
 
         let available_symbols = vec![
             "MRNA-USD".to_string(),
-            "ANT-USD".to_string(),
             "NVDA-USD".to_string(),
             "MU-USD".to_string(),
             "SNDK-USD".to_string(),
-            "OMH-USD".to_string(),
             "APP-USD".to_string(),
         ];
 
