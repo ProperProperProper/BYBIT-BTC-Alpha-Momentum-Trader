@@ -14,11 +14,11 @@ macOS 14 or newer, Rust 1.85 or newer, and the system libraries required by the 
 
 ## Key Features
 
-- **DRBT-Grid Strategy Engine**: QFEX `1m` candles aggregated into `4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, 1h` Donchian quartile grid tests, causal next-bar backtesting, and 24x7 zero-leverage paper-trading execution.
-- **Self-Supervised JEPA (`jepa.rs`)**: 8-D latent market-state predictor using log returns and 10-bar DCT-II frequency rhythm, with elastic identity regularization, VICReg-style variance floor, persistent `jepa_weights.json`, and conviction-gated entry/exit assessment.
+- **DRBT-Grid Strategy Engine**: QFEX `1m` candles aggregated into `44m` outside US open session hours (`< 08:30 ET` / `>= 16:00 ET` / weekends) and full `4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, 6h` during US pre-open & open (`08:30–16:00 ET` Mon–Fri), with Donchian quartile grid tests, optimized `min_rel_volume` (`0.15x–2.00x`), causal next-bar backtesting, and local paper-fill execution.
+- **Self-Supervised JEPA (`jepa.rs`)**: 8-D latent market-state predictor using log returns and 10-bar DCT-II frequency rhythm, with elastic identity regularization, VICReg-style variance floor, persistent `jepa_weights.json`, and strict `BULLISH` (`score > 0.002`, non-collapsed) entry gating.
 - **Native AI Agents**: 4-stage DRBT-Grid analysis pipeline (`Technical Analyst` → `Bull & Bear Researchers` → `Risk Manager` → `Portfolio Manager`) running on NVIDIA NIM or a local OpenAI-compatible gateway, triggered on live BUY/EXIT signals or manually in Strategy Lab.
 - **Stealth Recursive Observer**: Non-blocking background observer (E-core QoS) that distills multi-agent reasoning traces via a local model into `local_reasoning_adapter.jsonl` for continuous learning.
-- **Reliable Alerts**: Queued in-app modals, immediate macOS banner + sound notifications, and Android push delivery.
+- **Persistent Logging & Quiet Execution**: Plain-text runtime logs written to `~/Library/Application Support/us-qfex-trader/trader.log` without intrusive desktop popups, modal dialogs, or audio alarms.
 
 ## Quick start
 
@@ -46,7 +46,7 @@ Review `trading_system.json`, market-data provider settings, and execution mode 
 3. [QFEX Adapter, Rate Limiting & Resilience](#3-qfex-adapter-rate-limiting--resilience)
 4. [Cache & Immutable Bar Storage (`bars.sqlite3`)](#4-cache--immutable-bar-storage-barssqlite3)
 5. [Strategy Engine & Simulation-Live Parity](#5-strategy-engine--simulation-live-parity)
-6. [Walk-Forward Optimization & Top-6 Rotation](#6-walk-forward-optimization--top-6-rotation)
+6. [Walk-Forward Optimization & Additive Watchlist Promotion](#6-walk-forward-optimization--additive-watchlist-promotion)
 7. [Live Paper Execution & Risk State Machine](#7-live-paper-execution--risk-state-machine)
 8. [Self-Supervised JEPA & Multi-Agent AI Pipeline](#8-self-supervised-jepa--multi-agent-ai-pipeline)
 9. [Desktop UI (`us-qfex-trader`) & Async Worker Bridge](#9-desktop-ui-us-qfex-trader--async-worker-bridge)
@@ -99,7 +99,8 @@ us-qfex-trader (app)          ──► eframe/egui desktop UI + Worker async br
 |---|---|---|---|
 | `bars.sqlite3` | `BarCache` | `Bot`, `Worker`, `Backtest` | `bars`, `qfex_symbols`, `active_universe` (WAL mode) |
 | `paper_trader_state.json` | `PaperTradingBot` | `UI`, `Worker`, `Bot` | `version: 1`, `active_symbol`, `active_interval`, `active_params`, `running`, `positions`, `paper_balance`, `trade_history`, `last_backtest_completed_ts` |
-| `trading_system.json` | `run_backtest_scheduler` | `App::new`, `Bot::tick` | `active_symbol`, `active_symbols` (exact Top-6), `minute_intervals`, `mode: "PAPER"` |
+| `trading_system.json` | `run_backtest_scheduler` | `App::new`, `Bot::tick` | `active_symbol`, `active_symbols` (up to 40 promoted/open-position symbols), `minute_intervals`, `mode: "PAPER"` |
+| `trader.log` | `init_logging()` | Diagnostics | Persistent plain-text `tracing` logs (`stderr` + file) |
 | `strategies/*.json` | `save_symbol_strategy` | `chrome.rs`, `Bot::tick` | Promoted interval, params, win rate, PF, trade count, cumulative PnL |
 | `jepa_weights.json` | `jepa.rs` | `jepa.rs` | Online-learned 8-D latent encoder/predictor weights |
 | `agent_memory.json` | `trading_agents.rs` | `Bot::tick` | Ticker-isolated AI stances (`Buy`/`Hold`/`Sell`) & lessons |
@@ -160,14 +161,18 @@ Both `run_backtest` and `PaperTradingBot::tick()` share the exact same signal an
 
 ---
 
-## 6. Walk-Forward Optimization & Top-6 Rotation
+## 6. Walk-Forward Optimization & Additive Watchlist Promotion
 
-- **120-Bar Walk-Forward Minimum (`optimizer.rs`):** `if eval_bars.len() < 120 { continue; }` — an interval must have at least `120` aggregated candles (`480` `1m` bars for `4m`, up to `7,200` `1m` bars for `1h`) to be eligible.
-- **Evidence Gate:** `MIN_PROMOTION_TRADES = 1`.
-- **Top-6 Ranking (`rank_top_six_candidates`):**
-  - Qualifies candidates with `total_trades >= 3 && win_rate >= 80.0 && total_return_pct > 0.0`.
-  - Sorts by `(qualified DESC, win_rate DESC, total_return_pct DESC)` and truncates to **6**.
-- **Atomic Rotation:** Updates `trading_system.json` (`active_symbols`). If `active_symbol` is no longer in `top_six` and holds no open position, `active_symbol`, `active_interval`, and `active_params` switch to `top_six[0]`. Any open position on a removed symbol is managed until exit, then dropped.
+- **Session-Aware Interval Schedule (`active_intervals_for_ts`):**
+  - Outside US open session hours (`< 08:30 ET`, `>= 16:00 ET`, or weekends): restricted to **`44m`** (`[44]`).
+  - Pre-open through close (`08:30–16:00 ET`, Mon–Fri): sweeps all **`4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, 6h`** (`STRATEGY_INTERVALS`) and trades the best promoted interval.
+- **120-Bar Walk-Forward Minimum (`optimizer.rs`):** `if eval_bars.len() < 120 { continue; }` — an interval must have at least `120` aggregated candles to be eligible.
+- **Volume & Candle Quality Gate (`grid.rs`, `optimizer.rs`):** Every `BUY` requires `volume > 0`, `volume >= min_rel_volume * avg_vol` (swept across `0.15x–2.00x` during optimization to avoid low-volume off-hours chop), `close > open`, and `high > low`.
+- **Additive Profit-Beating Promotion (Hard Limit 40):**
+  - Runs every **30 minutes** (`1,800s`) during `08:30–16:00 ET` and every **60 minutes** (`3,600s`) outside open session hours (persisted `last_backtest_completed_ts` is preserved across restarts).
+  - Existing watchlist symbols update to better params/intervals **only if they have no open position**.
+  - New qualifying symbols (`total_trades >= 3 && win_rate >= 80.0 && total_return_pct > 0.0`) whose return beats existing symbols' profit are **added** to `active_symbols` up to **40** (`MAX_WATCHLIST_SYMBOLS = 40`); once at 40, a stronger new symbol replaces the weakest non-open-position symbol.
+  - Any symbol with an open position is always preserved in `active_symbols` on restart and after promotion cycles, and promoted symbols cannot be removed from the UI watchlist.
 
 ---
 
@@ -175,20 +180,20 @@ Both `run_backtest` and `PaperTradingBot::tick()` share the exact same signal an
 
 ```
 [FLAT (positions.is_empty())]
-  ├─ Scan all 6 active_symbols (with each symbol's promoted interval & params)
+  ├─ Scan active_symbols (up to 40, using 44m off-hours or best promoted interval in 08:30–16:00 ET)
   ├─ Ignore if bar_time == last_traded_bar_time[sym] (1 trade per signal bar)
-  ├─ On long_signal:
-  │    ├─ Entry Gate: Veto if AI == Sell OR (JEPA == BEARISH && conf >= 0.55)
-  │    └─ Pass: Buy 0.001-step qty (~98% paper_balance), persist_state()
+  ├─ On long_signal (close > open, high > low, volume > 0, volume >= min_rel_volume * avg_vol):
+  │    ├─ Entry Gate: Veto if AI == Sell OR JEPA is not BULLISH (conf >= 0.50, non-collapsed)
+  │    └─ Pass: Local paper fill via QfexClient::with_paper_only(true) (0.001-step qty, ~98% paper_balance), persist_state()
   │
 [OPEN POSITION (MAX_CONCURRENT_POSITIONS = 1)]
-  ├─ Always evaluated even if symbol was rotated out of Top-6
+  ├─ Always evaluated and preserved in active_symbols on restart/promotion
   ├─ 1. Hard Exit: RiskTracker::evaluate_intrabar_exit == STOP_LOSS | TRAILING_STOP
   │       └─ Execute SELL immediately (never overridden)
   └─ 2. Soft Exit: TAKE_PROFIT | OPEN_CROSSED_GRID_DOWN
           ├─ Exit Gate: If (JEPA == BULLISH && conf >= 0.60) OR (AI == BUY && JEPA != BEARISH)
           │    └─ HOLD & EXTEND: trailing_armed = true, peak_price = max(peak_price, current_price)
-          └─ Else: Execute SELL, credit paper_balance, record Trade + SignalAlert, persist_state()
+          └─ Else: Execute SELL, credit paper_balance, record Trade, persist_state()
 ```
 
 ---
@@ -285,22 +290,22 @@ open -a "/Applications/US-QFEX Alpha Momentum Trader.app"
 
 ## 2. Walk-Forward Optimizer (`optimizer.rs`)
 - **What it is:** Multi-threaded E-core parameter and interval sweep engine (`run_interval_sweep_with_hourly`, `evaluate_alpha_strat_qualification`).
-- **How it works:** Distributes `STRATEGY_INTERVALS` (`4m..1h`) across Apple Silicon E-cores under Darwin background QoS (`apply_cooling_qos`, `pace_for_cooling`). Enforces the hard `eval_bars.len() >= 120` minimum per interval and `MIN_PROMOTION_TRADES = 1` evidence gate, ranking candidates by `total_return_pct` and `win_rate`.
-- **How it ties in:** Invoked every 60 minutes by `run_backtest_scheduler` (and manually in Strategy Lab) to produce `top_six_candidates`.
+- **How it works:** Distributes `active_intervals_for_ts` (`44m` off-hours, `4m..6h` during `08:30–16:00 ET` Mon–Fri) across Apple Silicon E-cores under Darwin background QoS (`apply_cooling_qos`, `pace_for_cooling`). Enforces `eval_bars.len() >= 120`, sweeps `min_rel_volume` (`0.15x–2.00x`), and ranks candidates by `total_return_pct` and `win_rate`.
+- **How it ties in:** Invoked every 30 minutes during open session (`1,800s`) and every 60 minutes off-hours (`3,600s`) by `run_backtest_scheduler` (and manually in Strategy Lab).
 
 ## 3. `PaperTradingBot` (`bot.rs`) & `BotRunner` (`runner.rs`)
 - **What it is:** The unattended 24×7 autonomous paper-trading state machine (`PaperTradingBot`) and its background Tokio runner (`BotRunner`), persisting to `paper_trader_state.json` and `trading_system.json`.
 - **How it works:**
   1. **Discovery (`run_discovery_scheduler`):** Daily/manual QFEX universe refresh → `active_universe`.
   2. **Ingestion (`run_candle_ingestion_scheduler`):** Backfills `1,000`-bar `1m` chunks backwards from `earliest_bar_ts` until `bar_count >= 7,200`; once complete, skips symbols `< 3,600s` old and fetches incremental deltas from `latest_bar_ts`.
-  3. **Backtest (`run_backtest_scheduler`):** Runs `3,600s` after previous completion on `10,000` `1m` bars per symbol, runs `rank_top_six_candidates`, updates `trading_system.json` (`active_symbols`), and rotates `active_symbol` to `top_six[0]` if dropped and flat.
-  4. **Execution (`tick()`):** Evaluates all 6 `active_symbols` + any open position, enforces `MAX_CONCURRENT_POSITIONS = 1`, `1.0x` zero leverage, `0.001` lot step, `±0.02%` slippage, `0.10%` QFEX taker fee, and JEPA/AI entry & exit gates.
+  3. **Backtest (`run_backtest_scheduler`):** Runs every `1,800s` during `08:30–16:00 ET` and `3,600s` off-hours (preserving `last_backtest_completed_ts` across restarts). Updates params/intervals for existing flat symbols and additively promotes new profit-beating symbols up to `40` (`MAX_WATCHLIST_SYMBOLS`).
+  4. **Execution (`tick()`):** Evaluates `active_symbols` + open positions using `QfexClient::new().with_paper_only(true)` for local paper fills, `MAX_CONCURRENT_POSITIONS = 1`, `1.0x` zero leverage, `0.001` lot step, `±0.02%` slippage, `0.10%` QFEX taker fee, volume/candle gates, and strict `BULLISH` JEPA / AI entry & exit gates.
 - **How it ties in:** `BotRunner` runs continuously in the background and publishes lock-free `BotSnapshot`s to `strategy_view.rs` and `paper_trader_state.json` to `Worker::SyncPaperTrading`.
 
 ## 4. JEPA & Native AI (`jepa.rs`, `trading_agents.rs`)
 - **What it is:** Self-supervised 8-D latent market-state predictor (`evaluate_jepa_with_dir`) and 4-stage multi-agent LLM pipeline (`latest_agent_decision`, `trigger_background_agent_if_stale`).
 - **How it works:** `jepa.rs` encodes `[log_ret, range, body, upper_wick, lower_wick, vol_ratio, dct_c1, dct_c2]` with elastic identity regularization and a VICReg variance floor (`jepa_weights.json`). `trading_agents.rs` runs signal-only LLM inference (`enable_thinking: false`, `max_tokens: 256`, LaTeX stripped, ticker-isolated `agent_memory.json`).
-- **How it ties in:** Strictly signal-only—never triggered by fetches or backtests. Vetoes `BUY` on `AI == SELL` or `JEPA == BEARISH` (`>= 55%` conf), and extends soft exits (`TAKE_PROFIT` / `OPEN_CROSSED_GRID_DOWN`) on `JEPA == BULLISH` (`>= 60%` conf) or `AI == BUY` while arming `trailing_armed = true` (hard `STOP_LOSS` / `TRAILING_STOP` are never overridden).
+- **How it ties in:** Strictly signal-only—never triggered by fetches or backtests. Requires `JEPA == BULLISH` (`score > 0.002`, non-collapsed) and `AI != SELL` for `BUY` entries (with matching causal mask parity in `evaluate_jepa_causal_mask`), and extends soft exits (`TAKE_PROFIT` / `OPEN_CROSSED_GRID_DOWN`) on `JEPA == BULLISH` (`>= 60%` conf) or `AI == BUY` while arming `trailing_armed = true` (hard `STOP_LOSS` / `TRAILING_STOP` are never overridden).
 # Chapter 3: `tr-broker`, `tr-chart`, and `tr-macos`
 
 ## 1. `tr-broker` (`crates/broker/src/`)
@@ -314,9 +319,9 @@ open -a "/Applications/US-QFEX Alpha Momentum Trader.app"
 - **How it ties in:** `ChartState` (`app/src/chart_view.rs`) and `BacktestPaneState` (`app/src/backtest_view.rs`) own `SeriesGpu` + `Viewport` instances and invoke `ChartCallback` inside `egui` paint callbacks.
 
 ## 3. `tr-macos` (`crates/macos/src/`)
-- **What it is:** Native macOS desktop alerting bridge (`send_desktop_notification`, `show_system_modal_alert`, `play_loud_alarm_sequence`).
-- **How it works:** Invokes macOS Notification Center banners, native modal dialogs, and system audio alerts (`Sosumi` / alarm sequence) without blocking the async trading loop.
-- **How it ties in:** Called directly by `PaperTradingBot::tick()` whenever a live `BUY` or `SELL` paper trade executes, surfacing immediate audible and visual alerts even when the app window is minimized.
+- **What it is:** Native macOS window chrome, accent color, and reduce-motion integration (`crates/macos/src/`).
+- **How it works:** Styles the unified titlebar/vibrancy and reads system appearance settings without blocking the async trading loop.
+- **How it ties in:** Called by `TerminalApp` (`app/src/app.rs`); trade execution logs directly to `trader.log` without desktop notification popups, modal alerts, or audio alarms.
 
 # Chapter 4: `us-qfex-trader` (`app/src/`) — Desktop UI & Async Worker
 
@@ -327,12 +332,12 @@ open -a "/Applications/US-QFEX Alpha Momentum Trader.app"
 
 ## 2. `app.rs` (`TerminalApp`)
 - **What it is:** Top-level `eframe::App` state machine owning workspace panes, `watchlist`, `quotes`, `worker`, `demo`, `prefs`, and `broker`.
-- **How it works:** On startup (`App::new`), loads `settings.json`, purges blacklisted/legacy symbols (`ANT-USD`, `OMH-USD`), and syncs `self.watchlist` from `trading_system.json` (`active_symbols`, capped at 6). Every frame it drains `Worker::rx`, dispatches `Action`s, and persists layout/settings changes.
+- **How it works:** On startup and in `periodic()`, loads `settings.json`, purges blacklisted/legacy symbols (`ANT-USD`, `OMH-USD`), and automatically syncs `self.watchlist` from `trading_system.json` (`active_symbols`, up to 40) + open positions without requiring Strategy Lab to be open. Guards `WatchRemove` so promoted/open-position symbols cannot be removed.
 - **How it ties in:** Acts as the central hub connecting user commands (`⌘K` palette, sidebar clicks, toolbar buttons) to `Worker` requests and `BotRunner` snapshots.
 
 ## 3. `app/chrome.rs` — Sidebar & Status Strip
 - **What it is:** Renders the left source-list sidebar (`Watchlist`, `AI Quantitative Engine`, `Backtest Results & Winning Strats`, `Portfolio` shortcuts) and top/bottom status bars.
-- **How it works:** Loops over the exact 6 `self.watchlist` symbols, fetches `tr_strategy::symbol_promoted_stats(&sec.ticker)` for each, dynamically measures ticker text width (`layout_no_wrap`) so the `★ <interval>` badge never overlaps, and maps every strategy interval (`4m..59m, 1h, 6h`) to its exact `Timeframe`.
+- **How it works:** Renders clickable collapsible headers (`Watchlist (N)` and `Backtest Results & Winning Strats (N)`) that expand/hide their lists, fetches `tr_strategy::symbol_promoted_stats(&sec.ticker)` for each symbol, dynamically measures ticker text width (`layout_no_wrap`) so the `★ <interval>` badge never overlaps, and maps every strategy interval (`4m..59m, 6h`, including `44m` and `49m`) to its exact `Timeframe`.
 - **How it ties in:** Clicking a row in **Backtest Results & Winning Strats** emits `Action::ShowStratChart(ticker, tf)`, opening `BacktestPaneState` on that exact interval.
 
 ## 4. `strategy_view.rs` & `backtest_view.rs`
