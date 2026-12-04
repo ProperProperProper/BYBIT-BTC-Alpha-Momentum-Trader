@@ -1529,6 +1529,16 @@ impl PaperTradingBot {
                     && sig.long_signal
                     && ai_allows_entry
                 {
+                    const MIN_ORDER_CASH_USD: f64 = 5.0;
+                    if self.paper_balance <= MIN_ORDER_CASH_USD {
+                        tracing::info!(
+                            "Paper BUY cancelled for {}: insufficient funds (${:.2} <= ${:.2} minimum)",
+                            sym,
+                            self.paper_balance,
+                            MIN_ORDER_CASH_USD
+                        );
+                        continue;
+                    }
                     // Signal-only JEPA & AI triggering: only evaluate when a BUY signal actually occurs.
                     let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym);
                     let jepa_allows_entry =
