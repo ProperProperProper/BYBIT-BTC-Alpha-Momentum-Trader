@@ -10,7 +10,7 @@ use tr_strategy::{
 use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
-const INTERVALS_LABEL: &str = "44m (off-hours) / 4m..6h (08:30-16:00 ET)";
+const INTERVALS_LABEL: &str = "44m (off-hours) / 4m..6h (07:30-18:00 ET)";
 
 pub type AgentReportResult = Result<tr_strategy::trading_agents::AgentReport, String>;
 pub type AgentRxHandle = std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<AgentReportResult>>>>;

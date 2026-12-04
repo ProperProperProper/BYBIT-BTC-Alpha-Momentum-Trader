@@ -66,8 +66,8 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
 /// The full research/live strategy timeframes, all aggregated from canonical 1-minute candles.
 pub const STRATEGY_INTERVALS: [usize; 9] = [4, 7, 9, 14, 19, 29, 44, 59, 360];
 
-/// Returns `true` starting 1 hour before NYSE session open (08:30 ET) through session close
-/// (16:00 ET), Monday–Friday.
+/// Returns `true` starting 2 hours before NYSE session open (07:30 ET) through 2 hours after
+/// session close (18:00 ET), Monday–Friday.
 pub fn is_open_session_or_preopen(ts: i64) -> bool {
     let Some(et) = crate::grid::utc_to_us_eastern(ts) else {
         return false;
@@ -77,12 +77,12 @@ pub fn is_open_session_or_preopen(ts: i64) -> bool {
         return false;
     }
     let mins = et.hour() * 60 + et.minute();
-    (8 * 60 + 30..16 * 60).contains(&mins)
+    (7 * 60 + 30..18 * 60).contains(&mins)
 }
 
 /// Returns the allowed optimization/live intervals for `ts`:
-/// - `08:30–16:00 ET` (Mon–Fri): full `STRATEGY_INTERVALS` (`4m..6h`)
-/// - Outside open session hours: `[44]` (`44m` only)
+/// - `07:30–18:00 ET` (Mon–Fri): full `STRATEGY_INTERVALS` (`4m..6h`)
+/// - Outside those hours: `[44]` (`44m` only)
 pub fn active_intervals_for_ts(ts: i64) -> &'static [usize] {
     if is_open_session_or_preopen(ts) { &STRATEGY_INTERVALS } else { &[44] }
 }
@@ -658,20 +658,20 @@ mod tests {
     fn session_interval_schedule_uses_44m_after_hours_and_all_during_preopen_and_open() {
         use chrono::{TimeZone, Utc};
         // 2026-12-03 is a Thursday (EST = UTC-5):
-        // 08:29 ET = 13:29 UTC -> outside -> [44]
-        let before_preopen = Utc.with_ymd_and_hms(2026, 12, 3, 13, 29, 0).unwrap().timestamp();
+        // 07:29 ET = 12:29 UTC -> outside (before 2h pre-open) -> [44]
+        let before_preopen = Utc.with_ymd_and_hms(2026, 12, 3, 12, 29, 0).unwrap().timestamp();
         assert_eq!(active_intervals_for_ts(before_preopen), &[44]);
 
-        // 08:30 ET = 13:30 UTC -> 1h before open -> full STRATEGY_INTERVALS
-        let preopen_start = Utc.with_ymd_and_hms(2026, 12, 3, 13, 30, 0).unwrap().timestamp();
+        // 07:30 ET = 12:30 UTC -> 2h before open -> full STRATEGY_INTERVALS
+        let preopen_start = Utc.with_ymd_and_hms(2026, 12, 3, 12, 30, 0).unwrap().timestamp();
         assert_eq!(active_intervals_for_ts(preopen_start), &STRATEGY_INTERVALS);
 
-        // 12:00 ET = 17:00 UTC -> during open -> full STRATEGY_INTERVALS
-        let midday = Utc.with_ymd_and_hms(2026, 12, 3, 17, 0, 0).unwrap().timestamp();
-        assert_eq!(active_intervals_for_ts(midday), &STRATEGY_INTERVALS);
+        // 17:59 ET = 22:59 UTC -> within 2h after close -> full STRATEGY_INTERVALS
+        let post_close_active = Utc.with_ymd_and_hms(2026, 12, 3, 22, 59, 0).unwrap().timestamp();
+        assert_eq!(active_intervals_for_ts(post_close_active), &STRATEGY_INTERVALS);
 
-        // 16:00 ET = 21:00 UTC -> after close -> [44]
-        let after_close = Utc.with_ymd_and_hms(2026, 12, 3, 21, 0, 0).unwrap().timestamp();
+        // 18:00 ET = 23:00 UTC -> 2h after close -> [44]
+        let after_close = Utc.with_ymd_and_hms(2026, 12, 3, 23, 0, 0).unwrap().timestamp();
         assert_eq!(active_intervals_for_ts(after_close), &[44]);
     }
 }
