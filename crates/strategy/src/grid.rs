@@ -161,9 +161,21 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             ExitMode::LowerHalfBreakdown => lower_half_breakdown,
         };
 
-        // Long only: bullish candle required (close >= open)
-        let bullish = cur_close >= cur_open;
-        let buy_signal = buy_trigger && bullish;
+        // Long only: require strictly bullish candle, non-zero volume, and active participation
+        // (>= params.min_rel_volume of recent average volume, floored at 15%) so out-of-hours
+        // low-volume or zero-volume candles do not trigger entries.
+        let vol_start = i.saturating_sub(lookback);
+        let vol_slice = &candles[vol_start..i];
+        let avg_vol = if vol_slice.is_empty() {
+            0.0
+        } else {
+            vol_slice.iter().map(|b| b.volume.max(0.0)).sum::<f64>() / vol_slice.len() as f64
+        };
+        let min_vol_ratio =
+            if params.min_rel_volume.is_finite() { params.min_rel_volume.clamp(0.15, 3.0) } else { 0.25 };
+        let has_volume = cur_bar.volume > 0.0 && (avg_vol <= 0.0 || cur_bar.volume >= min_vol_ratio * avg_vol);
+        let bullish = cur_close > cur_open && cur_bar.high > cur_bar.low;
+        let buy_signal = buy_trigger && bullish && has_volume;
         let close_signal = close_trigger;
 
         signals.push(StrategySignal {
@@ -189,4 +201,37 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
 pub fn strategy_signal_latest(candles: &[Bar], params: &StrategyParams) -> anyhow::Result<StrategySignal> {
     let signals = evaluate_signals(candles, params);
     signals.into_iter().last().ok_or_else(|| anyhow::anyhow!("insufficient candles for grid strategy"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ExitMode;
+
+    #[test]
+    fn zero_and_low_volume_or_flat_candles_do_not_trigger_buys() {
+        let params = StrategyParams {
+            grid_lookback: 5,
+            grid_intervals: 4,
+            entry_mode: EntryMode::AnyGridCross,
+            exit_mode: ExitMode::AnyGridCrossDown,
+            ..StrategyParams::default()
+        };
+        let mut bars: Vec<Bar> = (0..10)
+            .map(|i| {
+                let base = 100.0 + (i % 3) as f64;
+                Bar { ts: i * 60, open: base, high: base + 1.5, low: base - 0.5, close: base + 0.5, volume: 1000.0 }
+            })
+            .collect();
+        // Zero-volume crossover bar must be rejected
+        bars.push(Bar { ts: 600, open: 102.0, high: 103.0, low: 101.5, close: 102.5, volume: 0.0 });
+        // Low-volume (<15% of avg 1000) crossover bar must be rejected
+        bars.push(Bar { ts: 660, open: 102.0, high: 103.0, low: 101.5, close: 102.5, volume: 50.0 });
+        // Flat doji crossover bar must be rejected even with volume
+        bars.push(Bar { ts: 720, open: 102.0, high: 102.5, low: 101.5, close: 102.0, volume: 1000.0 });
+
+        let signals = evaluate_signals(&bars, &params);
+        let tail = &signals[signals.len() - 3..];
+        assert!(tail.iter().all(|s| !s.long_signal), "Expected zero-vol, low-vol, and flat bars to not buy");
+    }
 }

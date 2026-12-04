@@ -10,7 +10,7 @@ use tr_strategy::{
 use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
-const INTERVALS_LABEL: &str = "4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, 6h";
+const INTERVALS_LABEL: &str = "44m (off-hours) / 4m..6h (08:30-16:00 ET)";
 
 pub type AgentReportResult = Result<tr_strategy::trading_agents::AgentReport, String>;
 pub type AgentRxHandle = std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<AgentReportResult>>>>;
@@ -72,7 +72,7 @@ impl StrategyPaneState {
         let bars_1m = load_real_history(&active_symbol, 10_000);
         let loaded_bars_count = bars_1m.len();
         let active_iv = normalize_strategy_interval(strat.interval);
-        let intervals: Vec<usize> = STRATEGY_INTERVALS.to_vec();
+        let intervals: Vec<usize> = tr_strategy::active_intervals_for_ts(chrono::Utc::now().timestamp()).to_vec();
         let sweep_results = run_interval_sweep_with_hourly(
             &active_symbol,
             &bars_1m,
@@ -275,20 +275,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             });
         });
 
-    // Queue all unseen alerts from recent_alerts (and last_alert) so no BUY/SELL signal is dropped
-    for alert in &snap.recent_alerts {
-        if state.seen_alert_ids.insert(alert.id.clone()) {
-            state.pending_modal_alerts.push_back(alert.clone());
-        }
-    }
-    if let Some(new_alert) = &snap.last_alert
-        && state.seen_alert_ids.insert(new_alert.id.clone())
-    {
-        state.pending_modal_alerts.push_back(new_alert.clone());
-    }
-    if state.active_modal_alert.is_none() {
-        state.active_modal_alert = state.pending_modal_alerts.pop_front();
-    }
     if let Ok(mut guard) = state.agent_rx.lock()
         && let Some(rx) = guard.as_ref()
         && let Ok(res) = rx.try_recv()
@@ -761,7 +747,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             if ui.button(RichText::new("⚡ RUN WALK-FORWARD EVALUATION").color(amber())).on_hover_text(INTERVALS_LABEL).clicked() {
                 let bars_1m = load_real_history(&state.symbol, 1000);
                 state.loaded_bars_count = bars_1m.len();
-                let intervals: Vec<usize> = STRATEGY_INTERVALS.to_vec();
+                let intervals: Vec<usize> = tr_strategy::active_intervals_for_ts(chrono::Utc::now().timestamp()).to_vec();
                 let results = run_interval_sweep_with_hourly(&state.symbol, &bars_1m, None, &intervals, &state.active_params, tr_strategy::DEFAULT_TESTING_BALANCE);
                 let eval_sessions = (bars_1m.len() / 60).max(2);
 
@@ -968,124 +954,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             }
         }
     });
-
-    // --- 6. Centered Modal Alert Dialog (Requires Clicking CLOSE) ---
-    if let Some(alert) = state.active_modal_alert.clone() {
-        tr_macos::bring_to_front();
-        let is_buy = alert.alert_type == tr_strategy::SignalAlertType::Buy;
-        let theme_color = if is_buy { up() } else { down() };
-        let mut close_clicked = false;
-
-        let screen_rect = ui.max_rect();
-        ui.painter().rect_filled(screen_rect, 0.0, Color32::from_black_alpha(210));
-
-        egui::Window::new("🚨 QFEX TRADING SIGNAL ALARM")
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .collapsible(false)
-            .resizable(false)
-            .min_width(520.0)
-            .frame(
-                egui::Frame::window(ui.style())
-                    .fill(Color32::from_rgb(15, 20, 26))
-                    .stroke(Stroke::new(3.0, theme_color))
-                    .inner_margin(dp(22.0)),
-            )
-            .show(ui.ctx(), |ui| {
-                ui.vertical_centered(|ui| {
-                    let badge = if is_buy { "🟢 BUY SIGNAL TRIGGERED" } else { "🔴 SELL SIGNAL TRIGGERED" };
-                    ui.label(RichText::new(badge).font(ui_font(22.0)).strong().color(theme_color));
-                    ui.label(RichText::new("QFEX 24x7 Paper · Zero Leverage (USD)").font(mono(11.5)).color(muted()));
-                    ui.add_space(dp(12.0));
-                    ui.separator();
-                    ui.add_space(dp(12.0));
-
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Symbol:").font(ui_font(13.0)).color(muted()));
-                        ui.label(RichText::new(&alert.symbol).font(mono(18.0)).strong().color(text()));
-                        ui.add_space(dp(20.0));
-                        ui.label(RichText::new("Execution Time:").font(ui_font(13.0)).color(muted()));
-                        ui.label(RichText::new(&alert.time_str).font(mono(13.0)).color(amber()));
-                    });
-
-                    ui.add_space(dp(12.0));
-
-                    // Big Price Callout Cards
-                    ui.horizontal(|ui| {
-                        ui.group(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("ENTRY PRICE").font(ui_font(11.0)).color(muted()));
-                                ui.label(
-                                    RichText::new(format!("${:.2} USD", alert.entry_price))
-                                        .font(mono(24.0))
-                                        .strong()
-                                        .color(amber()),
-                                );
-                            });
-                        });
-
-                        if let Some(exit_p) = alert.exit_price {
-                            ui.add_space(dp(12.0));
-                            ui.group(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new("EXIT PRICE").font(ui_font(11.0)).color(muted()));
-                                    ui.label(
-                                        RichText::new(format!("${:.2} USD", exit_p))
-                                            .font(mono(24.0))
-                                            .strong()
-                                            .color(theme_color),
-                                    );
-                                });
-                            });
-                        }
-                    });
-
-                    if let (Some(pnl), Some(ret)) = (alert.pnl_aud, alert.return_pct) {
-                        ui.add_space(dp(12.0));
-                        let ret_color = if pnl >= 0.0 { up() } else { down() };
-                        ui.label(
-                            RichText::new(format!("Net Trade PnL: ${:+.2} USD ({:+.2}%)", pnl, ret))
-                                .font(mono(17.0))
-                                .strong()
-                                .color(ret_color),
-                        );
-                    }
-
-                    ui.add_space(dp(10.0));
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Sized Quantity: {:.3} shares", alert.qty))
-                                .font(mono(12.0))
-                                .color(text()),
-                        );
-                        ui.label(RichText::new("·").color(muted()));
-                        ui.label(
-                            RichText::new(format!("Signal Trigger: {}", alert.reason)).font(mono(12.0)).color(muted()),
-                        );
-                    });
-
-                    ui.add_space(dp(20.0));
-                    ui.separator();
-                    ui.add_space(dp(16.0));
-
-                    let close_btn = egui::Button::new(
-                        RichText::new("✕ ACKNOWLEDGE & CLOSE ALERT").font(ui_font(14.0)).strong().color(Color32::WHITE),
-                    )
-                    .fill(if is_buy { Color32::from_rgb(20, 110, 50) } else { Color32::from_rgb(140, 25, 25) })
-                    .stroke(Stroke::new(2.0, theme_color))
-                    .min_size(egui::vec2(320.0, 46.0));
-
-                    if ui.add(close_btn).clicked() {
-                        close_clicked = true;
-                        tr_macos::stop_alarm();
-                    }
-                });
-            });
-
-        if close_clicked {
-            state.active_modal_alert = None;
-            tr_macos::stop_alarm();
-        }
-    }
 
     actions
 }

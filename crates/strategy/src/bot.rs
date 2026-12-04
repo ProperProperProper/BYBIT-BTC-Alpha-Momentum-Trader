@@ -142,10 +142,11 @@ pub struct PaperTradingBot {
 
 impl PaperTradingBot {
     const MAX_RECENT_ALERTS: usize = 500;
+    pub const MAX_WATCHLIST_SYMBOLS: usize = 40;
 
     pub fn new(config_root: PathBuf) -> Self {
         let mut bot = Self {
-            qfex: QfexClient::new(),
+            qfex: QfexClient::new().with_paper_only(true),
             config_root,
             active_symbol: "MRNA-USD".to_string(),
             active_interval: 9,
@@ -181,6 +182,15 @@ impl PaperTradingBot {
         let _ = bot.reload_config();
         if let Err(e) = bot.restore_state() {
             tracing::warn!("Paper state restore failed; retaining configured defaults: {e:#}");
+        }
+        if !bot.positions.is_empty()
+            && let Ok(mut sys) = load_trading_system(&bot.config_root)
+        {
+            let prev = sys.active_symbols.clone();
+            bot.ensure_open_positions_in_list(&mut sys.active_symbols);
+            if sys.active_symbols != prev {
+                let _ = save_trading_system(&bot.config_root, &sys);
+            }
         }
         if tokio::runtime::Handle::try_current().is_ok() {
             let mut syms = vec![bot.active_symbol.clone()];
@@ -493,7 +503,8 @@ impl PaperTradingBot {
             generate_jepa_informed_candidates(count, &self.active_params, jepa_opt.as_ref(), &warm_seeds);
         let mut any_interval_evaluated = false;
 
-        for &iv in &STRATEGY_INTERVALS {
+        let eval_intervals = crate::optimizer::active_intervals_for_ts(chrono::Utc::now().timestamp());
+        for &iv in eval_intervals {
             let eval_bars = resolve_interval_bars(bars, None, iv);
             if eval_bars.len() < 10 {
                 continue;
@@ -868,7 +879,11 @@ impl PaperTradingBot {
                 self.active_universe_count = filtered.len();
                 self.last_discovery_ts = Some(now_ts);
                 self.ingestion_cursor = 0;
-                self.pending_full_universe_test = true;
+                let backtest_interval_secs =
+                    if crate::optimizer::is_open_session_or_preopen(now_ts) { 1800 } else { 3600 };
+                if self.last_backtest_completed_ts.is_none_or(|ts| now_ts - ts >= backtest_interval_secs) {
+                    self.pending_full_universe_test = true;
+                }
                 self.fetch_status = format!("Fetched {} QFEX symbols", filtered.len());
                 Ok(filtered)
             }
@@ -965,12 +980,16 @@ impl PaperTradingBot {
         results
     }
 
-    /// Scheduler 3: Backtest/optimization cycle every 60 minutes after the previous cycle completes.
+    /// Scheduler 3: Backtest/optimization cycle every 30 minutes during open session
+    /// (`08:30–16:00 ET` Mon–Fri) and every 60 minutes outside open session hours.
+    /// Updates better params/intervals for existing non-open-position symbols and additively
+    /// promotes new symbols that beat existing profits up to `MAX_WATCHLIST_SYMBOLS` (40).
     pub async fn run_backtest_scheduler(&mut self, force: bool) -> Result<()> {
         let now_ts = chrono::Utc::now().timestamp();
+        let interval_secs = if crate::optimizer::is_open_session_or_preopen(now_ts) { 1800 } else { 3600 };
         let due = force
             || self.pending_full_universe_test
-            || self.last_backtest_completed_ts.is_none_or(|ts| now_ts - ts >= 3600);
+            || self.last_backtest_completed_ts.is_none_or(|ts| now_ts - ts >= interval_secs);
         if !due {
             return Ok(());
         }
@@ -991,7 +1010,21 @@ impl PaperTradingBot {
         }
         self.active_universe_count = universe.len();
 
+        let existing_active: Vec<String> = load_trading_system(&self.config_root)
+            .map(|sys| {
+                let mut v = Vec::new();
+                for s in sys.active_symbols {
+                    let norm = tr_data::to_qfex_symbol(&s);
+                    if norm != "ANT-USD" && norm != "OMH-USD" && !v.contains(&norm) {
+                        v.push(norm);
+                    }
+                }
+                v
+            })
+            .unwrap_or_default();
+
         let mut results = Vec::new();
+        let mut best_by_sym: HashMap<String, (StrategyParams, BacktestResult)> = HashMap::new();
         for sym in &universe {
             let mut bars_1m = self.candle_history.get(sym).cloned().unwrap_or_default();
             if bars_1m.is_empty()
@@ -1005,49 +1038,139 @@ impl PaperTradingBot {
             }
             let prev_interval = self.active_interval;
             let prev_params = self.active_params.clone();
-            if let Ok((_params, res)) = self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 128 })
+            if let Ok((params, res)) = self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 128 })
                 && res.total_trades > 0
             {
                 let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &res);
+                // Update params/interval for symbols already in the list ONLY if they have no open position.
+                let norm_sym = tr_data::to_qfex_symbol(sym);
+                if existing_active.contains(&norm_sym)
+                    && !self.has_open_position(&norm_sym)
+                    && res.total_return_pct > 0.0
+                {
+                    let cfg = SymbolPaperConfig {
+                        symbol: norm_sym.clone(),
+                        interval: res.interval,
+                        mode: "PAPER".to_string(),
+                        params: params.clone(),
+                        run_id: format!(
+                            "{}-SWEEP-{}",
+                            norm_sym.replace('.', "-"),
+                            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+                        ),
+                        updated_at: chrono::Utc::now().to_rfc3339(),
+                    };
+                    let _ = save_symbol_strategy(&self.config_root, &cfg);
+                    if norm_sym == tr_data::to_qfex_symbol(&self.active_symbol) {
+                        self.active_interval = res.interval;
+                        self.active_params = params.clone();
+                    }
+                }
+                best_by_sym.insert(norm_sym, (params, res.clone()));
                 results.push(res);
             }
-            if sym != &tr_data::to_qfex_symbol(&self.active_symbol) {
+            if sym != &tr_data::to_qfex_symbol(&self.active_symbol) && !self.has_open_position(sym) {
                 self.active_interval = prev_interval;
                 self.active_params = prev_params;
             }
         }
 
-        let top_six = Self::rank_top_six_candidates(results);
-        self.top_six_candidates = top_six.clone();
+        let mut ranked = results.clone();
+        ranked.sort_by(|a, b| {
+            let a_qual = a.total_trades >= 3 && a.win_rate >= 80.0 && a.total_return_pct > 0.0;
+            let b_qual = b.total_trades >= 3 && b.win_rate >= 80.0 && b.total_return_pct > 0.0;
+            b_qual
+                .cmp(&a_qual)
+                .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
+        });
 
-        // Update GUI watchlist & paper-trading symbols ONLY after optimization completes successfully.
-        if !top_six.is_empty() {
-            if let Some(best) = top_six.first() {
-                let best_sym = tr_data::to_qfex_symbol(&best.symbol);
-                let active_sym = tr_data::to_qfex_symbol(&self.active_symbol);
-                let active_in_top_six = top_six.iter().any(|r| tr_data::to_qfex_symbol(&r.symbol) == active_sym);
-                if !active_in_top_six && !self.positions.contains_key(&active_sym) {
-                    self.active_symbol = best_sym;
-                    self.active_interval = best.interval;
-                    self.active_params = best.params.clone();
+        // Additive profit-beating promotion up to MAX_WATCHLIST_SYMBOLS (40):
+        // Keep existing symbols and add any qualifying new symbol that beats existing profits.
+        if let Ok(mut sys) = load_trading_system(&self.config_root) {
+            let mut active = existing_active;
+            let sym_profit = |s: &str| -> f64 {
+                if let Some((_, r)) = best_by_sym.get(s) {
+                    r.total_return_pct
+                } else {
+                    crate::model::symbol_promoted_stats(s).1
                 }
-            }
-            if let Ok(mut sys) = load_trading_system(&self.config_root) {
-                sys.active_symbols = top_six.iter().map(|r| tr_data::to_qfex_symbol(&r.symbol)).collect();
-                if !sys.active_symbols.contains(&sys.active_symbol)
-                    && let Some(first) = sys.active_symbols.first()
+            };
+            let min_existing_profit =
+                if active.is_empty() { 0.0 } else { active.iter().map(|s| sym_profit(s)).fold(f64::INFINITY, f64::min) };
+
+            for res in &ranked {
+                let norm = tr_data::to_qfex_symbol(&res.symbol);
+                let qualifies = res.total_trades >= 3 && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
+                if !qualifies || active.contains(&norm) {
+                    continue;
+                }
+                let beats_existing = active.is_empty() || res.total_return_pct > min_existing_profit;
+                if !beats_existing {
+                    continue;
+                }
+                if active.len() < Self::MAX_WATCHLIST_SYMBOLS {
+                    active.push(norm.clone());
+                } else if let Some((weak_idx, _)) = active
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !self.has_open_position(s))
+                    .min_by(|(_, a), (_, b)| sym_profit(a).total_cmp(&sym_profit(b)))
+                    && sym_profit(&active[weak_idx]) < res.total_return_pct
                 {
-                    sys.active_symbol = first.clone();
+                    active[weak_idx] = norm.clone();
+                } else {
+                    continue;
                 }
-                let _ = save_trading_system(&self.config_root, &sys);
+                if let Some((params, _)) = best_by_sym.get(&norm) {
+                    let cfg = SymbolPaperConfig {
+                        symbol: norm.clone(),
+                        interval: res.interval,
+                        mode: "PAPER".to_string(),
+                        params: params.clone(),
+                        run_id: format!(
+                            "{}-PROMOTE-{}",
+                            norm.replace('.', "-"),
+                            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+                        ),
+                        updated_at: chrono::Utc::now().to_rfc3339(),
+                    };
+                    let _ = save_symbol_strategy(&self.config_root, &cfg);
+                }
             }
+
+            self.ensure_open_positions_in_list(&mut active);
+            active.truncate(Self::MAX_WATCHLIST_SYMBOLS);
+            sys.active_symbols = active;
+            if !sys.active_symbols.contains(&sys.active_symbol)
+                && let Some(first) = sys.active_symbols.first()
+            {
+                sys.active_symbol = first.clone();
+            }
+            let _ = save_trading_system(&self.config_root, &sys);
         }
+
+        ranked.truncate(Self::MAX_WATCHLIST_SYMBOLS);
+        self.top_six_candidates = ranked;
 
         self.pending_full_universe_test = false;
         self.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
-        self.backtest_cycle_status = format!("Completed ({} top-6)", self.top_six_candidates.len());
+        self.backtest_cycle_status = format!("Completed ({} watchlist)", self.top_six_candidates.len());
         let _ = self.persist_state();
         Ok(())
+    }
+
+    fn ensure_open_positions_in_list(&self, list: &mut Vec<String>) {
+        let mut open_syms: Vec<String> = self.positions.keys().map(|s| tr_data::to_qfex_symbol(s)).collect();
+        open_syms.sort();
+        for sym in open_syms.into_iter().rev() {
+            if !list.contains(&sym) {
+                if list.len() >= Self::MAX_WATCHLIST_SYMBOLS {
+                    list.pop();
+                }
+                list.insert(0, sym);
+            }
+        }
     }
 
     /// Evaluates one step of the paper bot against latest market data and active positions.
@@ -1101,13 +1224,15 @@ impl PaperTradingBot {
                 continue;
             }
 
-            let (strat_interval, strat_params) = if sym == active_norm {
+            let (raw_interval, strat_params) = if sym == active_norm {
                 (normalize_strategy_interval(self.active_interval), self.active_params.clone())
             } else if let Ok(s) = load_symbol_strategy(&self.config_root, &sym) {
                 (normalize_strategy_interval(s.interval), s.params)
             } else {
-                (STRATEGY_INTERVALS[0], StrategyParams::default())
+                (44, StrategyParams::default())
             };
+            let strat_interval =
+                if crate::optimizer::is_open_session_or_preopen(now_ts) { raw_interval } else { 44 };
             let strat_iv_label = format_interval_label(strat_interval);
 
             let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
@@ -1231,24 +1356,11 @@ impl PaperTradingBot {
                     }
                     publish_remote_alert(&alert);
 
-                    let notif_title = format!("🚨 QFEX SELL SIGNAL: {}", sym);
-                    let notif_sub = format!("QFEX 24x7 Paper · Zero Leverage ({})", strat_iv_label);
-                    let notif_body = format!(
-                        "ENTRY: ${:.2} -> EXIT: ${:.2} USD | PnL: ${:+.2} ({:+.2}%) | {}",
-                        pos.entry_price, exit_price, net, return_pct, reason
-                    );
-                    tr_macos::send_desktop_notification(&notif_title, &notif_sub, &notif_body, Some("Sosumi"));
-                    let modal_body = format!(
-                        "🔴 QFEX SELL SIGNAL TRIGGERED\n\n• Symbol: {}\n• ENTRY PRICE: ${:.2} USD\n• EXIT PRICE: ${:.2} USD\n• Net PnL: ${:+.2} ({:+.2}%)\n• Reason: {}\n• Execution: QFEX 24x7 Zero-Leverage ({})",
-                        sym, pos.entry_price, exit_price, net, return_pct, reason, strat_iv_label
-                    );
-                    tr_macos::show_system_modal_alert(&notif_title, &modal_body, false);
-                    tr_macos::play_loud_alarm_sequence(false);
-
                     let msg = format!(
                         "ORDER EXECUTED: SELL {} x {:.3} @ ${:.2} (Reason: {}, PnL: ${:+.2} USD, QFEX Fee: ${:.4})",
                         sym, pos.qty, exit_price, reason, net, costs
                     );
+                    tracing::info!("{msg}");
                     self.status_message = msg.clone();
                     executed_event = Some(msg);
                 } else {
@@ -1289,10 +1401,8 @@ impl PaperTradingBot {
                 {
                     // Signal-only JEPA & AI triggering: only evaluate when a BUY signal actually occurs.
                     let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym);
-                    let jepa_allows_entry = jepa_forecast
-                        .as_ref()
-                        .map(|j| !(j.direction == "BEARISH" && j.confidence >= 0.55))
-                        .unwrap_or(true);
+                    let jepa_allows_entry =
+                        jepa_forecast.as_ref().is_some_and(|j| j.direction == "BULLISH" && j.confidence >= 0.50);
                     let jepa_dir_str = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
                     let bg_ctx = format!(
                         "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: BUY ({:?}) | JEPA: {} | LastPx: {:.2}",
@@ -1301,6 +1411,12 @@ impl PaperTradingBot {
                     let _ =
                         crate::trading_agents::trigger_background_agent_if_stale(&self.config_root, &sym, bg_ctx, 900);
                     if !jepa_allows_entry {
+                        tracing::info!(
+                            "Paper BUY skipped for {} @ ${:.2}: JEPA={} blocked entry",
+                            sym,
+                            current_price,
+                            jepa_dir_str
+                        );
                         continue;
                     }
                     let entry_price = current_price * (1.0 + 0.0002);
@@ -1360,24 +1476,11 @@ impl PaperTradingBot {
                             }
                             publish_remote_alert(&alert);
 
-                            let notif_title = format!("🚨 QFEX BUY SIGNAL: {}", sym);
-                            let notif_sub = format!("QFEX 24x7 Paper · Zero Leverage ({})", strat_iv_label);
-                            let notif_body = format!(
-                                "ENTRY PRICE: ${:.2} USD | Qty: {:.3} shs | Notional: ${:.2} USD | {}",
-                                entry_price, qty, notional, sig.entry_mode
-                            );
-                            tr_macos::send_desktop_notification(&notif_title, &notif_sub, &notif_body, Some("Hero"));
-                            let modal_body = format!(
-                                "🟢 QFEX BUY SIGNAL TRIGGERED\n\n• Symbol: {}\n• ENTRY PRICE: ${:.2} USD\n• Sized Quantity: {:.3} shares\n• Total Notional: ${:.2} USD\n• Reason: {}\n• Execution: QFEX 24x7 Zero-Leverage ({})",
-                                sym, entry_price, qty, notional, sig.entry_mode, strat_iv_label
-                            );
-                            tr_macos::show_system_modal_alert(&notif_title, &modal_body, true);
-                            tr_macos::play_loud_alarm_sequence(true);
-
                             let msg = format!(
                                 "ORDER EXECUTED: BUY {} x {:.3} @ ${:.2} (Reason: {}, QFEX Fee: ${:.4})",
                                 sym, qty, entry_price, sig.entry_mode, fee
                             );
+                            tracing::info!("{msg}");
                             self.status_message = msg.clone();
                             executed_event = Some(msg);
                         }
@@ -1964,7 +2067,7 @@ mod tests {
 
         let cache_path = temp_dir.join("bars.sqlite3");
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let initial = cache.load("NVDA-USD", Timeframe::M4, 10).unwrap();
+        let initial = cache.load("NVDA-USD", Timeframe::M44, 10).unwrap();
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].close, 102.0);
         drop(cache);
@@ -1972,17 +2075,17 @@ mod tests {
         let accumulated = bot.merge_candles("NVDA-USD", vec![minute(180, 103.0)]);
         bot.persist_all_intervals("NVDA-USD", &accumulated, Some(32));
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let updated = cache.load("NVDA-USD", Timeframe::M4, 10).unwrap();
+        let updated = cache.load("NVDA-USD", Timeframe::M44, 10).unwrap();
         assert_eq!(updated.len(), 1, "the forming bucket must update in place");
         assert_eq!(updated[0].close, 103.0);
         drop(cache);
 
-        let accumulated = bot.merge_candles("NVDA-USD", vec![minute(240, 104.0)]);
+        let accumulated = bot.merge_candles("NVDA-USD", vec![minute(44 * 60, 104.0)]);
         bot.persist_all_intervals("NVDA-USD", &accumulated, Some(32));
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let advanced = cache.load("NVDA-USD", Timeframe::M4, 10).unwrap();
+        let advanced = cache.load("NVDA-USD", Timeframe::M44, 10).unwrap();
         assert_eq!(advanced.len(), 2, "a new aggregate bucket must insert a new row");
-        assert_eq!(advanced[1].ts, 240);
+        assert_eq!(advanced[1].ts, 44 * 60);
         assert_eq!(advanced[1].close, 104.0);
         for interval in STRATEGY_INTERVALS {
             assert!(!cache.load("NVDA-USD", strategy_timeframe(interval), 10).unwrap().is_empty());

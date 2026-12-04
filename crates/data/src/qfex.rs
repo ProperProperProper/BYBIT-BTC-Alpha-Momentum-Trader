@@ -82,10 +82,7 @@ pub struct QfexCredentials {
 
 impl std::fmt::Debug for QfexCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("QfexCredentials")
-            .field("public_key", &"[REDACTED]")
-            .field("secret_key", &"[REDACTED]")
-            .finish()
+        f.debug_struct("QfexCredentials").field("public_key", &"[REDACTED]").field("secret_key", &"[REDACTED]").finish()
     }
 }
 
@@ -142,6 +139,7 @@ pub struct QfexClient {
     http: Client,
     base_url: String,
     creds: Option<QfexCredentials>,
+    paper_only: bool,
     books: Arc<RwLock<HashMap<String, QfexBookSnapshot>>>,
     last_request_at: Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
     min_request_spacing: Duration,
@@ -170,10 +168,18 @@ impl QfexClient {
             http,
             base_url,
             creds: QfexCredentials::from_env(),
+            paper_only: false,
             books: Arc::new(RwLock::new(HashMap::new())),
             last_request_at: Arc::new(tokio::sync::Mutex::new(None)),
             min_request_spacing: Duration::from_secs(1),
         }
+    }
+
+    /// Configures this client to always simulate local paper fills in `submit_zero_leverage_order`
+    /// instead of posting live orders to QFEX, even when API credentials are present.
+    pub fn with_paper_only(mut self, paper_only: bool) -> Self {
+        self.paper_only = paper_only;
+        self
     }
 
     async fn pace_request(&self) {
@@ -570,8 +576,8 @@ impl QfexClient {
         }
 
         let qfex_sym = to_qfex_symbol(symbol);
-        let Some(_creds) = &self.creds else {
-            // No API keys configured: return local paper-fill acknowledgement.
+        if self.paper_only || self.creds.is_none() {
+            // Local paper trading or no API keys configured: return local paper-fill acknowledgement.
             return Ok(QfexOrderAck {
                 order_id: format!("paper-{}-{}", qfex_sym, unix_now()),
                 symbol: qfex_sym,
@@ -581,7 +587,7 @@ impl QfexClient {
                 leverage: STRICT_ZERO_LEVERAGE,
                 status: "PAPER_FILLED".to_string(),
             });
-        };
+        }
 
         let unix_ts = unix_now();
         let url = format!("{}/orders", self.base_url);
@@ -834,6 +840,18 @@ mod tests {
         let err = client.submit_zero_leverage_order("NVDA-USD", "BUY", 10.0, 150.0, 1000.0).await;
         assert!(err.is_err());
         assert!(err.unwrap_err().to_string().contains("STRICT ZERO LEVERAGE VIOLATION"));
+    }
+
+    #[tokio::test]
+    async fn paper_only_simulates_local_fill_even_with_credentials() {
+        let mut client = QfexClient::new().with_paper_only(true);
+        client.creds =
+            Some(QfexCredentials { public_key: "qfex_pub_test".to_string(), secret_key: "qfex_sec_test".to_string() });
+        let ack = client.submit_zero_leverage_order("CRWV-USD", "BUY", 1.5, 50.0, 100.0).await.unwrap();
+        assert_eq!(ack.status, "PAPER_FILLED");
+        assert_eq!(ack.symbol, "CRWV-USD");
+        assert_eq!(ack.side, "BUY");
+        assert_eq!(ack.quantity, 1.5);
     }
 
     #[test]

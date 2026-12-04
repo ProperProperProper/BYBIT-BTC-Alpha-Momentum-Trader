@@ -3,6 +3,7 @@ use crate::backtest::{
 };
 use crate::jepa::JepaForecast;
 use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams};
+use chrono::{Datelike, Timelike};
 use rand::Rng;
 use tr_core::{Bar, Timeframe};
 
@@ -62,8 +63,29 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     aggregated
 }
 
-/// The only research/live strategy timeframes, all aggregated from canonical 1-minute candles.
+/// The full research/live strategy timeframes, all aggregated from canonical 1-minute candles.
 pub const STRATEGY_INTERVALS: [usize; 9] = [4, 7, 9, 14, 19, 29, 44, 59, 360];
+
+/// Returns `true` starting 1 hour before NYSE session open (08:30 ET) through session close
+/// (16:00 ET), Monday–Friday.
+pub fn is_open_session_or_preopen(ts: i64) -> bool {
+    let Some(et) = crate::grid::utc_to_us_eastern(ts) else {
+        return false;
+    };
+    let wd = et.weekday();
+    if wd == chrono::Weekday::Sat || wd == chrono::Weekday::Sun {
+        return false;
+    }
+    let mins = et.hour() * 60 + et.minute();
+    (8 * 60 + 30..16 * 60).contains(&mins)
+}
+
+/// Returns the allowed optimization/live intervals for `ts`:
+/// - `08:30–16:00 ET` (Mon–Fri): full `STRATEGY_INTERVALS` (`4m..6h`)
+/// - Outside open session hours: `[44]` (`44m` only)
+pub fn active_intervals_for_ts(ts: i64) -> &'static [usize] {
+    if is_open_session_or_preopen(ts) { &STRATEGY_INTERVALS } else { &[44] }
+}
 
 /// Normalizes legacy or user-provided intervals to the nearest supported strategy interval.
 pub fn normalize_strategy_interval(interval: usize) -> usize {
@@ -90,6 +112,7 @@ pub fn strategy_timeframe(interval: usize) -> Timeframe {
         19 => Timeframe::M19,
         29 => Timeframe::M29,
         44 => Timeframe::M44,
+        49 => Timeframe::M49,
         59 => Timeframe::M59,
         360 => Timeframe::H6,
         _ => unreachable!("normalized strategy interval"),
@@ -225,6 +248,8 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         let trailing_stop = if trailing_act > 0.0 { sample_pct_step(&mut rng, 0.002, 0.100) } else { 0.0 };
         let take_profit = sample_pct_step(&mut rng, 0.004, 0.180);
         let stop_loss = sample_pct_step(&mut rng, 0.004, 0.120);
+        let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
+        let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
 
         candidates.push(StrategyParams {
             grid_lookback: lookback,
@@ -235,6 +260,7 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             take_profit_pct: take_profit,
             trailing_activation_pct: trailing_act,
             trailing_stop_pct: trailing_stop,
+            min_rel_volume,
         });
     }
 
@@ -447,6 +473,9 @@ pub fn generate_jepa_informed_candidates(
             0.0
         };
 
+        let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
+        let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
+
         out.push(StrategyParams {
             grid_lookback,
             grid_intervals: rng.random_range(2..=20),
@@ -456,6 +485,7 @@ pub fn generate_jepa_informed_candidates(
             take_profit_pct,
             trailing_activation_pct,
             trailing_stop_pct,
+            min_rel_volume,
         });
     }
     out
@@ -620,5 +650,28 @@ mod tests {
         assert!(candidates.iter().any(|c| c.take_profit_pct > 0.08 && c.take_profit_pct <= 0.18));
         assert!(candidates.iter().any(|c| c.trailing_stop_pct > 0.0 && c.trailing_stop_pct <= 0.004));
         assert!(candidates.iter().any(|c| c.trailing_stop_pct > 0.04 && c.trailing_stop_pct <= 0.10));
+        assert!(candidates.iter().any(|c| c.min_rel_volume <= 0.25));
+        assert!(candidates.iter().any(|c| c.min_rel_volume >= 1.25));
+    }
+
+    #[test]
+    fn session_interval_schedule_uses_44m_after_hours_and_all_during_preopen_and_open() {
+        use chrono::{TimeZone, Utc};
+        // 2026-12-03 is a Thursday (EST = UTC-5):
+        // 08:29 ET = 13:29 UTC -> outside -> [44]
+        let before_preopen = Utc.with_ymd_and_hms(2026, 12, 3, 13, 29, 0).unwrap().timestamp();
+        assert_eq!(active_intervals_for_ts(before_preopen), &[44]);
+
+        // 08:30 ET = 13:30 UTC -> 1h before open -> full STRATEGY_INTERVALS
+        let preopen_start = Utc.with_ymd_and_hms(2026, 12, 3, 13, 30, 0).unwrap().timestamp();
+        assert_eq!(active_intervals_for_ts(preopen_start), &STRATEGY_INTERVALS);
+
+        // 12:00 ET = 17:00 UTC -> during open -> full STRATEGY_INTERVALS
+        let midday = Utc.with_ymd_and_hms(2026, 12, 3, 17, 0, 0).unwrap().timestamp();
+        assert_eq!(active_intervals_for_ts(midday), &STRATEGY_INTERVALS);
+
+        // 16:00 ET = 21:00 UTC -> after close -> [44]
+        let after_close = Utc.with_ymd_and_hms(2026, 12, 3, 21, 0, 0).unwrap().timestamp();
+        assert_eq!(active_intervals_for_ts(after_close), &[44]);
     }
 }

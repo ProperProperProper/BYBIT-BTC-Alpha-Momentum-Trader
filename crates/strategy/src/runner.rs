@@ -100,8 +100,6 @@ impl PaperTradingRunner {
         let (cmd_tx, mut cmd_rx): (UnboundedSender<BotCommand>, UnboundedReceiver<BotCommand>) = unbounded_channel();
 
         let mut bot = PaperTradingBot::new(config_root);
-        // Always trigger an optimization sweep across all watchlist symbols on app startup.
-        bot.last_backtest_completed_ts = None;
         if let Err(e) = bot.persist_state() {
             tracing::error!("Failed to initialize persistent paper state: {e:#}");
         }

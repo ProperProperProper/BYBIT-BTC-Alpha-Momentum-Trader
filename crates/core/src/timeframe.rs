@@ -25,13 +25,14 @@ pub enum Timeframe {
     M19,
     M29,
     M44,
+    M49,
     M59,
     H6,
 }
 
 impl Timeframe {
     /// Canonical 1m feed plus the only aggregate intervals exposed by the QFEX strategy UI.
-    pub const ALL: [Timeframe; 10] = [
+    pub const ALL: [Timeframe; 11] = [
         Timeframe::M1,
         Timeframe::M4,
         Timeframe::M7,
@@ -40,6 +41,7 @@ impl Timeframe {
         Timeframe::M19,
         Timeframe::M29,
         Timeframe::M44,
+        Timeframe::M49,
         Timeframe::M59,
         Timeframe::H6,
     ];
@@ -62,6 +64,7 @@ impl Timeframe {
             Timeframe::M19 => 19,
             Timeframe::M29 => 29,
             Timeframe::M44 => 44,
+            Timeframe::M49 => 49,
             Timeframe::M59 => 59,
         }
     }
@@ -89,6 +92,7 @@ impl Timeframe {
             Timeframe::M19 => "19m",
             Timeframe::M29 => "29m",
             Timeframe::M44 => "44m",
+            Timeframe::M49 => "49m",
             Timeframe::M59 => "59m",
         }
     }
@@ -168,6 +172,7 @@ impl FromStr for Timeframe {
             "19" | "19m" | "19min" => Ok(Timeframe::M19),
             "29" | "29m" | "29min" => Ok(Timeframe::M29),
             "44" | "44m" | "44min" => Ok(Timeframe::M44),
+            "49" | "49m" | "49min" => Ok(Timeframe::M49),
             "59" | "59m" | "59min" => Ok(Timeframe::M59),
             _ => Err(format!("unknown interval: {s}")),
         }

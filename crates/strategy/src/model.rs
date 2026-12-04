@@ -96,6 +96,9 @@ fn default_max_cpu() -> f64 {
 fn default_interval() -> usize {
     4
 }
+fn default_min_rel_volume() -> f64 {
+    0.25
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StrategyParams {
@@ -115,6 +118,8 @@ pub struct StrategyParams {
     pub trailing_activation_pct: f64,
     #[serde(default)]
     pub trailing_stop_pct: f64,
+    #[serde(default = "default_min_rel_volume")]
+    pub min_rel_volume: f64,
 }
 
 impl Default for StrategyParams {
@@ -128,6 +133,7 @@ impl Default for StrategyParams {
             take_profit_pct: 0.03,
             trailing_activation_pct: 0.0,
             trailing_stop_pct: 0.0,
+            min_rel_volume: default_min_rel_volume(),
         }
     }
 }

@@ -290,14 +290,14 @@ pub fn evaluate_jepa_causal_mask(candles: &[Bar]) -> Vec<bool> {
             };
             let collapsed = pred_var < 1e-8;
             if collapsed {
-                allow[k] = true;
+                allow[k] = false;
             } else {
                 let mut next_pred_0 = 0.0_f64;
                 for j in 0..LATENT_DIM {
                     next_pred_0 += w[0][j] * lat[j];
                 }
-                // Matches live entry gate: veto only on BEARISH (`score < -0.002`)
-                allow[k] = next_pred_0 >= -0.002;
+                // Matches live entry gate: require BULLISH (`score > 0.002`) and non-collapsed JEPA.
+                allow[k] = next_pred_0 > 0.002;
             }
         }
     }
@@ -380,5 +380,12 @@ mod tests {
         let mask = evaluate_jepa_causal_mask(&downtrend);
         assert_eq!(mask.len(), downtrend.len());
         assert!(mask.iter().skip(6).any(|&allowed| !allowed), "Expected causal JEPA mask to veto BEARISH bars");
+    }
+
+    #[test]
+    fn jepa_causal_mask_blocks_weak_flat_bars() {
+        let flat: Vec<Bar> = (0..20).map(|i| bar(100 + i * 60, 107.15, 107.16, 107.14, 107.15, 0.0)).collect();
+        let mask = evaluate_jepa_causal_mask(&flat);
+        assert!(mask.iter().skip(6).all(|&allowed| !allowed), "Expected flat/zero-volume bars to be vetoed");
     }
 }

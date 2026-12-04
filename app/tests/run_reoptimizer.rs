@@ -178,6 +178,7 @@ fn test_reoptimize_all_strategies() {
                                 stop_loss_pct: 0.08,
                                 trailing_activation_pct: 0.01,
                                 trailing_stop_pct: 0.005,
+                                ..Default::default()
                             };
 
                             let res = run_backtest(sym, intv, agg_bars, &params, 100_000.0, 0.95, 2.0, 0.0);
@@ -204,6 +205,7 @@ fn test_reoptimize_all_strategies() {
                                 stop_loss_pct: sl,
                                 trailing_activation_pct: tact,
                                 trailing_stop_pct: tstop,
+                                ..Default::default()
                             };
 
                             let res = run_backtest(sym, intv, agg_bars, &params, 100_000.0, 0.95, 2.0, 0.0);

@@ -548,9 +548,9 @@ impl TerminalApp {
             let focused = self.idx(self.focus).map(|i| std::mem::discriminant(&self.panes[i].kind));
             let is_focused = |k: &PaneKind| focused == Some(std::mem::discriminant(k));
 
-            section(ui, "Watchlist");
-            let mut remove = None;
-            for key in &self.watchlist {
+            let wl_open = collapsible_section(ui, "sidebar-watchlist-open", "Watchlist", self.watchlist.len(), true);
+            if wl_open {
+                for key in &self.watchlist {
                 let sec = tr_data::security(key);
                 let resp = row_frame(ui, false);
                 let r = resp.rect;
@@ -603,16 +603,8 @@ impl TerminalApp {
                         out.push(SidebarCmd::Function(Function::Compare(Some(key.clone()))));
                         ui.close();
                     }
-                    ui.separator();
-                    if ui.button("Remove from Watchlist").clicked() {
-                        remove = Some(key.clone());
-                        ui.close();
-                    }
                 });
             }
-            if let Some(k) = remove {
-                self.watchlist.retain(|x| *x != k);
-                self.save_settings();
             }
             if nav_row(ui, Icon::List, "Open Watchlist Pane", None, is_focused(&PaneKind::Watchlist)).clicked() {
                 out.push(SidebarCmd::Function(Function::Watchlist));
@@ -644,8 +636,15 @@ impl TerminalApp {
                 }
             });
 
-            section(ui, "Backtest Results & Winning Strats");
-            for key in &self.watchlist {
+            let bt_open = collapsible_section(
+                ui,
+                "sidebar-backtest-open",
+                "Backtest Results & Winning Strats",
+                self.watchlist.len(),
+                true,
+            );
+            if bt_open {
+                for key in &self.watchlist {
                 let sec = tr_data::security(key);
                 let (interval, return_pct, win_rate, pf, trades, cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
                 if trades == 0 {
@@ -666,6 +665,7 @@ impl TerminalApp {
                     19 => tr_core::Timeframe::M19,
                     29 => tr_core::Timeframe::M29,
                     44 => tr_core::Timeframe::M44,
+                    49 => tr_core::Timeframe::M49,
                     59 => tr_core::Timeframe::M59,
                     60 => tr_core::Timeframe::H1,
                     360 => tr_core::Timeframe::H6,
@@ -718,6 +718,7 @@ impl TerminalApp {
                     "{} Backtest Result (★ {}m):\n• Cumulative Net PnL: {} USD\n• Total Return: {:+.2}%\n• Ending Equity: ${:.2} USD (Starting Balance: $100.00 USD)\n• Win Rate: {:.1}% ({} trades)\n• Profit Factor: {:.2}\nClick to view Backtest chart with Buy/Sell markers",
                     sec.ticker, interval, pnl_signed, return_pct, tr_strategy::DEFAULT_TESTING_BALANCE + cum_pnl, win_rate, trades, pf
                 ));
+            }
             }
 
             section(ui, "Portfolio");
@@ -1014,6 +1015,27 @@ fn section(ui: &mut Ui, label: &str) {
     ui.add_space(10.0);
     ui.label(RichText::new(label).font(ui_font(11.0)).color(muted()));
     ui.add_space(2.0);
+}
+
+/// Clickable collapsible section header with item count for expandable sidebar lists.
+fn collapsible_section(ui: &mut Ui, id_key: &str, label: &str, count: usize, default_open: bool) -> bool {
+    let id = egui::Id::new(id_key);
+    let mut open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, default_open));
+    ui.add_space(10.0);
+    let arrow = if open { "▾" } else { "▸" };
+    let text_str = format!("{arrow} {label} ({count})");
+    let resp = ui.add(
+        egui::Label::new(RichText::new(text_str).font(ui_font(11.0)).color(muted())).sense(Sense::click()),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        open = !open;
+        ui.ctx().data_mut(|d| d.insert_persisted(id, open));
+    }
+    ui.add_space(2.0);
+    open
 }
 
 /// A full-width clickable sidebar row with hover wash; the caller paints its content.

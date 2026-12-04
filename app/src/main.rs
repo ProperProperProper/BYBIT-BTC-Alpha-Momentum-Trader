@@ -67,14 +67,29 @@ fn main() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn init_logging() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,wgpu_core=warn,wgpu_hal=warn,naga=warn".into());
+
+    let log_dir = worker::data_dir();
+    let log_file = std::fs::create_dir_all(&log_dir).ok().and_then(|_| {
+        std::fs::OpenOptions::new().create(true).append(true).open(log_dir.join("trader.log")).ok()
+    });
+
+    let stderr_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    let file_layer =
+        log_file.map(|f| tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(f)));
+
+    tracing_subscriber::registry().with(filter).with(stderr_layer).with(file_layer).init();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let t0 = Instant::now();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,wgpu_core=warn,wgpu_hal=warn,naga=warn".into()),
-        )
-        .init();
+    init_logging();
 
     // MSAA smooths chart lines and drawings; 4x by default on macOS (TR_MSAA overrides).
     let msaa: u16 = std::env::var("TR_MSAA")

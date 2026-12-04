@@ -218,6 +218,7 @@ fn clamp_strategy_params(mut p: StrategyParams) -> StrategyParams {
     p.trailing_activation_pct =
         if p.trailing_activation_pct.is_finite() { p.trailing_activation_pct.clamp(0.0, 0.10) } else { 0.0 };
     p.trailing_stop_pct = if p.trailing_stop_pct.is_finite() { p.trailing_stop_pct.clamp(0.0, 0.10) } else { 0.0 };
+    p.min_rel_volume = if p.min_rel_volume.is_finite() { p.min_rel_volume.clamp(0.15, 3.0) } else { 0.25 };
     p
 }
 
@@ -258,6 +259,7 @@ pub fn parse_ai_param_seeds_json(raw: &str) -> Vec<StrategyParams> {
                 take_profit_pct: v["take_profit_pct"].as_f64()?,
                 trailing_activation_pct: v["trailing_activation_pct"].as_f64().unwrap_or(0.0),
                 trailing_stop_pct: v["trailing_stop_pct"].as_f64().unwrap_or(0.0),
+                min_rel_volume: v["min_rel_volume"].as_f64().unwrap_or(0.25),
             }))
         })
         .take(12)

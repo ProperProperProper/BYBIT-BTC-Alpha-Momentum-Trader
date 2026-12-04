@@ -144,7 +144,6 @@ impl TerminalApp {
         for (k, h) in [(2, "Last"), (3, "Change"), (4, "%")] {
             p.text(pos2(col(hdr, k), hdr.center().y), Align2::RIGHT_CENTER, h, ui_font(11.5), muted());
         }
-        let mut remove = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for s in &self.watchlist {
                 let sec = tr_data::security(s);
@@ -212,22 +211,11 @@ impl TerminalApp {
                         out.push(Action::OpenChart(s.clone()));
                         ui.close();
                     }
-                    ui.separator();
-                    if ui.button("Remove from Watchlist").clicked() {
-                        remove = Some(s.clone());
-                        ui.close();
-                    }
                 });
             }
             ui.add_space(4.0);
-            ui.label(
-                RichText::new("WL ADD <KEY> to add · right-click a row for options").font(ui_font(11.0)).color(muted()),
-            );
+            ui.label(RichText::new("Top-6 bot symbols · right-click a row for options").font(ui_font(11.0)).color(muted()));
         });
-        if let Some(s) = remove {
-            self.watchlist.retain(|x| *x != s);
-            self.save_settings();
-        }
         out
     }
 }
