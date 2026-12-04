@@ -1481,28 +1481,30 @@ impl TerminalApp {
 
     fn periodic(&mut self) {
         // Keep the sidebar watchlist synced with the bot's active symbols automatically (up to 40),
-        // even when the Strategy / AI Lab pane is not open.
-        let snap = crate::strategy_view::paper_runner().get_snapshot();
-        let mut syms: Vec<String> = if let Ok(sys) = tr_strategy::load_trading_system(&crate::worker::data_dir()) {
-            sys.active_symbols
-        } else {
-            snap.top_six_candidates.iter().map(|r| r.symbol.clone()).collect()
-        };
-        let mut open_syms: Vec<String> = snap.positions.keys().cloned().collect();
-        open_syms.sort();
-        for sym in open_syms.into_iter().rev() {
-            if !syms.contains(&sym) {
-                if syms.len() >= 40 {
-                    syms.pop();
+        // throttled to once every 3 seconds instead of reading disk at 60 FPS.
+        if self.last_quotes.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            let snap = crate::strategy_view::paper_runner().get_snapshot();
+            let mut syms: Vec<String> = if let Ok(sys) = tr_strategy::load_trading_system(&crate::worker::data_dir()) {
+                sys.active_symbols
+            } else {
+                snap.top_six_candidates.iter().map(|r| r.symbol.clone()).collect()
+            };
+            let mut open_syms: Vec<String> = snap.positions.keys().cloned().collect();
+            open_syms.sort();
+            for sym in open_syms.into_iter().rev() {
+                if !syms.contains(&sym) {
+                    if syms.len() >= 40 {
+                        syms.pop();
+                    }
+                    syms.insert(0, sym);
                 }
-                syms.insert(0, sym);
             }
-        }
-        let new_keys: Vec<String> = syms.into_iter().map(|s| tr_data::security(&s).key()).take(40).collect();
-        if !new_keys.is_empty() && self.watchlist != new_keys {
-            self.watchlist = new_keys;
-            self.last_quotes = None;
-            self.save_settings();
+            let new_keys: Vec<String> = syms.into_iter().map(|s| tr_data::security(&s).key()).take(40).collect();
+            if !new_keys.is_empty() && self.watchlist != new_keys {
+                self.watchlist = new_keys;
+                self.last_quotes = None;
+                self.save_settings();
+            }
         }
 
         let visible = self.visible_panes();

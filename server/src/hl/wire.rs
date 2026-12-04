@@ -101,6 +101,7 @@ pub fn interval(tf: Timeframe) -> &'static str {
         Timeframe::M19 => "19m",
         Timeframe::M29 => "29m",
         Timeframe::M44 => "44m",
+        Timeframe::M49 => "49m",
         Timeframe::M59 => "59m",
         Timeframe::H6 => "6h",
     }

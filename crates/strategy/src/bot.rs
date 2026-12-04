@@ -1115,9 +1115,9 @@ impl PaperTradingBot {
         // - Otherwise, keep existing symbols and additively promote new profit-beating symbols up to 40.
         if let Ok(mut sys) = load_trading_system(&self.config_root) {
             let mut active = if needs_session_switch {
-                existing_active.into_iter().filter(|s| self.has_open_position(s)).collect()
+                existing_active.iter().filter(|s| self.has_open_position(s)).cloned().collect()
             } else {
-                existing_active
+                existing_active.clone()
             };
             let sym_profit = |s: &str| -> f64 {
                 if let Some((_, r)) = best_by_sym.get(s) {
@@ -1179,6 +1179,9 @@ impl PaperTradingBot {
                 }
             }
 
+            if needs_session_switch && active.is_empty() && !existing_active.is_empty() {
+                active = existing_active;
+            }
             self.ensure_open_positions_in_list(&mut active);
             active.truncate(Self::MAX_WATCHLIST_SYMBOLS);
             sys.active_symbols = active;

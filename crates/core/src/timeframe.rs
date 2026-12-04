@@ -25,14 +25,14 @@ pub enum Timeframe {
     M19,
     M29,
     M44,
-    M49,
     M59,
     H6,
+    M49,
 }
 
 impl Timeframe {
     /// Canonical 1m feed plus the only aggregate intervals exposed by the QFEX strategy UI.
-    pub const ALL: [Timeframe; 11] = [
+    pub const ALL: [Timeframe; 10] = [
         Timeframe::M1,
         Timeframe::M4,
         Timeframe::M7,
@@ -41,7 +41,6 @@ impl Timeframe {
         Timeframe::M19,
         Timeframe::M29,
         Timeframe::M44,
-        Timeframe::M49,
         Timeframe::M59,
         Timeframe::H6,
     ];
