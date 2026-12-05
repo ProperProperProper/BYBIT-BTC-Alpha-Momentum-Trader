@@ -103,6 +103,10 @@ impl PaperTradingRunner {
         // The BTC paper engine is unattended by design. A prior UI pause must
         // not leave the process silently idle after an application restart.
         bot.start();
+        // Always begin a fresh research attempt on app startup. The persisted
+        // last-completed timestamp controls the 15-minute cadence after this
+        // attempt; it must not suppress the first run after a restart.
+        bot.start_backtest_scheduler(true);
         if let Err(e) = bot.persist_state() {
             tracing::error!("Failed to initialize persistent paper state: {e:#}");
         }
