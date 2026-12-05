@@ -282,17 +282,26 @@ impl PaperTradingBot {
                 let _ = save_trading_system(&bot.config_root, &sys);
             }
         }
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let bybit = bot.bybit.clone();
-            let cache_path = runtime_dir(&bot.config_root).join("bars.sqlite3");
-            tokio::spawn(async move {
-                let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-                let reader = tokio::spawn(async move { bybit.run_public_websocket_persisted(cache_path, tx).await });
-                while rx.recv().await.is_some() {}
-                let _ = reader.await;
-            });
-        }
+        bot.start_persisted_market_feed();
         bot
+    }
+
+    /// Starts the persistent Bybit public feed when a Tokio runtime is
+    /// available. The unattended runner constructs the bot before creating
+    /// its runtime, so it calls this again from inside that runtime; the
+    /// initial call here remains useful for runtime-owned callers and tests.
+    pub(crate) fn start_persisted_market_feed(&self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let bybit = self.bybit.clone();
+        let cache_path = runtime_dir(&self.config_root).join("bars.sqlite3");
+        tokio::spawn(async move {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+            let reader = tokio::spawn(async move { bybit.run_public_websocket_persisted(cache_path, tx).await });
+            while rx.recv().await.is_some() {}
+            let _ = reader.await;
+        });
     }
 
     async fn fetch_1m_qfex(&self, sym: &str, limit: usize) -> Vec<Bar> {

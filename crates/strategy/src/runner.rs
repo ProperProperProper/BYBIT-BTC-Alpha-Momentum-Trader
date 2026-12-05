@@ -124,6 +124,10 @@ impl PaperTradingRunner {
                     .expect("failed to build tokio runtime for paper runner");
 
                 rt.block_on(async move {
+                    // `PaperTradingBot::new` runs before this runtime exists;
+                    // start the persistent Bybit websocket only once the
+                    // runner's Tokio executor is live.
+                    bot.start_persisted_market_feed();
                     let mut tick_timer = tokio::time::interval(Duration::from_secs(tick_interval_secs.max(1)));
                     let mut tick_count: u64 = 0;
 
