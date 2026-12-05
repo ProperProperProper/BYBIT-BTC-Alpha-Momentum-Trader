@@ -379,27 +379,35 @@ pub fn trigger_ai_param_seeds_if_stale(
             jepa_conf * 100.0
         );
 
-        if let Ok(raw) = chat_completion(
+        match chat_completion_with_max_tokens(
             &cfg,
             "You are a quantitative DRBT-Grid parameter synthesizer using JEPA regime outputs. Reply strictly with a JSON array of StrategyParams.",
             &prompt,
+            2048,
         ) {
-            let parsed = parse_ai_param_seeds_json(&raw);
-            if !parsed.is_empty() {
-                let rec = PersistedAiSeeds {
-                    timestamp: chrono::Utc::now().timestamp(),
-                    jepa_direction: jepa_dir,
-                    jepa_confidence: jepa_conf,
-                    params: parsed,
-                };
-                let path = ai_seeds_path(&dir_buf, &sym_owned);
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                if let Ok(json_str) = serde_json::to_string_pretty(&rec) {
-                    let _ = std::fs::write(path, json_str);
+            Ok(raw) => {
+                let parsed = parse_ai_param_seeds_json(&raw);
+                if parsed.is_empty() {
+                    tracing::warn!(symbol = %sym_owned, "AI parameter seed response was invalid or truncated; seeds were not persisted");
+                } else {
+                    let rec = PersistedAiSeeds {
+                        timestamp: chrono::Utc::now().timestamp(),
+                        jepa_direction: jepa_dir,
+                        jepa_confidence: jepa_conf,
+                        params: parsed,
+                    };
+                    let path = ai_seeds_path(&dir_buf, &sym_owned);
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Ok(json_str) = serde_json::to_string_pretty(&rec)
+                        && let Err(e) = std::fs::write(path, json_str)
+                    {
+                        tracing::warn!(symbol = %sym_owned, error = %e, "Failed to persist AI parameter seeds");
+                    }
                 }
             }
+            Err(e) => tracing::warn!(symbol = %sym_owned, error = %e, "AI parameter seed request failed"),
         }
 
         if let Some(m) = SEED_INFLIGHT.get()
@@ -464,6 +472,15 @@ pub fn save_agent_memory(dir: Option<&Path>, entry: AgentMemoryEntry) {
 }
 
 fn chat_completion(cfg: &AgentLlmConfig, system: &str, user: &str) -> Result<String, String> {
+    chat_completion_with_max_tokens(cfg, system, user, 256)
+}
+
+fn chat_completion_with_max_tokens(
+    cfg: &AgentLlmConfig,
+    system: &str,
+    user: &str,
+    max_tokens: u64,
+) -> Result<String, String> {
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(cfg.timeout_secs))
@@ -477,7 +494,7 @@ fn chat_completion(cfg: &AgentLlmConfig, system: &str, user: &str) -> Result<Str
             { "role": "user", "content": user }
         ],
         "temperature": 0.2,
-        "max_tokens": 256,
+        "max_tokens": max_tokens,
         "chat_template_kwargs": { "enable_thinking": false }
     });
 
