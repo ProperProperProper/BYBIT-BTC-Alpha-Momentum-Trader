@@ -24,6 +24,7 @@
 ## 5. Execution Hard Rule (Paper Only)
 - **Paper Signal Is the Sole Decision Source:** The local paper engine is the only execution authority. Entries/exits must pass all existing JEPA, AI, risk, one-position, sizing, and isolated-9x simulation gates.
 - **Read-Only Bybit Access:** Keychain credentials may be used for authenticated account/position reads and verification only. This build must not submit live orders.
+- **Explicit authorization required:** Live order placement remains disabled until the user explicitly says to enable it; no code, environment variable, UI action, or restart may infer that authorization.
 - **Fail Closed:** Any attempted live-order path must be rejected before an authenticated order request is constructed or sent. Persist the rejection and keep the paper state authoritative.
 - **No Duplicate Exposure:** Reconcile the one-position limit and use `reduceOnly` for exits. Live execution remains disabled when credentials are unavailable.
 

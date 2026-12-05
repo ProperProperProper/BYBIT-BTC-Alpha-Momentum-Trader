@@ -83,7 +83,7 @@ Run tests and checks:
     cargo clippy --workspace --all-targets -- -D warnings
     git diff --check
 
-The current BTC validation suite covers 103 application tests, 38 passing strategy tests, and 3 ignored legacy multi-symbol strategy tests, plus the BTC interval/backtest integration tests. Warnings from unused legacy UI compatibility paths do not affect the BTC trading engine.
+The current BTC validation suite covers 103 application tests, 40 passing strategy tests, and 3 ignored legacy multi-symbol compatibility tests, plus the BTC interval/backtest integration tests. Warnings from unused legacy UI compatibility paths do not affect the BTC trading engine.
 
 Build and deploy:
 

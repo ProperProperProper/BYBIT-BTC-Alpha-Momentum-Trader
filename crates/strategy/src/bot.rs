@@ -18,7 +18,7 @@ use rusqlite::params;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tr_core::{Bar, Timeframe};
@@ -31,6 +31,8 @@ struct OptimizationRuntime {
     completed_at_ts: AtomicU64,
     /// Unix timestamp of the last attempted cycle, including a pending AI bootstrap.
     attempted_at_ts: AtomicU64,
+    /// Human-readable state from the detached research worker, surfaced by the UI bot.
+    status: Mutex<String>,
 }
 
 fn best_in_sample_candidate(
@@ -1685,6 +1687,9 @@ impl PaperTradingBot {
         }
         let runtime = Arc::clone(&self.optimization_runtime);
         runtime.attempted_at_ts.store(now_ts as u64, Ordering::Release);
+        if let Ok(mut status) = runtime.status.lock() {
+            *status = "Running backtest cycle...".to_string();
+        }
         self.pending_full_universe_test = false;
         let _ = std::thread::Builder::new().name("bybit-btc-research".into()).spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -1706,6 +1711,9 @@ impl PaperTradingBot {
                 runtime.completed_at_ts.store(chrono::Utc::now().timestamp() as u64, Ordering::Release);
                 runtime.completed.fetch_add(1, Ordering::AcqRel);
             }
+            if let Ok(mut status) = runtime.status.lock() {
+                *status = research_bot.backtest_cycle_status.clone();
+            }
             runtime.inflight.store(false, Ordering::Release);
         });
     }
@@ -1717,6 +1725,11 @@ impl PaperTradingBot {
             return Ok(None);
         }
 
+        if let Ok(status) = self.optimization_runtime.status.lock()
+            && !status.is_empty()
+        {
+            self.backtest_cycle_status = status.clone();
+        }
         let completed = self.optimization_runtime.completed.load(Ordering::Acquire);
         if completed != self.last_seen_optimization {
             self.last_seen_optimization = completed;

@@ -24,6 +24,8 @@ pub const BYBIT_API_BASE: &str = "https://api.bybit.com";
 /// Hard safety gate: this build can authenticate for read-only account checks,
 /// but it must never submit an order until the project rule is explicitly changed.
 pub const PAPER_ONLY: bool = true;
+// Hard-disabled until the user explicitly authorizes live order placement in a
+// separate instruction. Do not make this configurable through the environment.
 pub const LIVE_MIRROR_ENABLED: bool = false;
 pub const ISOLATED_LEVERAGE: u8 = 9;
 pub const MAX_CONCURRENT_POSITIONS: usize = 1;
