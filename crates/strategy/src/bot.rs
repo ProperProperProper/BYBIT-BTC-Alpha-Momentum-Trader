@@ -62,7 +62,7 @@ fn best_in_sample_candidate(
             continue;
         }
         let qualified = is_promotion_eligible(&tr_res);
-        let score = tr_res.total_return_pct - tr_res.max_drawdown * 1e-6 + tr_res.win_rate * 1e-8;
+        let score = tr_res.total_return_pct - tr_res.max_drawdown * 1e-6;
         if best
             .as_ref()
             .is_none_or(|(_, old_q, old_score)| (qualified && !*old_q) || (qualified == *old_q && score > *old_score))
@@ -101,10 +101,7 @@ fn provisional_preview_candidates(
         }
     }
     results.sort_by(|a, b| {
-        b.total_return_pct
-            .total_cmp(&a.total_return_pct)
-            .then_with(|| a.max_drawdown.total_cmp(&b.max_drawdown))
-            .then_with(|| b.win_rate.total_cmp(&a.win_rate))
+        b.total_return_pct.total_cmp(&a.total_return_pct).then_with(|| a.max_drawdown.total_cmp(&b.max_drawdown))
     });
     results.truncate(6);
     results
@@ -1236,10 +1233,10 @@ impl PaperTradingBot {
         }
 
         report.qualified.sort_by(|a, b| {
-            b.win_rate
-                .partial_cmp(&a.win_rate)
+            b.total_return_pct
+                .partial_cmp(&a.total_return_pct)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.max_drawdown.partial_cmp(&b.max_drawdown).unwrap_or(std::cmp::Ordering::Equal))
         });
         report.qualified.truncate(6);
         if let Ok(mut sys) = load_trading_system(&self.config_root) {
@@ -1563,15 +1560,14 @@ impl PaperTradingBot {
 
         let mut ranked = results.clone();
         // Only strategies below the hard 15% drawdown limit, with positive PnL
-        // and the required win-rate/trade evidence, can be winners. Among those
-        // eligible results the highest PnL is the winner.
+        // can be winners. Among those eligible results the highest PnL is the
+        // winner; drawdown is only a tie-breaker.
         ranked.retain(is_promotion_eligible);
         ranked.sort_by(|a, b| {
             b.total_return_pct
                 .partial_cmp(&a.total_return_pct)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.max_drawdown.partial_cmp(&b.max_drawdown).unwrap_or(std::cmp::Ordering::Equal))
-                .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
         });
 
         // Update trading_system.json using the BTC-only full-universe path. The old

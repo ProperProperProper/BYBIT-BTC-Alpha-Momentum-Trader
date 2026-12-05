@@ -653,7 +653,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             ui.label(RichText::new("RESEARCH ENGINE & 1m-DERIVED WALK-FORWARD EVALUATION").font(ui_font(12.0)).strong());
             ui.add_space(dp(12.0));
 
-            if ui.button(RichText::new("🤖 RUN BOT BACKTEST & OPTIMIZATION").color(up()).strong()).on_hover_text(format!("Autonomous Bot: tests {INTERVALS_LABEL} from 1m data and auto-promotes winners with 80–100% WR and <15% max drawdown")).clicked() {
+            if ui.button(RichText::new("🤖 RUN BOT BACKTEST & OPTIMIZATION").color(up()).strong()).on_hover_text(format!("Autonomous Bot: tests {INTERVALS_LABEL} from 1m data and auto-promotes the highest-PnL result with <15% max drawdown")).clicked() {
                 let bars_1m = load_real_history(&state.symbol, 1000);
                 state.loaded_bars_count = bars_1m.len();
                 match state.bot.auto_optimize_and_promote(&state.symbol, &bars_1m) {
@@ -684,7 +684,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 let c_count = report.culled.len();
                 state.sweep_results = report.qualified.clone();
                 state.available_symbols = report.qualified.iter().map(|r| r.symbol.clone()).collect();
-                state.status_message = format!("🧹 Sweep Complete: {} QUALIFIED (80–100% WR, <15% DD), {} CULLED", q_count, c_count);
+                state.status_message = format!("🧹 Sweep Complete: {} QUALIFIED (highest PnL with <15% DD), {} CULLED", q_count, c_count);
                 state.cull_report = Some(report);
             }
 
@@ -740,11 +740,11 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("🧹 UNIVERSE CULLING REPORT").font(mono(11.0)).strong().color(amber()));
-                    ui.label(RichText::new(format!("{} Qualified (80–100% WR, <15% DD) · {} Culled", report.qualified.len(), report.culled.len())).font(mono(10.5)).color(text()));
+                    ui.label(RichText::new(format!("{} Qualified (highest PnL with <15% DD) · {} Culled", report.qualified.len(), report.culled.len())).font(mono(10.5)).color(text()));
                 });
                 ui.add_space(dp(4.0));
                 if !report.qualified.is_empty() {
-                    ui.label(RichText::new("🟢 QUALIFIED INSTRUMENTS (80–100% Win Rate, positive PnL, <15% Max DD):").font(mono(10.5)).strong().color(up()));
+                    ui.label(RichText::new("🟢 QUALIFIED RESULTS (positive PnL, <15% Max DD; highest PnL wins):").font(mono(10.5)).strong().color(up()));
                     for q in &report.qualified {
                         ui.label(RichText::new(format!("  • {:<9} ({}) | Return: {:>+6.2}% | Win Rate: {:>5.1}% | Trades: {:>2} | PF: {:>5.2}", q.symbol, format_interval_label(q.interval), q.total_return_pct, q.win_rate, q.total_trades, q.profit_factor)).font(mono(10.0)).color(up()));
                     }
