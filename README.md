@@ -12,7 +12,7 @@ The application is permanently configured for local paper trading. It does not p
 - Real Bybit data only, WebSocket-first; REST is recovery/backfill.
 - SQLite is authoritative for market data, paper state, strategy evidence, learning memory, and restart recovery; model artifacts are persisted alongside it.
 - 24x7 crypto operation; equity-market hours never change the active interval.
-- Long and short candidates are tested concurrently and direction-run evidence is persisted.
+- Long and short candidates are tested concurrently, each direction receives its own walk-forward out-of-sample validation, and direction-run evidence is persisted independently.
 - Signals use completed candles only; unfinished candles cannot create or repaint signals.
 - Optimizer candidates and paper strategies include trailing-stop parameters.
 - Short exits use bearish JEPA/SELL confirmation when extending a profitable position; bullish logic is reserved for long exits.
@@ -54,7 +54,7 @@ Important stores:
 
 The DRBT-Grid engine evaluates causal completed candles with direction-specific long/short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, JEPA causal masks, and walk-forward validation over the trailing 48 hours (2,880 persisted 1m candles).
 
-The optimizer evaluates up to 100,000 randomized, deduplicated parameter combinations per sweep, balanced between long and short directions. Long and short candidate groups run concurrently. Each interval records durable direction-run evidence, including candidate counts, even when a direction does not qualify for promotion.
+The optimizer evaluates up to 100,000 randomized, deduplicated parameter combinations per sweep, balanced between long and short directions. Long and short candidate groups run concurrently, and each direction is independently validated on every walk-forward fold. Each interval records durable direction-run evidence, including candidate counts, even when a direction does not qualify for promotion.
 
 Optimization starts automatically with the app and repeats 15 minutes after the previous cycle completes. Open paper positions are never replaced by a newly optimized strategy.
 

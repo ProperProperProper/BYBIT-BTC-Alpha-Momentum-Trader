@@ -549,7 +549,7 @@ impl PaperTradingBot {
         // RULES.md: optimization may use only the trailing 48 hours of persisted
         // BTCUSDT 1m data. Keep this boundary here as a second line of defence
         // for UI/manual callers as well as the unattended scheduler.
-        const MAX_OPTIMIZATION_BARS: usize = 5 * 24 * 60;
+        const MAX_OPTIMIZATION_BARS: usize = tr_data::TESTING_WINDOW_ONE_MINUTE_BARS;
         let bars = if bars.len() > MAX_OPTIMIZATION_BARS { &bars[bars.len() - MAX_OPTIMIZATION_BARS..] } else { bars };
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
         let mut best_interval = normalize_strategy_interval(self.active_interval);
@@ -628,7 +628,11 @@ impl PaperTradingBot {
 
             if iv_wf_bounds.len() >= 2 && eval_bars.len() >= 35 {
                 let mut fold_results = Vec::with_capacity(iv_wf_bounds.len() - 1);
+                let mut long_fold_results = Vec::with_capacity(iv_wf_bounds.len() - 1);
+                let mut short_fold_results = Vec::with_capacity(iv_wf_bounds.len() - 1);
                 let mut running_cap = capital;
+                let mut long_running_cap = capital;
+                let mut short_running_cap = capital;
                 let mut latest_fold_params = self.active_params.clone();
 
                 for pair in iv_wf_bounds.windows(2) {
@@ -680,7 +684,7 @@ impl PaperTradingBot {
                             .filter(|p| matches!(p.direction, crate::model::TradeDirection::Short))
                             .count(),
                     );
-                    let fold_winner_owned = [long_best, short_best]
+                    let fold_winner_owned = [long_best.clone(), short_best.clone()]
                         .into_iter()
                         .flatten()
                         .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
@@ -703,11 +707,51 @@ impl PaperTradingBot {
                     running_cap = fold_oos.ending_equity.max(0.01);
                     latest_fold_params = fold_winner.clone();
                     fold_results.push(fold_oos);
+
+                    // Validate both directions independently on every OOS fold. A long
+                    // winner must never stand in for, or suppress, short validation.
+                    for (best, direction_cap, direction_results) in [
+                        (long_best, &mut long_running_cap, &mut long_fold_results),
+                        (short_best, &mut short_running_cap, &mut short_fold_results),
+                    ] {
+                        if let Some((params, _, _)) = best {
+                            let oos = run_backtest_range_with_jepa_mask(
+                                symbol,
+                                iv,
+                                &eval_bars,
+                                &params,
+                                *direction_cap,
+                                0.95,
+                                2.0,
+                                0.0,
+                                &eval_jepa_mask,
+                                Some(start_ts),
+                                end_ts,
+                            );
+                            *direction_cap = oos.ending_equity.max(0.01);
+                            direction_results.push(oos);
+                        }
+                    }
                 }
 
                 if !fold_results.is_empty() {
                     let stitched = stitch_walk_forward_results(symbol, iv, &latest_fold_params, capital, &fold_results);
                     let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &stitched);
+                    for (direction, results) in [("Long", &long_fold_results), ("Short", &short_fold_results)] {
+                        if !results.is_empty() {
+                            let params = results.last().map(|result| result.params.clone()).unwrap_or_default();
+                            let directional = stitch_walk_forward_results(symbol, iv, &params, capital, results);
+                            if directional.total_trades >= MIN_PROMOTION_TRADES && directional.total_return_pct > 0.0 {
+                                let _ = crate::storage::save_winning_strategy(
+                                    &self.config_root,
+                                    symbol,
+                                    &directional,
+                                    0,
+                                    &format!("walk_forward_{direction}"),
+                                );
+                            }
+                        }
+                    }
                     if stitched.total_trades >= MIN_PROMOTION_TRADES {
                         let qualifies = stitched.win_rate >= 79.0;
                         let current_qualifies =
@@ -1170,7 +1214,7 @@ impl PaperTradingBot {
             {
                 bars_1m = db_bars;
             }
-            const MAX_OPTIMIZATION_BARS: usize = 5 * 24 * 60;
+            const MAX_OPTIMIZATION_BARS: usize = tr_data::TESTING_WINDOW_ONE_MINUTE_BARS;
             if bars_1m.len() > MAX_OPTIMIZATION_BARS {
                 let start = bars_1m.len() - MAX_OPTIMIZATION_BARS;
                 bars_1m = bars_1m[start..].to_vec();
