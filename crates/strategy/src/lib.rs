@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn test_market_session_lifecycle() {
-        // QFEX trades 24x7: weekday off-hours, regular US hours, and weekends are all OpenSessionActive.
+        // Bybit BTCUSDT perpetuals trade 24x7: all timestamps are OpenSessionActive.
         let ts_off_session = 1791910800;
         let ts_mid_day = 1791936900;
         let ts_weekend = 1792198800;

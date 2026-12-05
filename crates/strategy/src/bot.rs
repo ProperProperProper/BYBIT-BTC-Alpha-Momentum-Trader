@@ -1032,7 +1032,7 @@ impl PaperTradingBot {
         }
     }
 
-    /// Scheduler 1: Daily/manual QFEX active-symbol discovery, persisted to SQLite `active_universe`.
+    /// Scheduler 1: Daily/manual BTCUSDT data refresh, persisted to SQLite `active_universe`.
     pub async fn run_discovery_scheduler(&mut self, force: bool) -> Result<Vec<String>> {
         let now_ts = chrono::Utc::now().timestamp();
         let cached_universe = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))

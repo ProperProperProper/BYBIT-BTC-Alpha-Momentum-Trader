@@ -95,7 +95,7 @@ pub struct PaperTradingRunner {
 }
 
 impl PaperTradingRunner {
-    /// Spawns the autonomous 24x7 QFEX paper trading loop on a dedicated OS thread with its own Tokio runtime.
+    /// Spawns the autonomous 24x7 Bybit BTCUSDT paper trading loop on a dedicated OS thread with its own Tokio runtime.
     pub fn spawn(config_root: PathBuf, tick_interval_secs: u64) -> Self {
         let (cmd_tx, mut cmd_rx): (UnboundedSender<BotCommand>, UnboundedReceiver<BotCommand>) = unbounded_channel();
 
@@ -218,7 +218,7 @@ impl PaperTradingRunner {
         let _ = self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params });
     }
 
-    /// Triggers manual QFEX active-symbol discovery.
+    /// Triggers a manual BTCUSDT data/strategy refresh.
     pub fn trigger_discover_universe(&self) {
         let _ = self.cmd_tx.send(BotCommand::DiscoverUniverse);
     }

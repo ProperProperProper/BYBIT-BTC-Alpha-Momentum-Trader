@@ -273,7 +273,7 @@ pub fn run_backtest_range_with_jepa_mask(
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);
             let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
-            // QFEX lot size is 0.001 (fractional zero-leverage sizing supports $100 USD accounts)
+            // Bybit BTCUSDT perpetual lot size is 0.001 with isolated 9x sizing.
             let qty = if unit_cost > 0.0 { ((spend / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
             if qty > 0.0 {
                 let notional = qty * fill_p;

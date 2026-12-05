@@ -120,7 +120,7 @@ pub fn utc_to_us_eastern(ts: i64) -> Option<DateTime<FixedOffset>> {
 }
 
 /// Returns the current market session phase.
-/// QFEX operates 24x7, so the session is always `OpenSessionActive`.
+/// Bybit BTCUSDT perpetuals operate 24x7, so the session is always `OpenSessionActive`.
 pub fn get_market_session_phase(_ts: i64) -> MarketSessionPhase {
     MarketSessionPhase::OpenSessionActive
 }
