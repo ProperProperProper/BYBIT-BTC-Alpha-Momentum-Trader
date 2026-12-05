@@ -6,8 +6,7 @@
 //!   live ticks).
 //! - Otherwise [`markets::Markets`] routes each asset class to a free source: Binance public
 //!   REST/websocket (Coinbase as fallback) for crypto, Treasury.gov (FRED fallback) for US
-//!   Treasury yields, Yahoo Finance for FX, indices, futures, ETFs and stocks, or Alpaca for
-//!   US stocks/ETFs when `APCA_API_KEY_ID` + `APCA_API_SECRET_KEY` are set.
+//!   Treasury data and legacy providers are not part of the BTCUSDT runtime.
 //!
 //! The router is wrapped in [`Fallback`], which serves sample data if a source is
 //! unreachable, so the terminal always has something to draw.
@@ -43,8 +42,6 @@ pub mod treasury;
 pub mod web;
 /// The websocket client the providers use (the app's Hyperliquid user stream uses it too).
 pub mod ws;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod yahoo;
 
 use std::sync::Arc;
 

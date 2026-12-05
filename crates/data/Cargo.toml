@@ -1,6 +1,6 @@
 [package]
 name = "tr-data"
-description = "Pluggable market-data providers (Alpaca, Yahoo, sample) and a SQLite bar cache"
+description = "Bybit BTCUSDT perpetual market data and SQLite persistence"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

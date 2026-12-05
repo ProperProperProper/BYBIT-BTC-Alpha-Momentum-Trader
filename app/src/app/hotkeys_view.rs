@@ -393,8 +393,8 @@ impl TerminalApp {
             para(
                 ui,
                 "Crypto: Binance (Coinbase fallback) · Treasuries: Treasury.gov (FRED) · FX, indices, futures, \
-                 ETFs and stocks: Yahoo, or Alpaca with APCA_API_KEY_ID/APCA_API_SECRET_KEY · News: Yahoo and \
-                 CoinDesk · Congress: Senate eFD and House Clerk. TR_PROVIDER=sample runs offline.",
+                 BTCUSDT perpetual data: Bybit WebSocket/REST with persistent SQLite storage. \
+                 TR_PROVIDER=sample is not supported by the BTC-only runtime.",
             );
             ui.add_space(dp(12.0));
         });

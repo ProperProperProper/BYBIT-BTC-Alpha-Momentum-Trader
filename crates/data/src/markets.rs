@@ -1,8 +1,4 @@
-//! Pure QFEX 24x7 Market Data Provider for US Equities.
-//!
-//! Routes US equities and QFEX perpetual stock contracts (`MRNA-USD`, `NVDA-USD`, etc.)
-//! strictly to QFEX REST + `wss://mds.qfex.com` (zero Yahoo equity candle fallback), plus
-//! Binance/Coinbase for crypto and Treasury.gov/FRED for US Treasury yields.
+//! Bybit BTCUSDT perpetual market-data provider.
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -14,7 +10,6 @@ use crate::bybit::{BybitClient, BybitWsEvent};
 use crate::crypto::CryptoProvider;
 use crate::qfex::{QfexClient, to_qfex_symbol};
 use crate::treasury::TreasuryProvider;
-use crate::yahoo::YahooProvider;
 use crate::{
     BarCache, LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, is_perp,
     perp_needs_server, security,
@@ -51,7 +46,6 @@ fn load_configured_watchlist() -> Vec<String> {
 pub struct Markets {
     bybit: BybitClient,
     qfex: QfexClient,
-    yahoo: YahooProvider,
     crypto: CryptoProvider,
     treasury: TreasuryProvider,
     name: String,
@@ -63,7 +57,6 @@ impl Markets {
     pub fn new() -> Result<Self> {
         let bybit = BybitClient::new();
         let qfex = QfexClient::new();
-        let yahoo = YahooProvider::new()?;
         let crypto = CryptoProvider::new()?;
         let treasury = TreasuryProvider::new()?;
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -83,7 +76,7 @@ impl Markets {
             dir.join("bars.sqlite3")
         };
         let cache = BarCache::open(&cache_path).ok();
-        Ok(Self { bybit, qfex, yahoo, crypto, treasury, name, cache_path, cache: Mutex::new(cache) })
+        Ok(Self { bybit, qfex, crypto, treasury, name, cache_path, cache: Mutex::new(cache) })
     }
 
     fn cache_load(&self, symbol: &str, tf: Timeframe, limit: usize) -> Vec<Bar> {
@@ -158,7 +151,7 @@ impl MarketData for Markets {
             AssetClass::Crypto => return self.crypto.history(&sec, tf, end, limit).await,
             AssetClass::Govt => return self.treasury.history(&sec, tf, end, limit).await,
             AssetClass::Index | AssetClass::Fx | AssetClass::Cmdty => {
-                bail!("Yahoo candle history is disabled for '{symbol}'; QFEX does not provide this asset")
+                bail!("only Bybit BTCUSDT perpetual data is enabled")
             }
             _ => {}
         }
@@ -199,7 +192,7 @@ impl MarketData for Markets {
                 let resampled = tf.resample(&all_1m);
                 return Ok(crate::clip(resampled, end, limit));
             }
-            bail!("QFEX: no 1m candles returned for '{symbol}' (no Yahoo fallback)");
+            bail!("QFEX legacy candle data is disabled for '{symbol}'");
         }
 
         if tf == Timeframe::H1 {
@@ -214,7 +207,7 @@ impl MarketData for Markets {
             if !all_1h.is_empty() {
                 return Ok(crate::clip(all_1h, end, limit));
             }
-            bail!("QFEX: no 1h candles returned for '{symbol}' (no Yahoo fallback)");
+            bail!("QFEX legacy candle data is disabled for '{symbol}'");
         }
 
         let interval = match tf {
@@ -234,7 +227,6 @@ impl MarketData for Markets {
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
         let mut out = Vec::new();
-        let mut yahoo_macro = Vec::new();
         let mut crypto_syms = Vec::new();
         let now = chrono::Utc::now().timestamp();
 
@@ -300,7 +292,7 @@ impl MarketData for Markets {
                 }
                 // Pure QFEX candles: missing QFEX price data stays missing.
             } else {
-                yahoo_macro.push(key.clone());
+                continue;
             }
         }
 
@@ -308,12 +300,6 @@ impl MarketData for Markets {
             && let Ok(cq) = self.crypto.quotes(&crypto_syms).await
         {
             out.extend(cq);
-        }
-
-        if !yahoo_macro.is_empty()
-            && let Ok(yq) = self.yahoo.quotes(&yahoo_macro).await
-        {
-            out.extend(yq);
         }
 
         Ok(out)

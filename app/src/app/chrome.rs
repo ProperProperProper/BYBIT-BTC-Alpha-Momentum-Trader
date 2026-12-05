@@ -1170,6 +1170,6 @@ mod tests {
         assert_eq!(source_chip("sample"), ("Offline", false));
         assert_eq!(source_chip("binance+sample"), ("Crypto live", true));
         assert_eq!(source_chip("server+binance+sample"), ("Crypto + perps live", true));
-        assert_eq!(source_chip("server+yahoo+binance+ust"), ("Live", true));
+        assert_eq!(source_chip("server+bybit+ust"), ("Live", true));
     }
 }

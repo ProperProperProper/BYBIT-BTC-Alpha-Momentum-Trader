@@ -1,5 +1,5 @@
 //! Minimal RSS 2.0 reader for headline feeds (title, link, pubDate). Used for crypto
-//! news, which Yahoo's search endpoint does not index.
+//! news feeds.
 
 use anyhow::{Result, bail};
 
