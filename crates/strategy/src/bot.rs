@@ -627,7 +627,7 @@ impl PaperTradingBot {
 
             // Recompute the longest-interval JEPA forecast so regime bias reflects its structure cleanly.
             let interval_candidates;
-            let candidates = if iv == 360 {
+            let candidates = if iv == 60 {
                 let cut = iv_wf_bounds
                     .first()
                     .copied()

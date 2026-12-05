@@ -46,7 +46,7 @@ Important stores:
 | bars.sqlite3 | Candles, quotes/BBO, funding/events, optimizer evidence, winning strategies, direction audit rows |
 | state.sqlite3 | Paper balance, positions, trades, alerts, active strategy, scheduler state |
 | learning.sqlite3 | Persistent agent memory and decisions |
-| jepa_weights.json | Incrementally persisted JEPA model weights |
+| learning.sqlite3 | Persistent agent memory, decisions, and incremental JEPA weights |
 | strategies/US-BTCUSDT/ai_opti_seeds.json | Bounded AI parameter seeds used for warm starts |
 | strategies/US-BTCUSDT/ | Active BTCUSDT paper strategy |
 
@@ -62,7 +62,7 @@ Paper charts and backtest/winning-strategy charts are separate. Backtest markers
 
 ## JEPA and AI
 
-JEPA trains incrementally from persisted BTCUSDT bars and supplies causal regime information to optimization and paper entry gates. Its learned weights are persisted in jepa_weights.json. The optional native agent pipeline can use an OpenAI-compatible local gateway or NVIDIA NIM for bounded parameter seeds and decision context; agent memory is stored in learning.sqlite3.
+JEPA trains incrementally from persisted BTCUSDT bars and supplies causal regime information to optimization and paper entry gates. Its learned weights, agent memory, and decisions are persisted in learning.sqlite3. The optional native agent pipeline can use an OpenAI-compatible local gateway or NVIDIA NIM for bounded parameter seeds and decision context.
 
 AI and JEPA cannot override hard stop-loss or trailing-stop exits. No model can enable live order placement or change the BTCUSDT-only instrument rule.
 

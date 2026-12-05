@@ -86,10 +86,10 @@ pub fn normalize_strategy_interval(interval: usize) -> usize {
         .unwrap_or(STRATEGY_INTERVALS[0])
 }
 
-/// Formats a strategy interval for display (`360` -> `"6h"`, otherwise `"Nm"`).
+/// Formats a strategy interval for display (`60` -> `"1h"`, otherwise `"Nm"`).
 pub fn format_interval_label(interval: usize) -> String {
     let iv = normalize_strategy_interval(interval);
-    if iv == 360 { "6h".to_string() } else { format!("{iv}m") }
+    if iv == 60 { "1h".to_string() } else { format!("{iv}m") }
 }
 
 /// Maps a supported strategy interval to its persisted/chart timeframe key.

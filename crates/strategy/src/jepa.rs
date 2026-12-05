@@ -1,5 +1,4 @@
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use rusqlite::params;
 use std::path::Path;
 use tr_core::Bar;
 
@@ -46,14 +45,6 @@ fn encode_bar(bar: &Bar, prev_close: f64, avg_vol: f64, dct: (f64, f64)) -> [f64
     [ret.tanh(), range.tanh(), body.tanh(), upper_wick.tanh(), lower_wick.tanh(), vol_ratio, dct.0, dct.1]
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct PersistedJepaWeights {
-    #[serde(default)]
-    weights: HashMap<String, [[f64; LATENT_DIM]; LATENT_DIM]>,
-    #[serde(default)]
-    last_trained_ts: HashMap<String, i64>,
-}
-
 fn identity_anchor() -> [[f64; LATENT_DIM]; LATENT_DIM] {
     let mut init = [[0.0_f64; LATENT_DIM]; LATENT_DIM];
     for (i, row) in init.iter_mut().enumerate() {
@@ -62,26 +53,59 @@ fn identity_anchor() -> [[f64; LATENT_DIM]; LATENT_DIM] {
     init
 }
 
-fn load_weights(dir: &Path, symbol: &str) -> (Option<[[f64; LATENT_DIM]; LATENT_DIM]>, Option<i64>) {
-    let _ = symbol;
-    let Ok(raw) = std::fs::read_to_string(dir.join("jepa_weights.json")) else {
+fn load_weights(dir: &Path, _symbol: &str) -> (Option<[[f64; LATENT_DIM]; LATENT_DIM]>, Option<i64>) {
+    let Ok(conn) = rusqlite::Connection::open(dir.join("learning.sqlite3")) else {
         return (None, None);
     };
-    let Ok(parsed) = serde_json::from_str::<PersistedJepaWeights>(&raw) else {
+    if conn
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS jepa_state (
+                symbol TEXT PRIMARY KEY,
+                weights_json TEXT NOT NULL,
+                last_trained_ts INTEGER NOT NULL
+            );",
+        )
+        .is_err()
+    {
         return (None, None);
-    };
-    (parsed.weights.get(tr_data::BYBIT_SYMBOL).copied(), parsed.last_trained_ts.get(tr_data::BYBIT_SYMBOL).copied())
+    }
+    conn.query_row(
+        "SELECT weights_json, last_trained_ts FROM jepa_state WHERE symbol = ?1",
+        [tr_data::BYBIT_SYMBOL],
+        |row| {
+            let raw: String = row.get(0)?;
+            let weights = serde_json::from_str::<[[f64; LATENT_DIM]; LATENT_DIM]>(&raw).ok();
+            Ok((weights, row.get::<_, i64>(1)?))
+        },
+    )
+    .ok()
+    .map_or((None, None), |(weights, ts)| (weights, Some(ts)))
 }
 
-fn save_weights(dir: &Path, symbol: &str, w: &[[f64; LATENT_DIM]; LATENT_DIM], last_ts: i64) {
-    let path = dir.join("jepa_weights.json");
-    let mut parsed: PersistedJepaWeights =
-        std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    parsed.weights.insert(symbol.to_string(), *w);
-    parsed.last_trained_ts.insert(symbol.to_string(), last_ts);
+fn save_weights(dir: &Path, _symbol: &str, w: &[[f64; LATENT_DIM]; LATENT_DIM], last_ts: i64) {
     let _ = std::fs::create_dir_all(dir);
-    if let Ok(json) = serde_json::to_string_pretty(&parsed) {
-        let _ = std::fs::write(path, json);
+    let Ok(conn) = rusqlite::Connection::open(dir.join("learning.sqlite3")) else {
+        return;
+    };
+    if conn
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS jepa_state (
+                symbol TEXT PRIMARY KEY,
+                weights_json TEXT NOT NULL,
+                last_trained_ts INTEGER NOT NULL
+            );",
+        )
+        .is_ok()
+        && let Ok(json) = serde_json::to_string(w)
+    {
+        let _ = conn.execute(
+            "INSERT INTO jepa_state(symbol, weights_json, last_trained_ts)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(symbol) DO UPDATE SET
+               weights_json = excluded.weights_json,
+               last_trained_ts = excluded.last_trained_ts",
+            params![tr_data::BYBIT_SYMBOL, json, last_ts],
+        );
     }
 }
 
@@ -147,7 +171,7 @@ pub fn evaluate_jepa(bars: &[Bar]) -> Option<JepaForecast> {
 }
 
 /// Persistent, incrementally-learning JEPA evaluator: loads prior $W$ and `last_trained_ts` for `symbol`
-/// from `dir/jepa_weights.json`, updates $W$ only on unseen closed bars (`ts > last_trained_ts`),
+/// from the persistent `learning.sqlite3` JEPA state, updates $W$ only on unseen closed bars (`ts > last_trained_ts`),
 /// and persists updated weights.
 pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) -> Option<JepaForecast> {
     if bars.len() < 6 {
