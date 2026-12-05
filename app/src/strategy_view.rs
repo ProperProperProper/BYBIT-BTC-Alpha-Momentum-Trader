@@ -62,44 +62,13 @@ impl StrategyPaneState {
             updated_at: String::new(),
         });
 
-        // Run the baseline walk-forward sweep using only canonical 1m input.
+        // Do not run or display a launch-time sweep.  It can expose an
+        // unqualified baseline as if it were the current promoted research
+        // result while the authoritative background cycle is still running.
+        // The table is populated only from a newly completed runner cycle.
         let bars_1m = load_real_history(&active_symbol, 10_000);
         let loaded_bars_count = bars_1m.len();
         let active_iv = normalize_strategy_interval(strat.interval);
-        let intervals: Vec<usize> = tr_strategy::active_intervals_for_ts(chrono::Utc::now().timestamp()).to_vec();
-        let sweep_results = run_interval_sweep_with_hourly(
-            &active_symbol,
-            &bars_1m,
-            None,
-            &intervals,
-            &strat.params,
-            tr_strategy::DEFAULT_TESTING_BALANCE,
-        );
-
-        let eval_sessions = (bars_1m.len() / 60).max(2);
-        let promotion_status = sweep_results.first().map(|winner| {
-            let baseline_res = run_backtest(
-                &active_symbol,
-                active_iv,
-                &resolve_interval_bars(&bars_1m, None, active_iv),
-                &strat.params,
-                tr_strategy::DEFAULT_TESTING_BALANCE,
-                0.95,
-                2.0,
-                0.0,
-            );
-            evaluate_promotion_gate(winner, &baseline_res, eval_sessions)
-        });
-
-        let ai_proposals = generate_ranked_proposals_with_history(
-            &active_symbol,
-            &bars_1m,
-            None,
-            active_iv,
-            &strat.params,
-            8,
-            Some(&root),
-        );
 
         Self {
             symbol: active_symbol.clone(),
@@ -107,9 +76,9 @@ impl StrategyPaneState {
             runner,
             active_params: strat.params,
             active_interval: active_iv,
-            sweep_results,
-            ai_proposals,
-            promotion_status,
+            sweep_results: Vec::new(),
+            ai_proposals: Vec::new(),
+            promotion_status: None,
             available_symbols,
             cull_report: None,
             loaded_bars_count,

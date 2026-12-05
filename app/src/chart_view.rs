@@ -1574,7 +1574,8 @@ impl ChartState {
                     true => theme::amber(), // short exit / cover
                     false => theme::cyan(), // long exit
                 };
-                let text_label = format!("${:.2} {:+.1}%", m.price, pnl);
+                let exit_action = if m.is_buy { "SHORT COVER" } else { "LONG CLOSE" };
+                let text_label = format!("{exit_action} ${:.2} {:+.1}%", m.price, pnl);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y - full_r - 3.0 - galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
