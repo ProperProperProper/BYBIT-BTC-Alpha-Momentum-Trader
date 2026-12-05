@@ -1,6 +1,6 @@
 {
   "symbol": "BTCUSDT",
-  "interval": 1,
+  "interval": 4,
   "mode": "PAPER",
   "params": {
     "direction": "long",

@@ -1416,7 +1416,7 @@ impl PaperTradingBot {
             let mut bars_1m = self.candle_history.get(sym).cloned().unwrap_or_default();
             // SQLite is authoritative for research. The in-memory feed may only
             // contain a short recent slice, which would silently skip the selected
-            // interval in the required 1m..14m sweep.
+            // interval in the required 4m..14m strategy sweep.
             if let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
                 && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 10_000)
                 && !db_bars.is_empty()

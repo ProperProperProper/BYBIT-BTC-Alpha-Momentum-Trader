@@ -10,7 +10,7 @@ use tr_strategy::{
 use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
-const INTERVALS_LABEL: &str = "1m..14m continuous Bybit BTCUSDT";
+const INTERVALS_LABEL: &str = "4m..14m continuous Bybit BTCUSDT";
 
 pub type AgentReportResult = Result<tr_strategy::trading_agents::AgentReport, String>;
 pub type AgentRxHandle = std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<AgentReportResult>>>>;

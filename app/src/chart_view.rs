@@ -2101,7 +2101,7 @@ mod tests {
 
     #[test]
     fn interval_to_timeframe_maps_supported_aggregates() {
-        assert_eq!(interval_to_timeframe(1), Timeframe::M1);
+        assert_eq!(interval_to_timeframe(1), Timeframe::M4, "legacy sub-4m intervals clamp to the paper floor");
         assert_eq!(interval_to_timeframe(4), Timeframe::M4);
         assert_eq!(interval_to_timeframe(6), Timeframe::M6);
         assert_eq!(interval_to_timeframe(8), Timeframe::M8);
