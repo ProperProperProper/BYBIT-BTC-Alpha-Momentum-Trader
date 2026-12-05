@@ -2,12 +2,12 @@
 
 Rust/macOS desktop terminal and research engine for BTCUSDT USDT-margined linear perpetuals on Bybit.
 
-The local paper engine is the sole strategy authority. When the configured Bybit credentials are available, each approved paper entry/exit is mirrored to the BTCUSDT linear perpetual account with the same side and quantity; the live order must reconcile to a complete fill before the paper transition is committed. No independent live strategy or manual live order path is enabled.
+The local paper engine is the sole strategy authority. Bybit credentials are used for authenticated read-only account checks only; paper entries/exits are never submitted as live orders in this build. Live order placement is hard-disabled until the project owner explicitly changes the operating rule.
 
 ## Operating rules
 
 - BTCUSDT perpetual only; no equities, spot pairs, or legacy QFEX symbols.
-- Paper-signal live mirror only; maximum one open position.
+- Paper trading only; maximum one open position.
 - Isolated 9x leverage with Bybit fee/slippage modeling.
 - Real Bybit data only, WebSocket-first; REST is recovery/backfill.
 - SQLite is authoritative for market data, paper state, strategy evidence, learning memory, and restart recovery; model artifacts are persisted alongside it.

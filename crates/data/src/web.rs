@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(q.len(), 2);
         assert!(m.live("AAPL US Equity", Timeframe::M1).is_none());
         assert!(m.order_book("AAPL US Equity", 10).await.is_err());
-        assert_eq!(m.yield_curves().await.unwrap().current.points.len(), 11);
+        assert!(m.yield_curves().await.is_err());
         assert!(is_crypto("BTCUSD Curncy") && !is_crypto("US10Y Govt"));
     }
 

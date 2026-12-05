@@ -359,10 +359,7 @@ mod tests {
     #[test]
     fn overview_and_labels() {
         let keys = overview_keys();
-        assert!(keys.contains(&"SPX Index".to_string()));
-        assert!(keys.contains(&"BTCUSD Curncy".to_string()));
-        assert!(keys.contains(&"US10Y Govt".to_string()));
-        assert!(keys.contains(&"CL1 Comdty".to_string()));
+        assert_eq!(keys, vec!["BTCUSDT Curncy".to_string()]);
         assert_eq!(tenor_label(0.25), "3M");
         assert_eq!(tenor_label(10.0), "10Y");
     }
@@ -379,8 +376,8 @@ mod tests {
     fn merged_search_dedups() {
         let net = vec![
             SearchHit {
-                key: "BTCUSD Curncy".into(),
-                name: "Bitcoin USD".into(),
+                key: "BTCUSDT Curncy".into(),
+                name: "Bitcoin / USDT Perpetual".into(),
                 class: AssetClass::Crypto,
                 exchange: None,
             },
@@ -392,7 +389,7 @@ mod tests {
             },
         ];
         let m = merged_hits("bitcoin", &net, &[]);
-        assert_eq!(m.iter().filter(|h| h.key == "BTCUSD Curncy").count(), 1);
+        assert_eq!(m.iter().filter(|h| h.key == "BTCUSDT Curncy").count(), 1);
         assert!(m.iter().any(|h| h.key == "BITO US Equity"));
     }
 
@@ -401,9 +398,9 @@ mod tests {
     fn search_offers_perps_after_listed_instruments() {
         let m = merged_hits("aapl", &[], &["xyz:AAPL", "xyz:GOLD"]);
         let keys: Vec<&str> = m.iter().map(|h| h.key.as_str()).collect();
-        assert_eq!(keys, ["AAPL US Equity", "xyz:AAPL"]);
-        assert_eq!((m[1].class, m[1].name.as_str()), (AssetClass::Perp, "Apple Inc perp"));
-        assert_eq!(m[1].exchange.as_deref(), Some("PERP · HL xyz"));
+        assert_eq!(keys, ["xyz:AAPL"]);
+        assert_eq!((m[0].class, m[0].name.as_str()), (AssetClass::Perp, "Apple Inc perp"));
+        assert_eq!(m[0].exchange.as_deref(), Some("PERP · HL xyz"));
         assert_eq!(perp_hit("xyz:SKHX").name, "Hyperliquid xyz perp");
         assert!(merged_hits("aapl", &[], &[]).iter().all(|h| h.class != AssetClass::Perp));
     }

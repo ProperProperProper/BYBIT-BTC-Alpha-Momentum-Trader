@@ -21,8 +21,6 @@
 //! ([`web::server_url`]), crypto comes through the server first, as on the desktop.
 
 #[cfg(not(target_arch = "wasm32"))]
-pub mod alpaca;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod bybit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cache;
@@ -37,8 +35,6 @@ pub mod remote;
 pub mod rss;
 pub mod rt;
 pub mod sample;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod treasury;
 pub mod web;
 /// The websocket client the providers use (the app's Hyperliquid user stream uses it too).
 pub mod ws;
@@ -492,8 +488,8 @@ pub fn from_env() -> Provider {
     (match markets::Markets::new() {
         Ok(m) => Arc::new(Fallback::new(m)),
         Err(e) => {
-            tracing::error!("QFEX Market init failed: {e:#}");
-            panic!("QFEX Market initialization failed: {e:#}");
+            tracing::error!("Bybit BTCUSDT market init failed: {e:#}");
+            panic!("Bybit BTCUSDT market initialization failed: {e:#}");
         }
     }) as _
 }
@@ -607,10 +603,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_yield_curve_from_history() {
-        let c = sample::SampleProvider::at(1_790_000_000, 1_000).yield_curves().await.unwrap();
-        assert_eq!(c.current.points.len(), 11);
-        assert!(c.current.get("US10Y").is_some_and(|y| y > 0.0 && y < 20.0));
+    async fn btc_only_sample_has_no_yield_curve() {
+        assert!(sample::SampleProvider::at(1_790_000_000, 1_000).yield_curves().await.is_err());
     }
 
     #[test]

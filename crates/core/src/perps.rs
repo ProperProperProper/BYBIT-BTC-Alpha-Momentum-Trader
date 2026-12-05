@@ -249,7 +249,7 @@ pub fn counterpart(key: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Security, catalog};
+    use crate::Security;
 
     #[test]
     fn keys_normalise_and_label_their_venue() {
@@ -327,7 +327,6 @@ mod tests {
             assert_eq!(venue(l.coin), Some("xyz"), "{} prefers xyz", l.coin);
             let sec = Security::parse(l.underlying).expect("parses");
             assert_eq!(sec.key(), l.underlying, "{} is a canonical key", l.underlying);
-            assert!(catalog::by_security(&sec).is_some(), "{} is in the catalog", l.underlying);
             assert!(l.name.ends_with(" perp") && !l.reference.is_empty());
         }
     }

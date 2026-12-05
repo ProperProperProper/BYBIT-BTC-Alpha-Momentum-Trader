@@ -21,10 +21,10 @@
 - **Single Concurrent Position:** Maximum **`1`** open position at any time (`MAX_CONCURRENT_POSITIONS = 1`).
 - Never open a new position while any position is already open (or pending fill).
 
-## 5. Execution Hard Rule (Paper-Signal Live Mirror)
-- **Paper Signal Is the Sole Decision Source:** The local paper engine remains the strategy authority. A live order may be submitted only immediately after the matching paper entry/exit signal passes all existing JEPA, AI, risk, one-position, and sizing gates.
-- **Live BTCUSDT Mirror:** Mirror the paper quantity and side to Bybit `BTCUSDT` linear perpetual only. No independent live strategy, manual UI order, or alternate symbol is permitted.
-- **Fail Closed:** If authenticated live order submission or required isolated-9x setup fails, do not finalize the corresponding paper state transition; persist the failure and retry from the next valid signal/tick.
+## 5. Execution Hard Rule (Paper Only)
+- **Paper Signal Is the Sole Decision Source:** The local paper engine is the only execution authority. Entries/exits must pass all existing JEPA, AI, risk, one-position, sizing, and isolated-9x simulation gates.
+- **Read-Only Bybit Access:** Keychain credentials may be used for authenticated account/position reads and verification only. This build must not submit live orders.
+- **Fail Closed:** Any attempted live-order path must be rejected before an authenticated order request is constructed or sent. Persist the rejection and keep the paper state authoritative.
 - **No Duplicate Exposure:** Reconcile the one-position limit and use `reduceOnly` for exits. Live execution remains disabled when credentials are unavailable.
 
 ## 6. Market Data Hard Rule (Real Data Only — No Synthetic or Fake Data)

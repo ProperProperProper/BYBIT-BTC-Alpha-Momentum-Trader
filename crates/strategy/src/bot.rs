@@ -22,7 +22,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tr_core::{Bar, Timeframe};
-use tr_data::QfexClient;
 
 #[derive(Debug, Default)]
 struct OptimizationRuntime {
@@ -94,8 +93,7 @@ impl Default for PaperAccountSnapshot {
     }
 }
 
-/// Reads the persisted paper account balance and positions without constructing a `PaperTradingBot`
-/// or spawning live `wss://mds.qfex.com` streams.
+/// Reads the persisted paper account balance and positions without constructing a `PaperTradingBot`.
 pub fn load_paper_account_snapshot(root: &std::path::Path) -> Result<PaperAccountSnapshot> {
     let state = load_persisted_state(root)?;
     let Some(state) = state else { return Ok(PaperAccountSnapshot::default()) };
@@ -159,7 +157,6 @@ pub struct PortfolioCullReport {
 /// Hard rule: live paper trading can only have at most ONE position open globally.
 #[derive(Debug, Clone)]
 pub struct PaperTradingBot {
-    pub qfex: QfexClient,
     pub bybit: tr_data::BybitClient,
     pub config_root: PathBuf,
     pub active_symbol: String,
@@ -216,7 +213,6 @@ impl PaperTradingBot {
 
     pub fn new(config_root: PathBuf) -> Self {
         let mut bot = Self {
-            qfex: QfexClient::new().with_paper_only(true),
             bybit: tr_data::BybitClient::new(),
             config_root,
             active_symbol: tr_data::BYBIT_SYMBOL.to_string(),

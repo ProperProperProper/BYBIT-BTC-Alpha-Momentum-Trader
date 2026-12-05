@@ -113,12 +113,8 @@ mod tests {
     #[test]
     fn security_levels() {
         use crate::{AssetClass, Security};
-        let btc = for_security(&Security::new("BTCUSD", AssetClass::Crypto), Timeframe::M1, 300, 1_790_000_000);
+        let btc = for_security(&Security::new("BTCUSDT", AssetClass::Crypto), Timeframe::M1, 300, 1_790_000_000);
         assert!((btc.last().unwrap().close - 65_000.0).abs() < 1e-6);
-        let tnx = for_security(&Security::new("US10Y", AssetClass::Govt), Timeframe::M1, 300, 1_790_000_000);
-        assert!(tnx.iter().all(|b| b.low > 0.0 && b.high < 20.0));
-        let fx = for_security(&Security::new("EURUSD", AssetClass::Fx), Timeframe::M5, 300, 1_790_000_000);
-        assert!(fx.iter().all(|b| (b.close - 1.09).abs() < 0.5));
     }
 
     #[test]

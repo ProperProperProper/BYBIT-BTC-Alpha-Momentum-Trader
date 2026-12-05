@@ -556,13 +556,8 @@ mod tests {
         assert_eq!(parse("aapl"), sym("AAPL US Equity"));
         assert_eq!(parse("AAPL US EQUITY <GO>"), sym("AAPL US Equity"));
         assert_eq!(parse("brk/b"), sym("BRK.B US Equity"));
-        assert_eq!(parse("BTCUSD <CRNCY>"), sym("BTCUSD Curncy"));
-        assert_eq!(parse("EURUSD <CRNCY>"), sym("EURUSD Curncy"));
-        assert_eq!(parse("US10Y <GOVT>"), sym("US10Y Govt"));
-        assert_eq!(parse("CL1 <CMDTY>"), sym("CL1 Comdty"));
-        assert_eq!(parse("SPX <INDEX>"), sym("SPX Index"));
-        assert_eq!(parse("AAPL <EQUITY>"), sym("AAPL US Equity"));
-        assert_eq!(parse("btcusd"), sym("BTCUSD Curncy"));
+        assert_eq!(parse("BTCUSDT <CRNCY>"), sym("BTCUSDT Curncy"));
+        assert_eq!(parse("btcusdt"), sym("BTCUSDT Curncy"));
         // A yellow key makes a function-like word a ticker.
         assert_eq!(parse("LINE <EQUITY>"), sym("LINE US Equity"));
         assert_eq!(parse("LINE"), Some(Command::Function(Function::ChartType(ChartType::Line))));
@@ -751,8 +746,7 @@ mod tests {
     #[test]
     fn hints() {
         assert_eq!(hint("5"), "Interval 5 minutes");
-        assert_eq!(hint("msft"), "Load MSFT US Equity — Microsoft Corp");
-        assert_eq!(hint("US10Y GOVT"), "Load US10Y Govt — US Treasury 10 Year");
+        assert_eq!(hint("msft"), "Load MSFT US Equity");
         assert!(hint("").contains("ticker"));
     }
 

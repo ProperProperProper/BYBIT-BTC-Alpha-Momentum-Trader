@@ -21,8 +21,10 @@ pub const BYBIT_SYMBOL: &str = "BTCUSDT";
 pub const BYBIT_NATIVE_KLINE_INTERVALS_MINUTES: &[usize] = &[1, 3, 5, 15, 30, 60];
 pub const BYBIT_CATEGORY: &str = "linear";
 pub const BYBIT_API_BASE: &str = "https://api.bybit.com";
-pub const PAPER_ONLY: bool = false;
-pub const LIVE_MIRROR_ENABLED: bool = true;
+/// Hard safety gate: this build can authenticate for read-only account checks,
+/// but it must never submit an order until the project rule is explicitly changed.
+pub const PAPER_ONLY: bool = true;
+pub const LIVE_MIRROR_ENABLED: bool = false;
 pub const ISOLATED_LEVERAGE: u8 = 9;
 pub const MAX_CONCURRENT_POSITIONS: usize = 1;
 pub const MAKER_FEE_RATE: f64 = 0.0002;
@@ -725,8 +727,8 @@ mod tests {
     #[test]
     #[allow(clippy::assertions_on_constants)]
     fn hard_rules_are_fixed() {
-        assert!(!PAPER_ONLY);
-        assert!(LIVE_MIRROR_ENABLED);
+        assert!(PAPER_ONLY);
+        assert!(!LIVE_MIRROR_ENABLED);
         assert_eq!(BYBIT_SYMBOL, "BTCUSDT");
         assert_eq!(ISOLATED_LEVERAGE, 9);
         assert_eq!(MAX_CONCURRENT_POSITIONS, 1);

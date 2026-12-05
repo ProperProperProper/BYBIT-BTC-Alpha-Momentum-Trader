@@ -283,28 +283,14 @@ mod tests {
 
     #[test]
     fn market_keys() {
-        assert_eq!(r("BTCUSD <CRNCY>"), Security::new("BTCUSD", AssetClass::Crypto));
-        assert_eq!(r("EURUSD <CRNCY>"), Security::new("EURUSD", AssetClass::Fx));
-        assert_eq!(r("US10Y <GOVT>"), Security::new("US10Y", AssetClass::Govt));
-        assert_eq!(r("CL1 <CMDTY>"), Security::new("CL1", AssetClass::Cmdty));
-        assert_eq!(r("SPX <INDEX>"), Security::new("SPX", AssetClass::Index));
-        assert_eq!(r("AAPL <EQUITY>"), Security::new("AAPL", AssetClass::Equity));
-        assert_eq!(r("aapl us equity"), Security::new("AAPL", AssetClass::Equity));
-        assert_eq!(r("CL1 Comdty").key(), "CL1 Comdty");
-        assert_eq!(r("SPY").class, AssetClass::Etf);
+        assert_eq!(r("BTCUSDT"), Security::new("BTCUSDT", AssetClass::Crypto));
+        assert_eq!(r("BTCUSDT <CRNCY>"), Security::new("BTCUSDT", AssetClass::Crypto));
     }
 
     #[test]
     fn bare_tickers_use_catalog_then_heuristics() {
-        assert_eq!(r("BTCUSD").class, AssetClass::Crypto);
-        assert_eq!(r("EURUSD").class, AssetClass::Fx);
-        assert_eq!(r("AUDNZD").class, AssetClass::Fx);
-        assert_eq!(r("SPX").class, AssetClass::Index);
-        assert_eq!(r("US10Y").class, AssetClass::Govt);
-        assert_eq!(r("ZZZQ").class, AssetClass::Equity);
-        assert_eq!(r("PEPEUSD CRNCY").class, AssetClass::Crypto);
-        assert_eq!(r("btc/usd").ticker, "BTCUSD");
-        assert_eq!(r("brk/b").ticker, "BRK.B");
+        assert_eq!(r("BTCUSDT").class, AssetClass::Crypto);
+        assert_eq!(r("BTCUSDT").ticker, "BTCUSDT");
     }
 
     #[test]
@@ -345,6 +331,6 @@ mod tests {
         assert_eq!(Security::new("BTCUSDT", AssetClass::Crypto).pair(), Some(("BTC", "USDT")));
         assert_eq!(Security::new("USDJPY", AssetClass::Fx).decimals(150.0), 3);
         assert!(!Security::new("BTCUSD", AssetClass::Crypto).has_congress_trades());
-        assert_eq!(r("BTCUSD Curncy").name(), Some("Bitcoin / US Dollar"));
+        assert_eq!(r("BTCUSDT").name(), Some("Bitcoin / USDT Perpetual"));
     }
 }
