@@ -10,7 +10,7 @@ use crate::model::{
 };
 use crate::optimizer::{
     MIN_PROMOTION_TRADES, STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates,
-    merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
+    is_promotion_eligible, merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
 };
 use crate::storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system};
 use anyhow::{Result, bail};
@@ -45,8 +45,8 @@ fn best_in_sample_candidate(
         if tr_res.total_trades < MIN_PROMOTION_TRADES {
             continue;
         }
-        let qualified = tr_res.win_rate >= 80.0 && tr_res.total_return_pct > 0.0;
-        let score = tr_res.total_return_pct + tr_res.win_rate * 0.02;
+        let qualified = is_promotion_eligible(&tr_res);
+        let score = tr_res.total_return_pct - tr_res.max_drawdown * 1e-6 + tr_res.win_rate * 1e-8;
         if best
             .as_ref()
             .is_none_or(|(_, old_q, old_score)| (qualified && !*old_q) || (qualified == *old_q && score > *old_score))
@@ -798,7 +798,7 @@ impl PaperTradingBot {
                         if !results.is_empty() {
                             let params = results.last().map(|result| result.params.clone()).unwrap_or_default();
                             let directional = stitch_walk_forward_results(symbol, iv, &params, capital, results);
-                            if directional.total_trades >= MIN_PROMOTION_TRADES && directional.total_return_pct > 0.0 {
+                            if is_promotion_eligible(&directional) {
                                 let _ = crate::storage::save_winning_strategy(
                                     &self.config_root,
                                     symbol,
@@ -810,12 +810,13 @@ impl PaperTradingBot {
                         }
                     }
                     if stitched.total_trades >= MIN_PROMOTION_TRADES {
-                        let qualifies = stitched.win_rate >= 79.0;
-                        let current_qualifies =
-                            best_result.total_trades >= MIN_PROMOTION_TRADES && best_result.win_rate >= 79.0;
+                        let qualifies = is_promotion_eligible(&stitched);
+                        let current_qualifies = is_promotion_eligible(&best_result);
                         if (qualifies && !current_qualifies)
                             || (qualifies == current_qualifies
-                                && stitched.total_return_pct > best_result.total_return_pct)
+                                && (stitched.total_return_pct > best_result.total_return_pct
+                                    || (stitched.total_return_pct == best_result.total_return_pct
+                                        && stitched.max_drawdown < best_result.max_drawdown)))
                         {
                             best_interval = iv;
                             best_params = latest_fold_params;
@@ -839,11 +840,13 @@ impl PaperTradingBot {
                     interval_best = Some(res.clone());
                 }
                 if res.total_trades >= MIN_PROMOTION_TRADES {
-                    let qualifies = res.win_rate >= 79.0;
-                    let current_qualifies =
-                        best_result.total_trades >= MIN_PROMOTION_TRADES && best_result.win_rate >= 79.0;
+                    let qualifies = is_promotion_eligible(&res);
+                    let current_qualifies = is_promotion_eligible(&best_result);
                     if (qualifies && !current_qualifies)
-                        || (qualifies == current_qualifies && res.total_return_pct > best_result.total_return_pct)
+                        || (qualifies == current_qualifies
+                            && (res.total_return_pct > best_result.total_return_pct
+                                || (res.total_return_pct == best_result.total_return_pct
+                                    && res.max_drawdown < best_result.max_drawdown)))
                     {
                         best_interval = iv;
                         best_params = cand.clone();
@@ -873,7 +876,11 @@ impl PaperTradingBot {
                     0.0,
                     &eval_jepa_mask,
                 );
-                if res.total_trades >= MIN_PROMOTION_TRADES && res.total_return_pct > best_result.total_return_pct {
+                if is_promotion_eligible(&res)
+                    && (res.total_return_pct > best_result.total_return_pct
+                        || (res.total_return_pct == best_result.total_return_pct
+                            && res.max_drawdown < best_result.max_drawdown))
+                {
                     best_params = cand.clone();
                     best_result = res;
                 }
@@ -1190,15 +1197,16 @@ impl PaperTradingBot {
         Ok(())
     }
 
-    /// Ranks backtest results by configured win-rate threshold (>=80%) then return %, keeping the top 6.
+    /// Ranks eligible results by qualification, then PnL, then lower drawdown, keeping the top 6.
     pub fn rank_top_six_candidates(mut results: Vec<BacktestResult>) -> Vec<BacktestResult> {
         results.sort_by(|a, b| {
-            let a_qual = a.total_trades >= MIN_PROMOTION_TRADES && a.win_rate >= 80.0 && a.total_return_pct > 0.0;
-            let b_qual = b.total_trades >= MIN_PROMOTION_TRADES && b.win_rate >= 80.0 && b.total_return_pct > 0.0;
+            let a_qual = is_promotion_eligible(a);
+            let b_qual = is_promotion_eligible(b);
             b_qual
                 .cmp(&a_qual)
-                .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.max_drawdown.partial_cmp(&b.max_drawdown).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
         });
         results.truncate(6);
         results
@@ -1317,11 +1325,12 @@ impl PaperTradingBot {
 
         let mut ranked = results.clone();
         ranked.sort_by(|a, b| {
-            let a_qual = a.total_trades >= MIN_PROMOTION_TRADES && a.win_rate >= 80.0 && a.total_return_pct > 0.0;
-            let b_qual = b.total_trades >= MIN_PROMOTION_TRADES && b.win_rate >= 80.0 && b.total_return_pct > 0.0;
+            let a_qual = is_promotion_eligible(a);
+            let b_qual = is_promotion_eligible(b);
             b_qual
                 .cmp(&a_qual)
                 .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.max_drawdown.partial_cmp(&b.max_drawdown).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
         });
 
@@ -1349,8 +1358,7 @@ impl PaperTradingBot {
             let mut switched_count = 0usize;
             for res in &ranked {
                 let norm = tr_data::to_qfex_symbol(&res.symbol);
-                let qualifies =
-                    res.total_trades >= MIN_PROMOTION_TRADES && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
+                let qualifies = is_promotion_eligible(res);
                 if !qualifies || active.contains(&norm) {
                     continue;
                 }

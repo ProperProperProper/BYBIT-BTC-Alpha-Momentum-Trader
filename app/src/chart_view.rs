@@ -297,6 +297,10 @@ impl ChartState {
     pub fn set_timeframe(&mut self, tf: Timeframe, w: &Worker) {
         if tf != self.tf {
             self.tf = tf;
+            if self.is_backtest_chart {
+                self.backtest_markers_loaded = false;
+                self.strategy_markers.clear();
+            }
             self.load(w);
         }
     }

@@ -261,6 +261,19 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
 
 /// Minimum completed trades required before an interval can be promoted.
 pub const MIN_PROMOTION_TRADES: usize = 1;
+/// A strategy may only become a paper winner when its measured drawdown is
+/// strictly below this limit.
+pub const MAX_PROMOTION_DRAWDOWN_PCT: f64 = 15.0;
+
+/// Shared winner gate used by optimization, promotion, ranking, and storage.
+pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
+    res.total_trades >= MIN_PROMOTION_TRADES
+        && res.win_rate.is_finite()
+        && (80.0..=100.0).contains(&res.win_rate)
+        && res.total_return_pct > 0.0
+        && res.max_drawdown.is_finite()
+        && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
+}
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -279,7 +292,7 @@ pub struct QualificationResult {
 /// 1. Win Rate >= 80.0%
 /// 2. Total Trades >= MIN_PROMOTION_TRADES
 /// 3. Positive Net Return (> 0.0%)
-/// 4. Profit Factor >= 1.5
+/// 4. Maximum drawdown < 15.0%
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
     if res.total_trades < MIN_PROMOTION_TRADES {
         return QualificationResult {
@@ -297,11 +310,11 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
         };
     }
 
-    if res.win_rate < 80.0 {
+    if !res.win_rate.is_finite() || !(80.0..=100.0).contains(&res.win_rate) {
         return QualificationResult {
             symbol: res.symbol.clone(),
             qualified: false,
-            reason: format!("Culled: Win Rate {:.1}% < 80.0% Alpha Strategy requirement", res.win_rate),
+            reason: format!("Culled: Win Rate {:.1}% is outside the 80–100% winner range", res.win_rate),
             win_rate: res.win_rate,
             total_trades: res.total_trades,
             total_return_pct: res.total_return_pct,
@@ -315,6 +328,22 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
             symbol: res.symbol.clone(),
             qualified: false,
             reason: format!("Culled: Net return {:+.2}% <= 0.0%", res.total_return_pct),
+            win_rate: res.win_rate,
+            total_trades: res.total_trades,
+            total_return_pct: res.total_return_pct,
+            profit_factor: res.profit_factor,
+            max_drawdown_pct: res.max_drawdown,
+        };
+    }
+
+    if !res.max_drawdown.is_finite() || res.max_drawdown >= MAX_PROMOTION_DRAWDOWN_PCT {
+        return QualificationResult {
+            symbol: res.symbol.clone(),
+            qualified: false,
+            reason: format!(
+                "Culled: Max drawdown {:.2}% is not below {:.2}%",
+                res.max_drawdown, MAX_PROMOTION_DRAWDOWN_PCT
+            ),
             win_rate: res.win_rate,
             total_trades: res.total_trades,
             total_return_pct: res.total_return_pct,
@@ -367,6 +396,17 @@ pub fn evaluate_promotion_gate(
         return PromotionGate {
             allowed: false,
             reason: format!("net return is non-positive ({:.2}%)", candidate.total_return_pct),
+            beats_baseline: false,
+        };
+    }
+
+    if !candidate.max_drawdown.is_finite() || candidate.max_drawdown >= MAX_PROMOTION_DRAWDOWN_PCT {
+        return PromotionGate {
+            allowed: false,
+            reason: format!(
+                "max drawdown {:.2}% is not below {:.2}%",
+                candidate.max_drawdown, MAX_PROMOTION_DRAWDOWN_PCT
+            ),
             beats_baseline: false,
         };
     }
@@ -625,10 +665,11 @@ pub fn generate_ranked_proposals_with_history(
                     None,
                 )
             };
-            let qualifies =
-                res.total_trades >= MIN_PROMOTION_TRADES && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
-            let score = if res.total_trades >= MIN_PROMOTION_TRADES {
-                res.total_return_pct + res.win_rate * 0.05
+            let qualifies = is_promotion_eligible(&res);
+            let score = if qualifies {
+                // Highest PnL wins inside the hard drawdown/WR gate.  Drawdown
+                // is a deterministic tie-breaker, followed by win rate.
+                res.total_return_pct - res.max_drawdown * 1e-6 + res.win_rate * 1e-8
             } else {
                 -1000.0
             };
@@ -667,6 +708,11 @@ mod tests {
         let unqualified = evaluate_alpha_strat_qualification(&res);
         assert!(!unqualified.qualified);
         assert!((unqualified.max_drawdown_pct - 1.75).abs() < 1e-9);
+
+        res.win_rate = 85.0;
+        res.max_drawdown = MAX_PROMOTION_DRAWDOWN_PCT;
+        let drawdown_boundary = evaluate_alpha_strat_qualification(&res);
+        assert!(!drawdown_boundary.qualified, "15% drawdown is not below the winner limit");
     }
 
     #[test]

@@ -45,6 +45,24 @@ impl BacktestPaneState {
 
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, focused: bool, w: &Worker) -> Vec<Action> {
         let mut actions = Vec::new();
+        // A promoted paper strategy is authoritative. Keep an open research
+        // pane synchronized instead of leaving it pinned to its old interval.
+        if let Some(promoted_tf) = crate::chart_view::active_strategy_timeframe(&self.symbol) {
+            let promoted_interval = tr_strategy::normalize_strategy_interval(promoted_tf.minutes() as usize);
+            if promoted_interval != self.interval {
+                self.interval = promoted_interval;
+                self.tf = promoted_tf;
+                self.chart.set_timeframe(promoted_tf, w);
+                let (_stats_iv, return_pct, _wr, _pf, _trades, _cum_pnl) =
+                    tr_strategy::symbol_promoted_stats(&self.symbol);
+                self.status = format!(
+                    "Backtest synchronized to promoted {} (★ {} | {:+.1}%)",
+                    self.symbol,
+                    tr_strategy::format_interval_label(promoted_interval),
+                    return_pct
+                );
+            }
+        }
         let header_h = dp(32.0);
         let header_rect = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
         let chart_rect = Rect::from_min_size(

@@ -51,13 +51,13 @@ Important stores:
 
 ## Backtesting and optimization
 
-The DRBT-Grid engine evaluates causal completed candles with direction-specific long/short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, JEPA causal masks, and walk-forward validation over the trailing 48 hours (2,880 persisted 1m candles).
+The DRBT-Grid engine evaluates causal completed candles with direction-specific long/short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, JEPA causal masks, and walk-forward validation over the trailing 48 hours (2,880 persisted 1m candles). A paper winner must have 80–100% win rate, positive PnL, and strictly less than 15% maximum drawdown; among eligible results, higher PnL wins and lower drawdown breaks ties.
 
 The optimizer evaluates up to 100,000 randomized, deduplicated parameter combinations per sweep, balanced between long and short directions. Long and short candidate groups run concurrently, and each direction is independently validated on every walk-forward fold. Each interval records durable direction-run evidence, including candidate counts, even when a direction does not qualify for promotion.
 
 Optimization starts automatically with the app and repeats 15 minutes after the previous cycle completes. Open paper positions are never replaced by a newly optimized strategy.
 
-Paper charts and backtest/winning-strategy charts are separate. Backtest markers are snapshot-based and are not recalculated on every live refresh.
+Paper charts and backtest/winning-strategy charts are separate, but an open backtest pane follows the currently promoted interval and reloads its markers after promotion. Backtest markers remain snapshot-based between promotions.
 
 ## JEPA and AI
 
