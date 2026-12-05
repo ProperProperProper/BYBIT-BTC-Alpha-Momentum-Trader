@@ -1757,17 +1757,23 @@ impl PaperTradingBot {
                             self.last_alerted_bar_time.insert(sym.clone(), bar_time);
 
                             let alert = SignalAlert {
-                                id: format!("ALERT-BUY-{}-{}", sym, bar_time),
+                                id: format!("ALERT-{}-{}-{}", if short { "SHORT" } else { "BUY" }, sym, bar_time),
                                 timestamp: chrono::Utc::now().timestamp(),
                                 time_str: et_str.clone(),
                                 symbol: sym.clone(),
-                                alert_type: SignalAlertType::Buy,
+                                alert_type: if short { SignalAlertType::Sell } else { SignalAlertType::Buy },
                                 entry_price,
                                 exit_price: None,
                                 qty,
                                 pnl_aud: None,
                                 return_pct: None,
-                                reason: format!("{} [JEPA:{} | AI:{}]", sig.entry_mode, jepa_dir_str, ai_stance_str),
+                                reason: format!(
+                                    "{}{} [JEPA:{} | AI:{}]",
+                                    if short { "SHORT_" } else { "" },
+                                    sig.entry_mode,
+                                    jepa_dir_str,
+                                    ai_stance_str
+                                ),
                             };
                             self.record_alert(alert.clone());
 
@@ -1777,8 +1783,13 @@ impl PaperTradingBot {
                             publish_remote_alert(&alert);
 
                             let msg = format!(
-                                "PAPER EXECUTED: BUY {} x {:.3} @ ${:.2} (Reason: {}, Bybit Fee: ${:.4})",
-                                sym, qty, entry_price, sig.entry_mode, fee
+                                "PAPER EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, Bybit Fee: ${:.4})",
+                                if short { "SHORT" } else { "BUY" },
+                                sym,
+                                qty,
+                                entry_price,
+                                sig.entry_mode,
+                                fee
                             );
                             tracing::info!("{msg}");
                             self.status_message = msg.clone();

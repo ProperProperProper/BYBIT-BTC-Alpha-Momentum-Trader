@@ -866,6 +866,9 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         // to the separate demo-book history.
                         let mut orders = Vec::with_capacity(snap.trade_history.len() * 2);
                         for (idx, trade) in snap.trade_history.iter().enumerate() {
+                            let short = trade.strategy_snapshot.as_ref().is_some_and(|s| {
+                                matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
+                            });
                             let entry_ts = chrono::DateTime::parse_from_rfc3339(&trade.entry_time)
                                 .map(|t| t.timestamp())
                                 .unwrap_or(0);
@@ -873,10 +876,10 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                                 .map(|t| t.timestamp())
                                 .unwrap_or(entry_ts);
                             orders.push(tr_data::PaperOrder {
-                                order_id: format!("paper-trade-{idx}-buy"),
+                                order_id: format!("paper-trade-{idx}-{}", if short { "short" } else { "buy" }),
                                 symbol: tr_data::BYBIT_SYMBOL.into(),
                                 name: "BTCUSDT Perpetual".into(),
-                                side: 1,
+                                side: if short { 2 } else { 1 },
                                 order_type: 1,
                                 order_status: 11,
                                 qty: trade.qty,
@@ -887,10 +890,10 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                                 update_timestamp: entry_ts,
                             });
                             orders.push(tr_data::PaperOrder {
-                                order_id: format!("paper-trade-{idx}-sell"),
+                                order_id: format!("paper-trade-{idx}-{}", if short { "cover" } else { "sell" }),
                                 symbol: tr_data::BYBIT_SYMBOL.into(),
                                 name: format!("BTCUSDT Perpetual ({})", trade.reason),
-                                side: 2,
+                                side: if short { 1 } else { 2 },
                                 order_type: 1,
                                 order_status: 11,
                                 qty: trade.qty,

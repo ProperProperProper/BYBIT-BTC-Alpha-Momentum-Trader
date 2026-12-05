@@ -7,14 +7,15 @@ use tr_core::Bar;
 pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
     let mut markers = Vec::new();
     for t in trades {
+        let short = t.strategy_snapshot.as_ref().is_some_and(|s| matches!(s.params.direction, TradeDirection::Short));
         let entry_ts = t.entry_time.parse::<i64>().unwrap_or(0);
         let exit_ts = t.exit_time.parse::<i64>().unwrap_or(0);
         if entry_ts > 0 {
             markers.push(StrategyMarker {
                 ts: entry_ts,
                 price: t.entry_price,
-                is_buy: true,
-                label: format!("BUY @ ${:.2}", t.entry_price),
+                is_buy: !short,
+                label: format!("{} @ ${:.2}", if short { "SHORT" } else { "BUY" }, t.entry_price),
                 pnl_pct: None,
             });
         }
@@ -22,8 +23,8 @@ pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
             markers.push(StrategyMarker {
                 ts: exit_ts,
                 price: t.exit_price,
-                is_buy: false,
-                label: format!("{} @ ${:.2}", t.reason, t.exit_price),
+                is_buy: short,
+                label: format!("{}{} @ ${:.2}", if short { "COVER " } else { "" }, t.reason, t.exit_price),
                 pnl_pct: Some(t.return_pct),
             });
         }
