@@ -172,6 +172,7 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         }
 
         let top_breakout = cur_open > grid.top && prev_open <= grid.top;
+        let bottom_breakout = cur_open > grid.bottom && prev_open <= grid.bottom;
         let top_breakdown = cur_open < grid.top && prev_open >= grid.top;
         let bottom_breakdown = cur_open < grid.bottom && prev_open >= grid.bottom;
 
@@ -179,6 +180,7 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         let lower_half_cross = (cur_open > grid.lower_mid && prev_open <= grid.lower_mid)
             || (cur_open > grid.bottom && prev_open <= grid.bottom);
         let lower_half_breakdown = (cur_open < grid.lower_mid && prev_open >= grid.lower_mid) || bottom_breakdown;
+        let upper_half_breakup = top_breakout || (cur_open > grid.upper_mid && prev_open <= grid.upper_mid);
 
         let buy_trigger = match params.entry_mode {
             EntryMode::AnyGridCross => open_cross_up,
@@ -215,11 +217,20 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         let short_entry_trigger = match params.entry_mode {
             EntryMode::AnyGridCross => open_cross_down,
             EntryMode::TopBreakout => top_breakdown,
-            EntryMode::UpperHalfCross => lower_half_breakdown,
-            EntryMode::LowerHalfCross => top_breakdown,
+            EntryMode::UpperHalfCross => top_breakdown || (cur_open < grid.upper_mid && prev_open >= grid.upper_mid),
+            EntryMode::LowerHalfCross => lower_half_breakdown,
         };
         let short_entry = short_entry_trigger && cur_close < cur_open && has_volume;
-        let close_signal = close_trigger;
+        // Exit modes are directional mirrors: a short exits on the upward
+        // counterpart of the configured long-side downward breakdown.
+        let short_exit_trigger = match params.exit_mode {
+            ExitMode::AnyGridCrossDown => open_cross_up,
+            ExitMode::TopBreakdown => top_breakout,
+            ExitMode::BottomBreakdown => bottom_breakout,
+            ExitMode::LowerHalfBreakdown => upper_half_breakup,
+        };
+        let close_signal =
+            if matches!(params.direction, TradeDirection::Short) { short_exit_trigger } else { close_trigger };
         let entry_signal = match params.direction {
             TradeDirection::Long => buy_signal,
             TradeDirection::Short => short_entry,

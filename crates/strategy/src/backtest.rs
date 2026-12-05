@@ -206,11 +206,10 @@ pub fn run_backtest_range_with_jepa_mask(
             }
 
             // Note: Positions are NOT closed at end of session (ride overnight/swing trades).
-            // Longs exit on the configured downward grid trigger; shorts exit on the
-            // opposite-direction upward trigger. Using close_signal for both directions
-            // would make a short close on its own entry condition.
-            if exit_reason.is_none() && if is_short { sig.reverse_signal } else { sig.close_signal } {
-                exit_reason = Some(if is_short { "LONG_SIGNAL_REVERSAL" } else { "OPEN_CROSSED_GRID_DOWN" });
+            // `exit_signal` is already direction-aware and mirrors the configured
+            // ExitMode for shorts instead of reusing the opposite entry signal.
+            if exit_reason.is_none() && sig.exit_signal {
+                exit_reason = Some(if is_short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" });
             }
 
             if let Some(reason) = exit_reason {

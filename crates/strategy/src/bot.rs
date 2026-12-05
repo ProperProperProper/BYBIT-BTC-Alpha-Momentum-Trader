@@ -1549,9 +1549,9 @@ impl PaperTradingBot {
                 // Check candle open cross downward
                 if exit_reason.is_none()
                     && let Some(sig) = latest_signal
-                    && ((short && sig.reverse_signal) || (!short && sig.close_signal))
+                    && sig.exit_signal
                 {
-                    exit_reason = Some(if short { "LONG_SIGNAL_REVERSAL" } else { "OPEN_CROSSED_GRID_DOWN" });
+                    exit_reason = Some(if short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" });
                 }
 
                 // Signal-only JEPA & AI exit assessment: allow extending profit take on
@@ -1560,6 +1560,7 @@ impl PaperTradingBot {
                 if let Some(reason) = exit_reason
                     && (reason == "TAKE_PROFIT"
                         || reason == "OPEN_CROSSED_GRID_DOWN"
+                        || reason == "OPEN_CROSSED_GRID_UP"
                         || reason == "QUOTE_CROSSED_GRID_DOWN")
                 {
                     let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
@@ -1647,6 +1648,7 @@ impl PaperTradingBot {
                     self.positions.remove(&sym);
                     if reason == "LONG_SIGNAL_REVERSAL"
                         || reason == "OPEN_CROSSED_GRID_DOWN"
+                        || reason == "OPEN_CROSSED_GRID_UP"
                         || reason.starts_with("DIRECTION_REVERSAL_TO_")
                     {
                         self.last_traded_bar_time.remove(&sym);
