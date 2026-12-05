@@ -619,24 +619,12 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             ui.add_space(dp(12.0));
 
             if ui.button(RichText::new("🤖 RUN BOT BACKTEST & OPTIMIZATION").color(up()).strong()).on_hover_text(format!("Autonomous Bot: tests {INTERVALS_LABEL} from 1m data and auto-promotes the highest-PnL result with <15% max drawdown")).clicked() {
-                let bars_1m = load_real_history(&state.symbol, 1000);
-                state.loaded_bars_count = bars_1m.len();
-                match state.bot.auto_optimize_and_promote(&state.symbol, &bars_1m) {
-                    Ok(res) => {
-                        state.active_params = state.bot.active_params.clone();
-                        state.active_interval = normalize_strategy_interval(state.bot.active_interval);
-                        state.sweep_results = vec![res.clone()];
-                        let eval_sessions = (bars_1m.len() / 60).max(2);
-                        state.promotion_status = Some(evaluate_promotion_gate(&res, &res, eval_sessions));
-                        state.status_message = format!(
-                            "✅ Bot QUALIFIED & PROMOTED {} ({}): Win Rate {:.1}%, Return {:+.2}%, Trades: {}, PF: {:.2}",
-                            state.symbol, format_interval_label(state.active_interval), res.win_rate, res.total_return_pct, res.total_trades, res.profit_factor
-                        );
-                    }
-                    Err(e) => {
-                        state.status_message = format!("❌ Bot CULLED {}: {}", state.symbol, e);
-                    }
-                }
+                // The production sweep is 100,000 candidates. Never run it on
+                // the egui/render thread: dispatch it to the unattended runner
+                // so the window remains responsive and the result is persisted
+                // through the same path as the automatic 15-minute cycle.
+                state.status_message = format!("Running {INTERVALS_LABEL} backtest & optimization in background for {}...", state.symbol);
+                state.runner.trigger_backtest();
             }
 
             if ui.button(RichText::new("🧹 EVALUATE BTCUSDT INTERVALS").color(amber()).strong()).on_hover_text(format!("Evaluate BTCUSDT across {INTERVALS_LABEL} against the strategy requirements")).clicked() {
