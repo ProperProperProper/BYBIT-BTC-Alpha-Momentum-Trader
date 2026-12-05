@@ -278,19 +278,9 @@ pub fn evaluate_jepa_causal_mask_for_direction(candles: &[Bar], short: bool) -> 
         let lat = encode_bar(&candles[k], candles[k - 1].close, avg_vol, dct);
         latents.push(lat);
 
-        if latents.len() >= 2 {
-            let t = latents.len() - 2;
-            last_surprise = step_jepa_online(
-                &mut w,
-                &latents[t],
-                &latents[t + 1],
-                true,
-                &mut pred_sum,
-                &mut pred_sq_sum,
-                &mut n_preds,
-            );
-        }
-
+        // Score candle k before learning from any transition whose target is
+        // candle k. The current candle is context only; its target cannot
+        // update W until after its entry decision has been made.
         if k >= 5 {
             let pred_var = if n_preds > 1 {
                 let mean = pred_sum / n_preds as f64;
@@ -311,6 +301,20 @@ pub fn evaluate_jepa_causal_mask_for_direction(candles: &[Bar], short: bool) -> 
                 let confidence = (1.0 / (1.0 + last_surprise * 4.0)).clamp(0.05, 0.99);
                 allow[k] = if short { next_pred_0 < -0.002 } else { next_pred_0 > 0.002 } && confidence >= 0.50;
             }
+        }
+
+        // This transition is now historical for the next candle.
+        if latents.len() >= 2 {
+            let t = latents.len() - 2;
+            last_surprise = step_jepa_online(
+                &mut w,
+                &latents[t],
+                &latents[t + 1],
+                true,
+                &mut pred_sum,
+                &mut pred_sq_sum,
+                &mut n_preds,
+            );
         }
     }
 
@@ -399,5 +403,21 @@ mod tests {
         let flat: Vec<Bar> = (0..20).map(|i| bar(100 + i * 60, 107.15, 107.16, 107.14, 107.15, 0.0)).collect();
         let mask = evaluate_jepa_causal_mask(&flat);
         assert!(mask.iter().skip(6).all(|&allowed| !allowed), "Expected flat/zero-volume bars to be vetoed");
+    }
+
+    #[test]
+    fn jepa_causal_mask_is_prefix_stable_for_both_directions() {
+        let bars: Vec<Bar> = (0..40)
+            .map(|i| {
+                let close = 100.0 + (i as f64 * 0.17).sin() * 2.0 + i as f64 * 0.03;
+                bar(100 + i * 60, close - 0.2, close + 0.8, close - 0.7, close, 1_000.0 + i as f64)
+            })
+            .collect();
+        let prefix_len = 24;
+        for short in [false, true] {
+            let prefix = evaluate_jepa_causal_mask_for_direction(&bars[..prefix_len], short);
+            let full = evaluate_jepa_causal_mask_for_direction(&bars, short);
+            assert_eq!(prefix, full[..prefix_len], "JEPA mask changed historical {short} decisions");
+        }
     }
 }

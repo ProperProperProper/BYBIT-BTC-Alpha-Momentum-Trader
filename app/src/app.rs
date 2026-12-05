@@ -297,9 +297,7 @@ impl PaneKind {
                 show_congress: c.show_congress,
                 magnet: c.magnet,
             },
-            PaneKind::Feed { filter } => {
-                PaneSettings::Feed((*filter != FeedFilter::default()).then(|| (*filter).into()))
-            }
+            PaneKind::Feed { filter } => PaneSettings::Feed((*filter != FeedFilter).then(|| (*filter).into())),
             PaneKind::Ticker { symbol, .. } => PaneSettings::Ticker(symbol.clone()),
             PaneKind::Profile { query, .. } => PaneSettings::Profile(query.clone()),
             PaneKind::Politicians => PaneSettings::Politicians,
@@ -937,7 +935,7 @@ impl TerminalApp {
             Function::Draw(t) => self.with_chart(|c, _| c.start_tool(t)),
             Function::ClearDrawings => self.with_chart(|c, _| c.drawings.clear()),
             Function::Magnet => self.with_chart(|c, _| c.magnet = !c.magnet),
-            Function::Congress => self.open_panel(PaneKind::Feed { filter: FeedFilter::default() }),
+            Function::Congress => self.open_panel(PaneKind::Feed { filter: FeedFilter }),
             Function::Politician(q) if q.trim().is_empty() => self.open_panel(PaneKind::Politicians),
             Function::Politician(q) => self.open_panel(PaneKind::Profile { query: q, loading: true }),
             Function::Track(q) => self.worker.send(Request::Track { query: q, on: true }),

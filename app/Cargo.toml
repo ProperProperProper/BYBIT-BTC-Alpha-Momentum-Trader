@@ -36,9 +36,6 @@ egui = { version = "0.36", default-features = false }
 eframe = { version = "0.36", default-features = false, features = ["wgpu_no_default_features", "wayland", "x11"] }
 tr-macos.workspace = true
 web-time = "1"
-# The Deposit window's QR code (no image dependencies).
-qrcode = { version = "0.14", default-features = false }
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { version = "0.36", default-features = false, features = ["wgpu", "default_fonts"] }
 tokio.workspace = true

@@ -756,7 +756,7 @@ impl TerminalApp {
                     tr_core::Timeframe::H1,
                 )))
             }
-            "CONG" | "FEED" | "CONGRESS" => PaneKind::Feed { filter: FeedFilter::default() },
+            "CONG" | "FEED" | "CONGRESS" => PaneKind::Feed { filter: FeedFilter },
             "POL" | "POLITICIANS" => PaneKind::Politicians,
             "ALRT" | "ALERTS" => PaneKind::Alerts,
             "SECF" | "SEARCH" => PaneKind::Search { query: words[1..].join(" ") },

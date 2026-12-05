@@ -7,8 +7,8 @@ default-members = ["app"]
 version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/ProperProperProper/US-QFEX-Alpha-Momentum-Trader"
-keywords = ["algorithmic-trading", "quantitative-finance", "qfex", "us-equities", "trading-bot"]
+repository = "https://github.com/ProperProperProper/BYBIT-BTC-Alpha-Momentum-Trader"
+keywords = ["algorithmic-trading", "quantitative-finance", "bybit", "bitcoin", "trading-bot"]
 categories = ["finance", "gui", "science"]
 
 [workspace.dependencies]
@@ -20,12 +20,10 @@ tr-macos = { path = "crates/macos" }
 tr-proto = { path = "crates/proto" }
 tr-strategy = { path = "crates/strategy" }
 anyhow = "1"
-thiserror = "2"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
-regex = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "cookies", "json", "gzip", "form", "query"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
