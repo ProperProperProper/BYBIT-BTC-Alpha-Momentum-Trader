@@ -1210,9 +1210,12 @@ impl PaperTradingBot {
         let mut best_by_sym: HashMap<String, (StrategyParams, BacktestResult)> = HashMap::new();
         for sym in &universe {
             let mut bars_1m = self.candle_history.get(sym).cloned().unwrap_or_default();
-            if bars_1m.is_empty()
-                && let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-                && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
+            // SQLite is authoritative for research. The in-memory feed may only
+            // contain a short recent slice, which would silently skip the higher
+            // intervals in the required 1m..60m sweep.
+            if let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+                && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 10_000)
+                && !db_bars.is_empty()
             {
                 bars_1m = db_bars;
             }
