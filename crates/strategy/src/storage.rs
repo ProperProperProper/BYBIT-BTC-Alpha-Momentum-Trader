@@ -81,6 +81,12 @@ pub fn record_optimizer_direction_run(
 /// Durable audit record for every qualified interval winner and ranked candidate
 /// supplied by an optimization cycle. Results are append-only for later analysis.
 pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, rank: usize, source: &str) -> Result<()> {
+    // A winner must have a completed trade and satisfy the same promotion gate
+    // used by the optimizer. This is the final persistence boundary, so stale
+    // callers cannot label zero-trade or unqualified results as winners.
+    if !crate::optimizer::is_promotion_eligible(res) {
+        return Ok(());
+    }
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO winning_strategies(symbol,interval,direction,rank,source,params_json,result_json,created_at)

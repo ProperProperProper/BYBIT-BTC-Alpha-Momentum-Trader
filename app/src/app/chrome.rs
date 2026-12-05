@@ -642,7 +642,7 @@ impl TerminalApp {
             // after restart and layout reload.
             ui.add_space(10.0);
             ui.label(
-                RichText::new(format!("▾ Backtest Results & Winning Strats ({})", self.watchlist.len()))
+                RichText::new("▾ Backtest Results & Winning Strats (BTCUSDT)".to_string())
                     .font(ui_font(11.0))
                     .color(muted()),
             );
@@ -651,12 +651,16 @@ impl TerminalApp {
             if bt_open {
                 for key in &self.watchlist {
                 let sec = tr_data::security(key);
-                let (interval, return_pct, win_rate, pf, trades, cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
-                if trades == 0 {
-                    continue;
-                }
-                let direction = tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &sec.ticker)
-                    .ok()
+                let (stats_interval, return_pct, win_rate, pf, trades, cum_pnl) =
+                    tr_strategy::symbol_promoted_stats(&sec.ticker);
+                let active_strategy = tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &sec.ticker).ok();
+                let interval = if trades > 0 {
+                    stats_interval
+                } else {
+                    active_strategy.as_ref().map(|cfg| cfg.interval).unwrap_or(1)
+                };
+                let direction = active_strategy
+                    .as_ref()
                     .map(|cfg| match cfg.params.direction {
                         tr_strategy::TradeDirection::Long => "LONG",
                         tr_strategy::TradeDirection::Short => "SHORT",
@@ -717,7 +721,11 @@ impl TerminalApp {
                 pt.text(pos2(r.right() - 6.0, r.top() + 6.0), Align2::RIGHT_TOP, ret_str, mono(10.5), pnl_col);
 
                 // Bottom Line: Stats on left, Cumulative PnL on right if wider
-                let sub_left = format!("Win: {:.0}% · PF: {:.2} · {} trades", win_rate, pf, trades);
+                let sub_left = if trades > 0 {
+                    format!("Win: {:.0}% · PF: {:.2} · {} trades", win_rate, pf, trades)
+                } else {
+                    "No promoted result yet · testing in progress".to_string()
+                };
                 pt.text(pos2(r.left() + 6.0, r.bottom() - 6.0), Align2::LEFT_BOTTOM, sub_left, ui_font(9.5), theme::muted());
 
                 if r.width() >= 270.0 {
