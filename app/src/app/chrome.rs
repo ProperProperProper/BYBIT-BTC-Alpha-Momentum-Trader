@@ -693,7 +693,7 @@ impl TerminalApp {
                 let sub_left = if trades > 0 {
                     format!("Win: {:.0}% · PF: {:.2} · {} trades", win_rate, pf, trades)
                 } else {
-                    "No promoted result yet · testing in progress".to_string()
+                    "No promoted unified pair yet · awaiting eligible result".to_string()
                 };
                 pt.text(pos2(r.left() + 6.0, r.bottom() - 6.0), Align2::LEFT_BOTTOM, sub_left, ui_font(9.5), theme::muted());
 
