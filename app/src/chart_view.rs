@@ -2070,11 +2070,8 @@ mod tests {
         assert_eq!(interval_to_timeframe(6), Timeframe::M6);
         assert_eq!(interval_to_timeframe(8), Timeframe::M8);
         assert_eq!(interval_to_timeframe(9), Timeframe::M9);
-        assert_eq!(interval_to_timeframe(15), Timeframe::M15);
-        assert_eq!(interval_to_timeframe(19), Timeframe::M19);
-        assert_eq!(interval_to_timeframe(29), Timeframe::M29);
-        assert_eq!(interval_to_timeframe(44), Timeframe::M44);
-        assert_eq!(interval_to_timeframe(59), Timeframe::M59);
-        assert_eq!(interval_to_timeframe(60), Timeframe::H1);
+        assert_eq!(interval_to_timeframe(14), Timeframe::M14);
+        assert_eq!(interval_to_timeframe(15), Timeframe::M14, "legacy intervals clamp to the paper cap");
+        assert_eq!(interval_to_timeframe(60), Timeframe::M14, "legacy hourly intervals clamp to the paper cap");
     }
 }

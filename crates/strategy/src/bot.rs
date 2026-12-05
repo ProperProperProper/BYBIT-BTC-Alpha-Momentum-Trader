@@ -749,7 +749,7 @@ impl PaperTradingBot {
 
             // Recompute the longest-interval JEPA forecast so regime bias reflects its structure cleanly.
             let interval_candidates;
-            let candidates = if iv == 60 {
+            let candidates = if iv == 14 {
                 let cut = iv_wf_bounds
                     .first()
                     .copied()
@@ -1388,8 +1388,8 @@ impl PaperTradingBot {
         for sym in &universe {
             let mut bars_1m = self.candle_history.get(sym).cloned().unwrap_or_default();
             // SQLite is authoritative for research. The in-memory feed may only
-            // contain a short recent slice, which would silently skip the higher
-            // intervals in the required 1m..60m sweep.
+            // contain a short recent slice, which would silently skip the selected
+            // interval in the required 1m..14m sweep.
             if let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
                 && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 10_000)
                 && !db_bars.is_empty()
@@ -1681,7 +1681,7 @@ impl PaperTradingBot {
             } else if let Ok(s) = load_symbol_strategy(&self.config_root, &sym) {
                 (normalize_strategy_interval(s.interval), s.params)
             } else {
-                (44, StrategyParams::default())
+                (14, StrategyParams::default())
             };
             // BTCUSDT trades continuously. Keep the persisted optimizer-selected interval
             // active across the full 24x7 paper-trading loop; equity-market session clocks
@@ -1692,7 +1692,7 @@ impl PaperTradingBot {
             // Live signals must have enough persisted 1m history for the
             // selected aggregate interval and grid lookback. A fresh process
             // otherwise sees only the REST tail and silently cannot produce
-            // signals for longer intervals (especially 60m).
+            // signals for the selected interval.
             let required_1m_bars =
                 strat_interval.saturating_mul(strat_params.grid_lookback.max(2).saturating_add(2)).max(1_000);
             // Bybit caps each kline response at 1,000 rows. The client
@@ -2684,7 +2684,7 @@ mod tests {
 
         let cache_path = temp_dir.join("bybit-btc-trader").join("bars.sqlite3");
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let initial = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M44, 10).unwrap();
+        let initial = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M14, 10).unwrap();
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].close, 102.0);
         drop(cache);
@@ -2692,17 +2692,17 @@ mod tests {
         let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, vec![minute(180, 103.0)]);
         bot.persist_all_intervals(tr_data::BYBIT_SYMBOL, &accumulated, Some(32));
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let updated = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M44, 10).unwrap();
+        let updated = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M14, 10).unwrap();
         assert_eq!(updated.len(), 1, "the forming bucket must update in place");
         assert_eq!(updated[0].close, 103.0);
         drop(cache);
 
-        let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, vec![minute(44 * 60, 104.0)]);
+        let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, vec![minute(14 * 60, 104.0)]);
         bot.persist_all_intervals(tr_data::BYBIT_SYMBOL, &accumulated, Some(32));
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let advanced = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M44, 10).unwrap();
+        let advanced = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M14, 10).unwrap();
         assert_eq!(advanced.len(), 2, "a new aggregate bucket must insert a new row");
-        assert_eq!(advanced[1].ts, 44 * 60);
+        assert_eq!(advanced[1].ts, 14 * 60);
         assert_eq!(advanced[1].close, 104.0);
         for interval in STRATEGY_INTERVALS {
             assert!(!cache.load(tr_data::BYBIT_SYMBOL, strategy_timeframe(interval), 10).unwrap().is_empty());

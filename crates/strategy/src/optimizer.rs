@@ -63,11 +63,10 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     aggregated
 }
 
-/// The full research/live strategy timeframes, all aggregated from canonical 1-minute candles.
-pub const STRATEGY_INTERVALS: [usize; 60] = [
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
-];
+/// The complete research/live strategy timeframe set, all aggregated from
+/// canonical 1-minute candles. Testing and paper execution are capped at 14
+/// minutes so the strategy remains reactive to fast BTCUSDT moves.
+pub const STRATEGY_INTERVALS: [usize; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
 /// Returns the full allowed optimization/live interval set for the BTCUSDT perpetual.
 pub fn active_intervals_for_ts(ts: i64) -> &'static [usize] {
@@ -84,18 +83,15 @@ pub fn normalize_strategy_interval(interval: usize) -> usize {
         .unwrap_or(STRATEGY_INTERVALS[0])
 }
 
-/// Formats a strategy interval for display (`60` -> `"1h"`, otherwise `"Nm"`).
+/// Formats a strategy interval for display (`N` -> `"Nm"`).
 pub fn format_interval_label(interval: usize) -> String {
     let iv = normalize_strategy_interval(interval);
-    if iv == 60 { "1h".to_string() } else { format!("{iv}m") }
+    format!("{iv}m")
 }
 
 /// Maps a supported strategy interval to its persisted/chart timeframe key.
 pub fn strategy_timeframe(interval: usize) -> Timeframe {
     let normalized = normalize_strategy_interval(interval);
-    if normalized == 60 {
-        return Timeframe::H1;
-    }
     Timeframe::ALL.iter().copied().find(|tf| tf.minutes() as usize == normalized).unwrap_or(Timeframe::M1)
 }
 

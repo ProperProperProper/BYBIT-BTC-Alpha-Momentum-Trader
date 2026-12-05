@@ -45,9 +45,9 @@
 - **48-Hour Rolling Window:** Backtesting and optimization must **only** use real `BTCUSDT` market data from the **past 48 hours** (`now_ts - 48 * 3_600` / trailing `2,880` `1m` bars).
 - **No Older History in Optimization:** Never include candles older than 48 hours in parameter sweeps, walk-forward folds, or promotion scoring.
 
-## 8. Interval & Local Candle Storage Hard Rule (`1m` to `1h` from Bybit)
-- **Full `1m..1h` Interval Sweep:** Backtesting and optimization must test **all intervals from `1m` to `1h`** (`1..=60` minutes; e.g. `1m, 2m, 3m, 4m, 5m, 6m, 7m, 8m, 9m, 14m, 19m, 29m, 44m, 59m, 1h` or every minute interval `1m..=60m` as configured).
-- **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 48 hours and **store them locally** in `bars.sqlite3` so all `1m..1h` aggregation, backtesting, and optimization run against locally persisted Bybit data.
+## 8. Interval & Local Candle Storage Hard Rule (`1m` to `14m` from Bybit)
+- **Full `1m..14m` Interval Sweep:** Backtesting, optimization, and paper execution must use every minute interval from `1m` through `14m` only.
+- **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 48 hours and **store them locally** in `bars.sqlite3` so all `1m..14m` aggregation, backtesting, and optimization run against locally persisted Bybit data.
 
 ## 9. JEPA & AI Final Decision Hard Rule (Always On Across All Modes)
 - **Always Active & Working:** Self-supervised **JEPA** (`jepa.rs`) and the **AI multi-agent final decision** (`trading_agents.rs`) must always be enabled, wired, and verified across:
@@ -58,7 +58,7 @@
 
 ## 9.1 Continuous Operation & Adaptive Interval Rule
 - **24x7 Operation:** The paper-trading bot runs continuously across the 24-hour crypto market, with reconnect and restart recovery.
-- **Best-Interval Selection:** The active interval must be selected from the configured `1m..=60m` sweep using the combined evidence of the backtester, optimizer, and JEPA. The selected interval and its evidence must be persisted in SQLite.
+- **Best-Interval Selection:** The active interval must be selected from the configured `1m..=14m` sweep using the combined evidence of the backtester, optimizer, and JEPA. The selected interval and its evidence must be persisted in SQLite.
 - **Safe Promotion:** Re-evaluate the best interval on the rolling 48-hour window, but do not replace an active strategy while a position is open. A failed or incomplete evaluation leaves the last persisted valid interval active.
 
 ## 10. Clean-Slate Hard Rule (Purge Legacy QFEX Params & DB Data)

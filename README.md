@@ -31,7 +31,7 @@ The unattended paper runner starts with the app and continues independently of t
 
 ## Data and persistence
 
-The canonical market series is persisted Bybit 1m BTCUSDT data. Intervals from 1m through 60m are deterministic local resamples and use Bybit-compliant native intervals where available.
+The canonical market series is persisted Bybit 1m BTCUSDT data. Testing and paper execution use only 1m through 14m deterministic local resamples.
 
 Live WebSocket events are persisted before they can drive decisions. REST is used for initial history, reconnect recovery, and read-only account snapshots. Sample or synthetic market data is not permitted in the BTC runtime.
 
