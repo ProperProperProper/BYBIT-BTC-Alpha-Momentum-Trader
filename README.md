@@ -2,7 +2,7 @@
 
 Rust/macOS desktop terminal and research engine for BTCUSDT USDT-margined linear perpetuals on Bybit.
 
-The local paper engine is the sole strategy authority. When the configured Bybit credentials are available, each approved paper entry/exit is mirrored to the BTCUSDT linear perpetual account with the same side and quantity; no independent live strategy or manual live order path is enabled.
+The local paper engine is the sole strategy authority. When the configured Bybit credentials are available, each approved paper entry/exit is mirrored to the BTCUSDT linear perpetual account with the same side and quantity; the live order must reconcile to a complete fill before the paper transition is committed. No independent live strategy or manual live order path is enabled.
 
 ## Operating rules
 

@@ -448,10 +448,31 @@ impl PaperTradingBot {
         if !self.bybit.has_read_credentials() {
             anyhow::bail!("live mirror requires Bybit API credentials in the project Keychain");
         }
+        let live_position = self.bybit.live_btc_position().await?;
+        if reduce_only {
+            let Some((live_is_long, live_qty)) = live_position else {
+                anyhow::bail!("live exit blocked: Bybit has no BTCUSDT position to reduce");
+            };
+            let expected_is_long = !is_buy;
+            if live_is_long != expected_is_long || live_qty + 1e-9 < qty {
+                anyhow::bail!(
+                    "live exit blocked: account position mismatch (side={}, qty={:.3}, expected_side={}, qty={:.3})",
+                    if live_is_long { "LONG" } else { "SHORT" },
+                    live_qty,
+                    if expected_is_long { "LONG" } else { "SHORT" },
+                    qty
+                );
+            }
+        } else if live_position.is_some() {
+            anyhow::bail!("live entry blocked: Bybit already has a BTCUSDT position");
+        }
         let order_link_id = format!("BTCMIRROR-{}-{}", link_prefix, chrono::Utc::now().timestamp_millis());
         let response =
             self.bybit.place_live_mirror_order(is_buy, qty, price, reduce_only, emergency, &order_link_id).await?;
-        let order_id = response["result"]["orderId"].as_str().unwrap_or("unknown");
+        let order_id = response["result"]["orderId"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Bybit accepted mirror request without an order ID"))?;
         if let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")) {
             let _ = cache.store_market_event(
                 "live_order",

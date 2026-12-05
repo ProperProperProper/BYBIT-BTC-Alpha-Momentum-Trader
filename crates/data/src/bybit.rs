@@ -175,6 +175,32 @@ impl BybitClient {
         Ok(response)
     }
 
+    /// Returns the current authenticated BTCUSDT one-way position as
+    /// `(is_long, quantity)`. This is a safety reconciliation check before a
+    /// paper signal is mirrored; it never makes a trading decision.
+    pub async fn live_btc_position(&self) -> Result<Option<(bool, f64)>> {
+        let response = self.fetch_readonly_positions().await?;
+        let Some(rows) = response["result"]["list"].as_array() else {
+            bail!("Bybit position response did not contain a linear position list");
+        };
+        for row in rows {
+            if row["symbol"].as_str() != Some(BYBIT_SYMBOL) {
+                continue;
+            }
+            let size = row["size"].as_str().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            if size > 0.0 {
+                let is_long = match row["side"].as_str() {
+                    Some("Buy") => true,
+                    Some("Sell") => false,
+                    Some(other) => bail!("unexpected BTCUSDT position side: {other}"),
+                    None => bail!("BTCUSDT position side missing"),
+                };
+                return Ok(Some((is_long, size)));
+            }
+        }
+        Ok(None)
+    }
+
     async fn authenticated_post(&self, path: &str, body: Value) -> Result<Value> {
         let creds = self
             .creds
@@ -206,6 +232,84 @@ impl BybitClient {
             );
         }
         Ok(response)
+    }
+
+    async fn fetch_order_status_endpoint(&self, endpoint: &str, query: &str) -> Result<Value> {
+        let creds = self
+            .creds
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
+        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        let response = self
+            .http
+            .get(format!("{}{endpoint}?{query}", self.base))
+            .header("X-BAPI-API-KEY", &creds.api_key)
+            .header("X-BAPI-SIGN", sign_read_request(creds, timestamp, query))
+            .header("X-BAPI-SIGN-TYPE", "2")
+            .header("X-BAPI-TIMESTAMP", timestamp.to_string())
+            .header("X-BAPI-RECV-WINDOW", RECV_WINDOW_MS.to_string())
+            .send()
+            .await
+            .context("Bybit live order status request failed")?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        Ok(response)
+    }
+
+    async fn fetch_live_order_status(&self, order_id: &str) -> Result<Option<(String, f64)>> {
+        let query = format!("category={BYBIT_CATEGORY}&symbol={BYBIT_SYMBOL}&orderId={order_id}");
+        let response = self.fetch_order_status_endpoint("/v5/order/realtime", &query).await?;
+        if response["retCode"].as_i64() != Some(0) {
+            bail!("Bybit order status rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+        }
+        let list = response["result"]["list"].as_array().cloned().unwrap_or_default();
+        let rows = if list.is_empty() {
+            let history = self.fetch_order_status_endpoint("/v5/order/history", &query).await?;
+            if history["retCode"].as_i64() != Some(0) {
+                bail!("Bybit order history rejected: {}", history["retMsg"].as_str().unwrap_or("unknown error"));
+            }
+            history["result"]["list"].as_array().cloned().unwrap_or_default()
+        } else {
+            list
+        };
+        Ok(rows.first().map(|row| {
+            (
+                row["orderStatus"].as_str().unwrap_or("Unknown").to_string(),
+                row["cumExecQty"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            )
+        }))
+    }
+
+    async fn cancel_live_order(&self, order_id: &str) -> Result<()> {
+        self.authenticated_post(
+            "/v5/order/cancel",
+            serde_json::json!({"category": BYBIT_CATEGORY, "symbol": BYBIT_SYMBOL, "orderId": order_id}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn wait_for_live_order_fill(&self, order_id: &str, qty: f64) -> Result<()> {
+        for _ in 0..10 {
+            if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await? {
+                if status == "Filled" && filled_qty + 1e-9 >= qty {
+                    return Ok(());
+                }
+                if matches!(status.as_str(), "Cancelled" | "Rejected" | "Deactivated") {
+                    bail!("Bybit mirror order {order_id} ended with status {status}");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = self.cancel_live_order(order_id).await;
+        if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await?
+            && status == "Filled"
+            && filled_qty + 1e-9 >= qty
+        {
+            return Ok(());
+        }
+        bail!("Bybit mirror order {order_id} did not fill within the bounded wait window")
     }
 
     async fn enforce_isolated_9x(&self) -> Result<()> {
@@ -276,7 +380,13 @@ impl BybitClient {
             body["price"] = Value::String(format!("{price:.1}"));
             body["timeInForce"] = Value::String("PostOnly".into());
         }
-        self.authenticated_post("/v5/order/create", body).await
+        let response = self.authenticated_post("/v5/order/create", body).await?;
+        let order_id = response["result"]["orderId"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Bybit accepted mirror request without an order ID"))?;
+        self.wait_for_live_order_fill(order_id, qty).await?;
+        Ok(response)
     }
 
     /// Fetches Bybit v5 linear 1m klines. The API returns newest first; this returns ascending bars.
