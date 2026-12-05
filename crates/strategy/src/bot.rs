@@ -209,6 +209,9 @@ pub struct PaperTradingBot {
 
 impl PaperTradingBot {
     const MAX_RECENT_ALERTS: usize = 500;
+    /// Keep live paper sizing aligned with the 95% allocation used by every
+    /// backtest/optimization run, leaving a cash buffer for fees and recovery.
+    const PAPER_ALLOCATION: f64 = 0.95;
     pub const MAX_WATCHLIST_SYMBOLS: usize = 40;
 
     pub fn new(config_root: PathBuf) -> Self {
@@ -1887,7 +1890,7 @@ impl PaperTradingBot {
                     } else {
                         current_price
                     };
-                    let available_cash = self.paper_balance.max(0.0);
+                    let available_cash = (self.paper_balance.max(0.0) * Self::PAPER_ALLOCATION).max(0.0);
                     let leverage = tr_data::ISOLATED_LEVERAGE as f64;
                     let unit_cost = entry_price / leverage + tr_data::calculate_bybit_execution_fee(entry_price, true);
                     // Bybit BTCUSDT quantity step is 0.001.
