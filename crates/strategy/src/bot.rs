@@ -27,6 +27,8 @@ use tr_core::{Bar, Timeframe};
 struct OptimizationRuntime {
     inflight: AtomicBool,
     completed: AtomicU64,
+    /// Unix timestamp of the last completed cycle, shared with the worker clone.
+    completed_at_ts: AtomicU64,
 }
 
 fn best_in_sample_candidate(
@@ -1580,9 +1582,12 @@ impl PaperTradingBot {
     /// paper tick so quote-driven entries/exits remain responsive.
     pub fn start_backtest_scheduler(&mut self, force: bool) {
         let now_ts = chrono::Utc::now().timestamp();
+        let shared_completed_at = self.optimization_runtime.completed_at_ts.load(Ordering::Acquire);
+        let last_completed_ts = self.last_backtest_completed_ts.unwrap_or_default().max(shared_completed_at as i64);
         let due = force
             || self.pending_full_universe_test
-            || self.last_backtest_completed_ts.is_none_or(|ts| now_ts - ts >= 900)
+            || (self.last_backtest_completed_ts.is_none() && shared_completed_at == 0)
+            || now_ts - last_completed_ts >= 900
             || self.last_session_open.is_some_and(|open| !open);
         if !due
             || self
@@ -1605,7 +1610,6 @@ impl PaperTradingBot {
             research_bot.pending_full_universe_test = true;
         }
         let runtime = Arc::clone(&self.optimization_runtime);
-        self.last_backtest_completed_ts = Some(now_ts);
         self.pending_full_universe_test = false;
         let _ = std::thread::Builder::new().name("bybit-btc-research".into()).spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -1619,6 +1623,7 @@ impl PaperTradingBot {
             if let Err(e) = rt.block_on(research_bot.run_backtest_scheduler(force)) {
                 tracing::warn!("BTC background research cycle failed: {e:#}");
             }
+            runtime.completed_at_ts.store(chrono::Utc::now().timestamp() as u64, Ordering::Release);
             runtime.inflight.store(false, Ordering::Release);
             runtime.completed.fetch_add(1, Ordering::AcqRel);
         });
@@ -1634,6 +1639,11 @@ impl PaperTradingBot {
         let completed = self.optimization_runtime.completed.load(Ordering::Acquire);
         if completed != self.last_seen_optimization {
             self.last_seen_optimization = completed;
+            let completed_at = self.optimization_runtime.completed_at_ts.load(Ordering::Acquire);
+            if completed_at > 0 {
+                self.last_backtest_completed_ts = Some(completed_at as i64);
+                let _ = self.persist_state();
+            }
             // Research writes promoted strategy config durably. Apply it only
             // while flat so an open paper position keeps its entry snapshot.
             if !self.has_any_open_position() {

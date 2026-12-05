@@ -100,6 +100,9 @@ impl PaperTradingRunner {
         let (cmd_tx, mut cmd_rx): (UnboundedSender<BotCommand>, UnboundedReceiver<BotCommand>) = unbounded_channel();
 
         let mut bot = PaperTradingBot::new(config_root);
+        // The BTC paper engine is unattended by design. A prior UI pause must
+        // not leave the process silently idle after an application restart.
+        bot.start();
         if let Err(e) = bot.persist_state() {
             tracing::error!("Failed to initialize persistent paper state: {e:#}");
         }
