@@ -1,0 +1,452 @@
+//! Bybit v5 market-data client for the single supported BTCUSDT perpetual.
+//! This module deliberately exposes market data only. Order placement is not implemented.
+
+use crate::BarCache;
+use anyhow::{Context, Result, bail};
+use futures::{SinkExt, StreamExt};
+use hmac::{Hmac, Mac};
+use reqwest::Client;
+use serde_json::Value;
+use sha2::Sha256;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::RwLock;
+use tokio::sync::mpsc;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tr_core::Bar;
+
+pub const BYBIT_SYMBOL: &str = "BTCUSDT";
+/// Bybit v5 native linear kline intervals. Non-native strategy intervals are
+/// created locally from the persisted 1m feed and are never sent to Bybit.
+pub const BYBIT_NATIVE_KLINE_INTERVALS_MINUTES: &[usize] = &[1, 3, 5, 15, 30, 60];
+pub const BYBIT_CATEGORY: &str = "linear";
+pub const BYBIT_API_BASE: &str = "https://api.bybit.com";
+pub const PAPER_ONLY: bool = true;
+pub const ISOLATED_LEVERAGE: u8 = 9;
+pub const MAX_CONCURRENT_POSITIONS: usize = 1;
+pub const MAKER_FEE_RATE: f64 = 0.0002;
+pub const TAKER_FEE_RATE: f64 = 0.00055;
+pub const BYBIT_PUBLIC_WS: &str = "wss://stream.bybit.com/v5/public/linear";
+pub const RECV_WINDOW_MS: u64 = 5_000;
+pub const FIVE_DAYS_SECONDS: i64 = 5 * 86_400;
+pub const FIVE_DAYS_ONE_MINUTE_BARS: usize = 7_200;
+
+pub fn calculate_bybit_execution_fee(notional: f64, is_maker: bool) -> f64 {
+    notional.max(0.0) * if is_maker { MAKER_FEE_RATE } else { TAKER_FEE_RATE }
+}
+
+#[derive(Clone)]
+pub struct BybitCredentials {
+    pub api_key: String,
+    pub api_secret: String,
+}
+
+impl std::fmt::Debug for BybitCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BybitCredentials").field("api_key", &"[REDACTED]").field("api_secret", &"[REDACTED]").finish()
+    }
+}
+
+impl BybitCredentials {
+    pub fn from_keychain_or_env() -> Option<Self> {
+        let key = std::env::var("BYBIT_API_KEY")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| keychain_value("BYBIT_API_KEY"))?;
+        let secret = std::env::var("BYBIT_API_SECRET")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| keychain_value("BYBIT_API_SECRET"))?;
+        Some(Self { api_key: key.trim().into(), api_secret: secret.trim().into() })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_value(account: &str) -> Option<String> {
+    // Prefer the named project entry so stale legacy service entries cannot
+    // override the credentials explicitly configured for this bot.
+    vec![vec!["-a", account, "-s", "Bybit BTC Alpha Momentum Trader"], vec!["-s", account]].into_iter().find_map(
+        |selector| {
+            let mut args = vec!["find-generic-password"];
+            args.extend(selector);
+            args.push("-w");
+            std::process::Command::new("security")
+                .args(args)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        },
+    )
+}
+#[cfg(not(target_os = "macos"))]
+fn keychain_value(_account: &str) -> Option<String> {
+    None
+}
+
+pub fn validate_symbol(symbol: &str) -> Result<()> {
+    if symbol.eq_ignore_ascii_case(BYBIT_SYMBOL) { Ok(()) } else { bail!("only BTCUSDT linear perpetual is supported") }
+}
+
+/// Bybit v5 HMAC authentication, matching the official pybit reference:
+/// `timestamp + api_key + recv_window + query_or_body`, hex encoded.
+pub fn sign_read_request(credentials: &BybitCredentials, timestamp_ms: u64, payload: &str) -> String {
+    let message = format!("{timestamp_ms}{}{RECV_WINDOW_MS}{payload}", credentials.api_key);
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(credentials.api_secret.as_bytes()).expect("HMAC accepts any key length");
+    mac.update(message.as_bytes());
+    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct BybitClient {
+    http: Client,
+    base: String,
+    creds: Option<BybitCredentials>,
+    latest_bbo: Arc<RwLock<Option<(i64, f64, f64)>>>,
+}
+
+#[derive(Debug, Clone)]
+pub enum BybitWsEvent {
+    Kline(Bar),
+    Bbo { bid: f64, ask: f64, ts: i64, funding: Option<f64> },
+    Funding { rate: f64, ts: i64 },
+}
+
+impl Default for BybitClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BybitClient {
+    pub fn new() -> Self {
+        let base = std::env::var("BYBIT_API_BASE").unwrap_or_else(|_| BYBIT_API_BASE.into());
+        Self {
+            http: Client::builder()
+                .timeout(Duration::from_secs(15))
+                .user_agent("Bybit-BTC-Alpha-Momentum-Trader/0.1")
+                .build()
+                .unwrap_or_else(|_| Client::new()),
+            base: base.trim_end_matches('/').into(),
+            creds: BybitCredentials::from_keychain_or_env(),
+            latest_bbo: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    pub fn has_read_credentials(&self) -> bool {
+        self.creds.is_some()
+    }
+
+    pub async fn best_bid_ask(&self) -> Option<(f64, f64)> {
+        let (_, bid, ask) = (*self.latest_bbo.read().await)?;
+        (bid > 0.0 && ask >= bid).then_some((bid, ask))
+    }
+
+    /// Authenticated account read only. There is intentionally no authenticated order method
+    /// in this client.
+    pub async fn fetch_readonly_positions(&self) -> Result<Value> {
+        let creds = self
+            .creds
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
+        let query = "category=linear&symbol=BTCUSDT";
+        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        let response = self
+            .http
+            .get(format!("{}/v5/position/list?{}", self.base, query))
+            .header("X-BAPI-API-KEY", &creds.api_key)
+            .header("X-BAPI-SIGN", sign_read_request(creds, timestamp, query))
+            .header("X-BAPI-SIGN-TYPE", "2")
+            .header("X-BAPI-TIMESTAMP", timestamp.to_string())
+            .header("X-BAPI-RECV-WINDOW", RECV_WINDOW_MS.to_string())
+            .send()
+            .await
+            .context("Bybit authenticated position read failed")?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        if response["retCode"].as_i64() != Some(0) {
+            bail!("Bybit position read rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+        }
+        Ok(response)
+    }
+
+    /// Fetches Bybit v5 linear 1m klines. The API returns newest first; this returns ascending bars.
+    /// All other strategy intervals are local resamples of this compliant native feed.
+    pub async fn fetch_1m_candles(&self, symbol: &str, start_ms: i64, end_ms: i64, limit: usize) -> Result<Vec<Bar>> {
+        validate_symbol(symbol)?;
+        let limit = limit.min(1000);
+        let v: Value = self
+            .http
+            .get(format!("{}/v5/market/kline", self.base))
+            .query(&[
+                ("category", BYBIT_CATEGORY),
+                ("symbol", BYBIT_SYMBOL),
+                ("interval", "1"),
+                ("start", &start_ms.to_string()),
+                ("end", &end_ms.to_string()),
+                ("limit", &limit.to_string()),
+            ])
+            .send()
+            .await
+            .context("Bybit kline request failed")?
+            .error_for_status()
+            .context("Bybit kline HTTP error")?
+            .json()
+            .await
+            .context("invalid Bybit kline response")?;
+        if v["retCode"].as_i64() != Some(0) {
+            bail!("Bybit kline rejected request: {}", v["retMsg"].as_str().unwrap_or("unknown error"));
+        }
+        let mut bars = v["result"]["list"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .filter_map(|r| {
+                Some(Bar::new(
+                    r.get(0)?.as_str()?.parse::<i64>().ok()? / 1000,
+                    r.get(1)?.as_str()?.parse().ok()?,
+                    r.get(2)?.as_str()?.parse().ok()?,
+                    r.get(3)?.as_str()?.parse().ok()?,
+                    r.get(4)?.as_str()?.parse().ok()?,
+                    r.get(5)?.as_str()?.parse().ok()?,
+                ))
+            })
+            .collect::<Vec<_>>();
+        bars.retain(|b| b.ts >= start_ms / 1000 && b.ts <= end_ms / 1000);
+        bars.sort_by_key(|b| b.ts);
+        bars.dedup_by_key(|b| b.ts);
+        Ok(bars)
+    }
+
+    pub async fn fetch_trailing_1m_candles(&self) -> Result<Vec<Bar>> {
+        let end = chrono::Utc::now().timestamp();
+        let start = end - FIVE_DAYS_SECONDS;
+        let mut cursor = start;
+        let mut all = Vec::with_capacity(FIVE_DAYS_ONE_MINUTE_BARS);
+        while cursor < end {
+            let page_end = (cursor + 1_000 * 60 - 60).min(end);
+            let page = self.fetch_1m_candles(BYBIT_SYMBOL, cursor * 1000, page_end * 1000, 1_000).await?;
+            if page.is_empty() {
+                break;
+            }
+            cursor = page.last().map(|b| b.ts + 60).unwrap_or(page_end + 60);
+            all.extend(page);
+        }
+        all.sort_by_key(|b| b.ts);
+        all.dedup_by_key(|b| b.ts);
+        all.retain(|b| b.ts >= start && b.ts <= end);
+        Ok(all)
+    }
+
+    pub async fn fetch_last_price(&self) -> Result<f64> {
+        if let Some((ts, bid, ask)) = *self.latest_bbo.read().await
+            && chrono::Utc::now().timestamp_millis() - ts < 30_000
+            && bid > 0.0
+            && ask >= bid
+        {
+            return Ok((bid + ask) / 2.0);
+        }
+        let v: Value = self
+            .http
+            .get(format!("{}/v5/market/tickers", self.base))
+            .query(&[("category", BYBIT_CATEGORY), ("symbol", BYBIT_SYMBOL)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if v["retCode"].as_i64() != Some(0) {
+            bail!("Bybit ticker rejected request");
+        }
+        v["result"]["list"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|x| x["lastPrice"].as_str())
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| anyhow::anyhow!("Bybit BTCUSDT ticker unavailable"))
+    }
+
+    /// Returns the latest BTCUSDT price and Bybit's rolling 24-hour reference price.
+    pub async fn fetch_24h_quote(&self) -> Result<(f64, f64)> {
+        let v: Value = self
+            .http
+            .get(format!("{}/v5/market/tickers", self.base))
+            .query(&[("category", BYBIT_CATEGORY), ("symbol", BYBIT_SYMBOL)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if v["retCode"].as_i64() != Some(0) {
+            bail!("Bybit ticker rejected request");
+        }
+        let row = v["result"]["list"]
+            .as_array()
+            .and_then(|a| a.first())
+            .ok_or_else(|| anyhow::anyhow!("Bybit BTCUSDT ticker unavailable"))?;
+        let parse = |name: &str| {
+            row[name]
+                .as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|p| p.is_finite() && *p > 0.0)
+                .ok_or_else(|| anyhow::anyhow!("Bybit BTCUSDT {name} unavailable"))
+        };
+        Ok((parse("lastPrice")?, parse("prevPrice24h")?))
+    }
+
+    /// WebSocket-first public feed. REST is intentionally not used for the live stream.
+    /// The loop reconnects with bounded backoff and ignores stale/malformed events.
+    pub async fn run_public_websocket(&self, tx: mpsc::Sender<BybitWsEvent>) -> Result<()> {
+        validate_symbol(BYBIT_SYMBOL)?;
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            match connect_async(BYBIT_PUBLIC_WS).await {
+                Ok((mut ws, _)) => {
+                    backoff = Duration::from_secs(1);
+                    ws.send(Message::Text(
+                        serde_json::json!({"op":"subscribe","args":["kline.1.BTCUSDT","tickers.BTCUSDT"]})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await?;
+                    while let Some(message) = ws.next().await {
+                        match message? {
+                            Message::Ping(payload) => {
+                                ws.send(Message::Pong(payload)).await?;
+                            }
+                            Message::Text(text) => {
+                                if text.contains("\"op\":\"ping\"") {
+                                    ws.send(Message::Text(r#"{"op":"pong"}"#.to_string().into())).await?;
+                                    continue;
+                                }
+                                if let Some(event) = parse_public_event(&text) {
+                                    if let BybitWsEvent::Bbo { bid, ask, ts, funding } = event {
+                                        *self.latest_bbo.write().await = Some((ts, bid, ask));
+                                        let event = BybitWsEvent::Bbo { bid, ask, ts, funding };
+                                        if tx.send(event).await.is_err() {
+                                            return Ok(());
+                                        }
+                                    } else if tx.send(event).await.is_err() {
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                            Message::Close(_) => break,
+                            _ => {}
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "Bybit public WebSocket connection failed"),
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(30));
+        }
+    }
+
+    /// Same feed with SQLite persistence before forwarding an event to strategy consumers.
+    pub async fn run_public_websocket_persisted(
+        &self,
+        cache_path: impl AsRef<std::path::Path>,
+        tx: mpsc::Sender<BybitWsEvent>,
+    ) -> Result<()> {
+        let mut cache = BarCache::open(cache_path)?;
+        let mut feed = mpsc::channel(256);
+        let reader = self.clone();
+        tokio::spawn(async move {
+            let _ = reader.run_public_websocket(feed.0).await;
+        });
+        while let Some(event) = feed.1.recv().await {
+            match &event {
+                BybitWsEvent::Kline(bar) => {
+                    cache.store_bybit_btc_1m(&[*bar])?;
+                    cache.store_market_event("kline", bar.ts, &serde_json::to_string(bar)?)?;
+                }
+                BybitWsEvent::Bbo { bid, ask, ts, funding } => {
+                    cache.store_market_event(
+                        "bbo",
+                        *ts / 1000,
+                        &serde_json::json!({"bid": bid, "ask": ask, "ts": ts}).to_string(),
+                    )?;
+                    if let Some(rate) = funding {
+                        cache.store_market_event(
+                            "funding",
+                            *ts / 1000,
+                            &serde_json::json!({"rate": rate, "ts": ts}).to_string(),
+                        )?;
+                    }
+                }
+                BybitWsEvent::Funding { rate, ts } => {
+                    cache.store_market_event(
+                        "funding",
+                        *ts / 1000,
+                        &serde_json::json!({"rate": rate, "ts": ts}).to_string(),
+                    )?;
+                }
+            }
+            if tx.send(event).await.is_err() {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let topic = v["topic"].as_str()?;
+    let data = &v["data"];
+    if topic.starts_with("kline.") {
+        let k = data.as_array()?.first()?;
+        return Some(BybitWsEvent::Kline(Bar::new(
+            k["start"].as_i64()? / 1000,
+            k["open"].as_str()?.parse().ok()?,
+            k["high"].as_str()?.parse().ok()?,
+            k["low"].as_str()?.parse().ok()?,
+            k["close"].as_str()?.parse().ok()?,
+            k["volume"].as_str()?.parse().ok()?,
+        )));
+    }
+    if topic.starts_with("tickers.") {
+        let bid = data["bid1Price"].as_str()?.parse().ok()?;
+        let ask = data["ask1Price"].as_str()?.parse().ok()?;
+        return Some(BybitWsEvent::Bbo {
+            bid,
+            ask,
+            ts: v["ts"].as_str().and_then(|s| s.parse().ok()).unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+            funding: data["fundingRate"].as_str().and_then(|s| s.parse().ok()),
+        });
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[allow(clippy::assertions_on_constants)]
+    fn hard_rules_are_fixed() {
+        assert!(PAPER_ONLY);
+        assert_eq!(BYBIT_SYMBOL, "BTCUSDT");
+        assert_eq!(ISOLATED_LEVERAGE, 9);
+        assert_eq!(MAX_CONCURRENT_POSITIONS, 1);
+    }
+    #[test]
+    fn rejects_other_symbols() {
+        assert!(validate_symbol("ETHUSDT").is_err());
+        assert!(validate_symbol("BTCUSDT").is_ok());
+    }
+    #[test]
+    fn parses_websocket_kline() {
+        let v = r#"{"topic":"kline.1.BTCUSDT","data":[{"start":1700000000000,"open":"1","high":"2","low":"0.5","close":"1.5","volume":"10"}]}"#;
+        assert!(matches!(parse_public_event(v), Some(BybitWsEvent::Kline(_))));
+    }
+    #[test]
+    fn signs_using_bybit_v5_payload_order() {
+        let c = BybitCredentials { api_key: "key".into(), api_secret: "secret".into() };
+        assert_eq!(sign_read_request(&c, 1_000, "category=linear&symbol=BTCUSDT").len(), 64);
+    }
+}

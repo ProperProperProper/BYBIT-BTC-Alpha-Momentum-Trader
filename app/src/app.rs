@@ -611,6 +611,13 @@ impl TerminalApp {
         let system_accent =
             tr_macos::accent_color().map_or(theme::DEFAULT_ACCENT, |[r, g, b]| Color32::from_rgb(r, g, b));
         let mut prefs = Prefs::load(&prefs_path());
+        // This application is permanently local-paper-only until the project owner
+        // explicitly changes the execution policy in the source.
+        if prefs.trading.account_mode != prefs::AccountMode::Demo || prefs.trading.enabled {
+            prefs.trading.account_mode = prefs::AccountMode::Demo;
+            prefs.trading.enabled = false;
+            let _ = prefs.save(&prefs_path());
+        }
         let theme_store = crate::themes::ThemeStore::new(data_dir().join("themes"));
         let mut themes = theme_store.load_all();
         // Appearance overrides from older versions become a custom theme file.
@@ -827,7 +834,8 @@ impl TerminalApp {
                     }
                 }
                 Action::SyncWatchlist(syms) => {
-                    let new_keys: Vec<String> = syms.into_iter().map(|s| tr_data::security(&s).key()).take(40).collect();
+                    let new_keys: Vec<String> =
+                        syms.into_iter().map(|s| tr_data::security(&s).key()).take(40).collect();
                     if self.watchlist != new_keys && !new_keys.is_empty() {
                         self.watchlist = new_keys;
                         self.last_quotes = None;
@@ -1053,7 +1061,7 @@ impl TerminalApp {
                 self.open_perp(key);
             }
             Function::Strategy => {
-                let sym = symbol.or_else(|| self.focused_symbol()).unwrap_or_else(|| "US.AAPL".into());
+                let sym = symbol.or_else(|| self.focused_symbol()).unwrap_or_else(|| tr_data::BYBIT_SYMBOL.into());
                 let key = tr_data::security(&sym).key();
                 self.open_panel(PaneKind::Strategy(Box::new(crate::strategy_view::StrategyPaneState::new(&key))));
                 self.status = format!("{key}: DRBT-Grid · Dynamic Range-Break Trend Lab");

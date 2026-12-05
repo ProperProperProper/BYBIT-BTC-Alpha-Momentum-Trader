@@ -109,7 +109,7 @@ impl PaperTradingRunner {
         let snapshot_clone = snapshot.clone();
 
         let _ = std::thread::Builder::new()
-            .name("qfex-paper-bot-runner".into())
+            .name("bybit-btc-paper-bot-runner".into())
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -121,7 +121,7 @@ impl PaperTradingRunner {
                     let mut tick_count: u64 = 0;
 
                     tracing::info!(
-                        "Unattended QFEX 24x7 Paper Trading Runner active (tick interval: {}s)",
+                        "Unattended Bybit BTCUSDT 24x7 Paper Trading Runner active (tick interval: {}s)",
                         tick_interval_secs
                     );
 

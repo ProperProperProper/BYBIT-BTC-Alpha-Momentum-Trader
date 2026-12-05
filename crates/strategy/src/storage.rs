@@ -37,14 +37,85 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
             symbol TEXT NOT NULL, interval INTEGER NOT NULL, params_json TEXT NOT NULL,
             return_pct REAL NOT NULL, total_trades INTEGER NOT NULL, updated_at INTEGER NOT NULL,
             PRIMARY KEY(symbol, interval, params_json)
+        );
+        CREATE TABLE IF NOT EXISTS best_interval_evidence (
+            symbol TEXT PRIMARY KEY, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
+            win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
+            jepa_enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS interval_evidence (
+            symbol TEXT NOT NULL, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
+            win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
+            jepa_enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL,
+            PRIMARY KEY(symbol, interval)
+        );
+        CREATE TABLE IF NOT EXISTS winning_strategies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+            direction TEXT NOT NULL, rank INTEGER NOT NULL, source TEXT NOT NULL,
+            params_json TEXT NOT NULL, result_json TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS optimizer_direction_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+            direction TEXT NOT NULL, candidate_count INTEGER NOT NULL, completed_at INTEGER NOT NULL
         );",
     )?;
     Ok(conn)
 }
 
-pub fn save_profitable_params(
+/// Durable audit marker proving that both directional candidate pools were evaluated.
+pub fn record_optimizer_direction_run(
     root: &Path,
     symbol: &str,
+    interval: usize,
+    direction: &str,
+    candidate_count: usize,
+) -> Result<()> {
+    let conn = open_param_db(root)?;
+    conn.execute(
+        "INSERT INTO optimizer_direction_runs(symbol,interval,direction,candidate_count,completed_at) VALUES (?1,?2,?3,?4,unixepoch())",
+        params![symbol, interval as i64, direction, candidate_count as i64],
+    )?;
+    Ok(())
+}
+
+/// Durable audit record for every qualified interval winner and ranked candidate
+/// supplied by an optimization cycle. Results are append-only for later analysis.
+pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, rank: usize, source: &str) -> Result<()> {
+    let conn = open_param_db(root)?;
+    conn.execute(
+        "INSERT INTO winning_strategies(symbol,interval,direction,rank,source,params_json,result_json,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,unixepoch())",
+        params![
+            symbol,
+            res.interval as i64,
+            format!("{:?}", res.params.direction),
+            rank as i64,
+            source,
+            serde_json::to_string(&res.params)?,
+            serde_json::to_string(res)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Persist the latest completed result for every tested interval. The global winner is
+/// stored separately by `save_backtest_stats`; this table preserves the complete sweep.
+pub fn save_interval_evidence(root: &Path, _symbol: &str, res: &BacktestResult) -> Result<()> {
+    let conn = open_param_db(root)?;
+    conn.execute(
+        "INSERT INTO interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,jepa_enabled,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,1,unixepoch())
+         ON CONFLICT(symbol,interval) DO UPDATE SET return_pct=excluded.return_pct,
+         win_rate=excluded.win_rate, profit_factor=excluded.profit_factor,
+         total_trades=excluded.total_trades, jepa_enabled=1, updated_at=excluded.updated_at",
+        params![tr_data::BYBIT_SYMBOL, res.interval as i64, res.total_return_pct, res.win_rate, res.profit_factor, res.total_trades as i64],
+    )?;
+    Ok(())
+}
+
+pub fn save_profitable_params(
+    root: &Path,
+    _symbol: &str,
     interval: usize,
     params_value: &StrategyParams,
     res: &BacktestResult,
@@ -61,12 +132,12 @@ pub fn save_profitable_params(
            return_pct = MAX(return_pct, excluded.return_pct),
            total_trades = MAX(total_trades, excluded.total_trades),
            updated_at = excluded.updated_at",
-        params![tr_data::to_qfex_symbol(symbol), interval as i64, json, res.total_return_pct, res.total_trades as i64],
+        params![tr_data::BYBIT_SYMBOL, interval as i64, json, res.total_return_pct, res.total_trades as i64],
     )?;
     Ok(())
 }
 
-pub fn load_profitable_params(root: &Path, symbol: &str, limit: usize) -> Vec<ProfitableParamSeed> {
+pub fn load_profitable_params(root: &Path, _symbol: &str, limit: usize) -> Vec<ProfitableParamSeed> {
     let Ok(conn) = open_param_db(root) else { return Vec::new() };
     let Ok(mut stmt) = conn.prepare(
         "SELECT interval, params_json, return_pct, total_trades FROM profitable_strategy_params
@@ -74,7 +145,7 @@ pub fn load_profitable_params(root: &Path, symbol: &str, limit: usize) -> Vec<Pr
     ) else {
         return Vec::new();
     };
-    let Ok(rows) = stmt.query_map(params![tr_data::to_qfex_symbol(symbol), limit as i64], |row| {
+    let Ok(rows) = stmt.query_map(params![tr_data::BYBIT_SYMBOL, limit as i64], |row| {
         let raw: String = row.get(1)?;
         let parsed = serde_json::from_str::<StrategyParams>(&raw)
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e)))?;
@@ -112,6 +183,16 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
         cum_pnl_usd,
     };
     std::fs::write(dir.join("backtest_stats.json"), serde_json::to_string_pretty(&rec)?)?;
+    let conn = open_param_db(root)?;
+    conn.execute(
+        "INSERT INTO best_interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,jepa_enabled,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,1,unixepoch())
+         ON CONFLICT(symbol) DO UPDATE SET interval=excluded.interval, return_pct=excluded.return_pct,
+         win_rate=excluded.win_rate, profit_factor=excluded.profit_factor, total_trades=excluded.total_trades,
+         jepa_enabled=1, updated_at=excluded.updated_at
+         WHERE excluded.return_pct >= best_interval_evidence.return_pct",
+        params![tr_data::BYBIT_SYMBOL, res.interval as i64, res.total_return_pct, res.win_rate, res.profit_factor, res.total_trades as i64],
+    )?;
     if let Ok(mut guard) = STATS_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
         guard.insert((root.to_path_buf(), slug), (Instant::now(), Some(rec)));
     }
@@ -146,13 +227,12 @@ pub fn load_backtest_stats_cached(root: &Path, symbol: &str) -> Option<BacktestS
 /// Maps any US/QFEX symbol representation (`"MRNA-USD"`, `"US.MRNA"`, `"MRNA US Equity"`, `"MRNA"`)
 /// to its canonical strategy folder slug (`"US-MRNA"`).
 pub fn symbol_slug(symbol: &str) -> String {
-    let bare = tr_data::from_qfex_symbol(symbol);
-    format!("US-{bare}")
+    let _ = symbol;
+    "US-BTCUSDT".to_string()
 }
 
 pub fn slug_to_symbol(slug: &str) -> String {
-    let clean = slug.strip_prefix("US-").unwrap_or(slug);
-    tr_data::to_qfex_symbol(clean)
+    if slug == "US-BTCUSDT" { tr_data::BYBIT_SYMBOL.to_string() } else { String::new() }
 }
 
 pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
@@ -161,10 +241,11 @@ pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
         let content = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
         let mut config: TradingSystemConfig =
             serde_json::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
-        config.active_symbols.retain(|s| {
-            let u = s.trim().to_ascii_uppercase();
-            !u.starts_with("AU.") && !u.ends_with(".AX") && !u.ends_with(" AU EQUITY")
-        });
+        config.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
+        config.active_symbols = vec![tr_data::BYBIT_SYMBOL.to_string()];
+        config.market = "BYBIT_LINEAR".to_string();
+        // Rewrite stale installs immediately so the on-disk config is authoritative too.
+        let _ = save_trading_system(root, &config);
         Ok(config)
     } else {
         Ok(TradingSystemConfig::default())
@@ -189,11 +270,14 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
         let content = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
         let mut config: SymbolPaperConfig =
             serde_json::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+        config.symbol = tr_data::BYBIT_SYMBOL.to_string();
+        config.mode = "PAPER".to_string();
         config.interval = crate::optimizer::normalize_strategy_interval(config.interval);
+        let _ = save_symbol_strategy(root, &config);
         Ok(config)
     } else {
         Ok(SymbolPaperConfig {
-            symbol: tr_data::to_qfex_symbol(symbol),
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
             interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
@@ -204,11 +288,14 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
 }
 
 pub fn save_symbol_strategy(root: &Path, config: &SymbolPaperConfig) -> Result<()> {
-    let path = strategy_path(root, &config.symbol);
+    let mut canonical = config.clone();
+    canonical.symbol = tr_data::BYBIT_SYMBOL.to_string();
+    canonical.mode = "PAPER".to_string();
+    let path = strategy_path(root, tr_data::BYBIT_SYMBOL);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let content = serde_json::to_string_pretty(config)?;
+    let content = serde_json::to_string_pretty(&canonical)?;
     std::fs::write(&path, content)?;
     Ok(())
 }

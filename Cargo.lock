@@ -547,6 +547,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "bybit-btc-trader"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "eframe",
+ "egui",
+ "egui-wgpu",
+ "epaint_default_fonts",
+ "futures",
+ "js-sys",
+ "qrcode",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tr-broker",
+ "tr-chart",
+ "tr-core",
+ "tr-data",
+ "tr-macos",
+ "tr-strategy",
+ "tracing",
+ "tracing-subscriber",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "wgpu",
+ "zeroize",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5020,41 +5055,6 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
-]
-
-[[package]]
-name = "us-qfex-trader"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "eframe",
- "egui",
- "egui-wgpu",
- "epaint_default_fonts",
- "futures",
- "js-sys",
- "qrcode",
- "raw-window-handle",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "tr-broker",
- "tr-chart",
- "tr-core",
- "tr-data",
- "tr-macos",
- "tr-strategy",
- "tracing",
- "tracing-subscriber",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
- "wgpu",
- "zeroize",
 ]
 
 [[package]]

@@ -106,7 +106,7 @@ impl DemoState {
                 account_id: tr_broker::demo::ACCOUNT_ID.into(),
                 symbol: sym,
                 description: p.name,
-                kind: tr_broker::InstrumentKind::Stock,
+                kind: tr_broker::InstrumentKind::Crypto,
                 units: p.qty,
                 price: Some(p.price),
                 cost_basis: Some(p.cost_price),
@@ -234,7 +234,7 @@ impl TerminalApp {
         let had_error = self.demo.save_error.is_some();
         self.demo.retry_save();
         if had_error && self.demo.save_error.is_none() {
-            self.trade_toast("QFEX Paper account saved", true);
+            self.trade_toast("Bybit BTCUSDT paper account saved", true);
         }
         let now = chrono::Utc::now();
         if self.demo_mode() && self.demo.last_paper_sync.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
@@ -344,7 +344,10 @@ impl TerminalApp {
             t.done = None;
         }
         self.trade_toast(
-            format!("QFEX Paper account reset to {}", super::portfolio_view::money(self.demo.book.cash, "USD")),
+            format!(
+                "Bybit BTCUSDT paper account reset to {}",
+                super::portfolio_view::money(self.demo.book.cash, "USD")
+            ),
             true,
         );
     }
@@ -352,6 +355,10 @@ impl TerminalApp {
     /// Switch accounts. Going live asks first (see `live_dialog`); going back to the demo
     /// account is immediate. The choice is saved.
     pub(super) fn set_account_mode(&mut self, mode: AccountMode, confirmed: bool) {
+        if mode == AccountMode::Live {
+            self.status = "Live order placement is disabled by the BTCUSDT paper-only rules".to_string();
+            return;
+        }
         if mode == self.prefs.trading.account_mode {
             return;
         }
@@ -375,7 +382,7 @@ impl TerminalApp {
         }
         match mode {
             AccountMode::Demo => {
-                self.trade_toast("Switched to QFEX PAPER account: 24x7 zero-leverage USD simulated trading", true);
+                self.trade_toast("Switched to Bybit BTCUSDT PAPER account: 24x7 local simulated trading", true);
                 if let Some(t) = &mut self.trading.ticket {
                     t.account = Some(tr_broker::demo::ACCOUNT_ID.into());
                 }

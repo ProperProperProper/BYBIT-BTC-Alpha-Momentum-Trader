@@ -34,7 +34,7 @@ pub use grid::{
 pub use model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, GridLevels, MarketSessionPhase, PaperPosition,
     PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal, SymbolPaperConfig,
-    Trade, TradingSystemConfig, symbol_promoted_stats,
+    Trade, TradeDirection, TradingSystemConfig, symbol_promoted_stats,
 };
 pub use optimizer::{
     MIN_PROMOTION_TRADES, QualificationResult, STRATEGY_INTERVALS, active_intervals_for_ts, aggregate_bars,
@@ -44,7 +44,10 @@ pub use optimizer::{
     resolve_interval_bars, run_interval_sweep, run_interval_sweep_with_hourly, strategy_timeframe,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
-pub use storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system, symbol_slug};
+pub use storage::{
+    load_profitable_params, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
+    symbol_slug,
+};
 
 #[cfg(test)]
 mod tests {
@@ -180,6 +183,7 @@ mod tests {
                 net_pnl: 40.0,
                 return_pct: 4.0,
                 reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
             });
         }
         for i in 0..2 {
@@ -194,6 +198,7 @@ mod tests {
                 net_pnl: -60.0,
                 return_pct: -6.0,
                 reason: "STOP_LOSS".into(),
+                strategy_snapshot: None,
             });
         }
         trades.push(Trade {
@@ -207,6 +212,7 @@ mod tests {
             net_pnl: 0.0,
             return_pct: 0.0,
             reason: "BREAKDOWN".into(),
+            strategy_snapshot: None,
         });
 
         let total_trades = trades.len();

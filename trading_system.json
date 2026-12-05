@@ -1,26 +1,27 @@
 {
-  "active_symbol": "MRNA-USD",
+  "active_symbol": "BTCUSDT",
   "active_symbols": [
-    "MRNA-USD",
-    "NVDA-USD",
-    "MU-USD",
-    "SNDK-USD",
-    "APP-USD"
+    "BTCUSDT"
   ],
-  "market": "QFEX",
+  "market": "BYBIT_LINEAR",
   "minute_intervals": [
+    1,
+    2,
+    3,
     4,
+    5,
+    6,
     7,
+    8,
     9,
-    14,
-    19,
-    29,
-    44,
-    59,
-    360
+    10,
+    15,
+    20,
+    30,
+    45,
+    60
   ],
   "mode": "PAPER",
-  "leverage": 1.0,
   "portfolio_allocation": 0.95,
   "research_workers": 2,
   "max_cpu_percent": 78.0

@@ -571,7 +571,12 @@ impl TerminalApp {
     /// Load a security: into the focused pane when it follows symbols (and its link group),
     /// else into the focused pane's link group, else into a chart.
     pub(super) fn open_security(&mut self, symbol: &str) {
-        let key = tr_data::security(symbol).key();
+        let sec = tr_data::security(symbol);
+        let key = if sec.ticker.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
+            tr_data::BYBIT_SYMBOL.to_string()
+        } else {
+            sec.key()
+        };
         if let Some(i) = self.idx(self.focus) {
             let link = self.panes[i].link;
             if self.panes[i].kind.follows_symbol() {
@@ -740,11 +745,11 @@ impl TerminalApp {
             "WEI" | "MARKETS" => PaneKind::Wei,
             "EQ" | "EQUITY" | "GC" | "CURVE" | "YC" => PaneKind::Curve,
             "STRAT" | "STRATEGY" | "BOT" | "QUANT" => {
-                let sym = given.or(current).unwrap_or_else(|| "MRNA-USD".to_string());
+                let sym = given.or(current).unwrap_or_else(|| tr_data::BYBIT_SYMBOL.to_string());
                 PaneKind::Strategy(Box::new(crate::strategy_view::StrategyPaneState::new(&sym)))
             }
             "BT" | "BACKTEST" => {
-                let sym = given.or(current).unwrap_or_else(|| "MRNA-USD".to_string());
+                let sym = given.or(current).unwrap_or_else(|| tr_data::BYBIT_SYMBOL.to_string());
                 PaneKind::Backtest(Box::new(crate::backtest_view::BacktestPaneState::new(
                     0,
                     &sym,
@@ -1511,7 +1516,7 @@ impl TerminalApp {
             let Some(geom) = self.panes[i].window else { continue };
             let title = self.panes[i].display_title();
             let builder = ViewportBuilder::default()
-                .with_title(format!("{title} — US-QFEX Alpha Momentum Trader"))
+                .with_title(format!("{title} — Bybit BTC Alpha Momentum Trader"))
                 .with_inner_size([geom.w, geom.h])
                 .with_position([geom.x, geom.y])
                 .with_min_inner_size([320.0, 220.0]);

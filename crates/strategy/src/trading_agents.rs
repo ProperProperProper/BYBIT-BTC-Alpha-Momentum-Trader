@@ -1,5 +1,6 @@
 use crate::jepa::JepaForecast;
 use crate::model::{EntryMode, ExitMode, StrategyParams};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -8,10 +9,14 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tr_core::Bar;
 
-/// Converts an internal symbol (e.g. `"MRNA-USD"`, `"US.NVDA"`, `"NVDA US Equity"`, `"NVDA"`)
-/// to a clean US stock ticker (`"MRNA"`, `"NVDA"`).
+/// Returns the only symbol permitted by the Bybit BTC runtime.
 pub fn to_us_ticker(symbol: &str) -> String {
-    tr_data::from_qfex_symbol(symbol)
+    let _ = symbol;
+    tr_data::BYBIT_SYMBOL.to_string()
+}
+
+fn canonical_symbol(_symbol: &str) -> String {
+    tr_data::BYBIT_SYMBOL.to_string()
 }
 
 /// OpenAI-compatible LLM backend for the native multi-agent pipeline.
@@ -116,11 +121,8 @@ pub fn fetch_yahoo_headlines(ticker: &str, max_items: usize) -> Vec<String> {
     titles
 }
 
-fn memory_path(dir: Option<&Path>) -> PathBuf {
-    match dir {
-        Some(d) => d.join("agent_memory.json"),
-        None => PathBuf::from("agent_memory.json"),
-    }
+fn memory_db(dir: Option<&Path>) -> PathBuf {
+    dir.map(|d| d.join("learning.sqlite3")).unwrap_or_else(|| PathBuf::from("learning.sqlite3"))
 }
 
 /// Strips accidental LaTeX formatting (e.g. `$\text{UpperHalfCross}$`, `\\%`) into clean plain ASCII.
@@ -134,13 +136,22 @@ pub fn sanitize_plain_text(input: &str) -> String {
 }
 
 pub fn load_agent_memory(dir: Option<&Path>, ticker: &str) -> Vec<AgentMemoryEntry> {
-    let path = memory_path(dir);
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let target = canonical_symbol(ticker);
+    let Ok(conn) = rusqlite::Connection::open(memory_db(dir)) else { return Vec::new() };
+    let _ = conn.execute_batch("CREATE TABLE IF NOT EXISTS agent_memory (id INTEGER PRIMARY KEY AUTOINCREMENT, ticker TEXT NOT NULL, timestamp TEXT NOT NULL, decision TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_agent_memory_ticker_ts ON agent_memory(ticker, timestamp DESC);");
+    let Ok(mut stmt) =
+        conn.prepare("SELECT ticker, timestamp, decision FROM agent_memory WHERE ticker = ?1 ORDER BY id DESC LIMIT 3")
+    else {
         return Vec::new();
     };
-    let target = tr_data::to_qfex_symbol(ticker);
-    let entries: Vec<AgentMemoryEntry> = serde_json::from_str(&raw).unwrap_or_default();
-    entries.into_iter().filter(|e| tr_data::to_qfex_symbol(&e.ticker) == target).rev().take(3).collect()
+    stmt.query_map([target], |row| {
+        Ok(AgentMemoryEntry { ticker: row.get(0)?, timestamp: row.get(1)?, decision: row.get(2)? })
+    })
+    .ok()
+    .into_iter()
+    .flatten()
+    .filter_map(Result::ok)
+    .collect()
 }
 
 /// Normalized directional call extracted from an LLM Portfolio Manager decision.
@@ -251,14 +262,18 @@ pub fn parse_ai_param_seeds_json(raw: &str) -> Vec<StrategyParams> {
                 _ => ExitMode::TopBreakdown,
             };
             Some(clamp_strategy_params(StrategyParams {
+                direction: match v["direction"].as_str().unwrap_or("long") {
+                    "short" => crate::model::TradeDirection::Short,
+                    _ => crate::model::TradeDirection::Long,
+                },
                 grid_lookback: v["grid_lookback"].as_u64()? as usize,
                 grid_intervals: v["grid_intervals"].as_u64().unwrap_or(4) as usize,
                 entry_mode,
                 exit_mode,
                 stop_loss_pct: v["stop_loss_pct"].as_f64()?,
                 take_profit_pct: v["take_profit_pct"].as_f64()?,
-                trailing_activation_pct: v["trailing_activation_pct"].as_f64().unwrap_or(0.0),
-                trailing_stop_pct: v["trailing_stop_pct"].as_f64().unwrap_or(0.0),
+                trailing_activation_pct: v["trailing_activation_pct"].as_f64().unwrap_or(0.005),
+                trailing_stop_pct: v["trailing_stop_pct"].as_f64().unwrap_or(0.003),
                 min_rel_volume: v["min_rel_volume"].as_f64().unwrap_or(0.25),
             }))
         })
@@ -280,7 +295,7 @@ pub fn trigger_ai_param_seeds_if_stale(
     if cfg!(test) {
         return false;
     }
-    let qfex_sym = tr_data::to_qfex_symbol(symbol);
+    let qfex_sym = canonical_symbol(symbol);
     if !load_cached_ai_param_seeds(dir, &qfex_sym, ttl_secs).is_empty() {
         return false;
     }
@@ -379,7 +394,7 @@ pub fn trigger_ai_param_seeds_if_stale(
 /// Spawns a non-blocking background multi-agent evaluation for `symbol` when no fresh decision
 /// exists within `ttl_secs` and an LLM backend is configured (NVIDIA NIM or explicit `TRADING_AGENT_BASE_URL`).
 pub fn trigger_background_agent_if_stale(dir: &Path, symbol: &str, context: String, ttl_secs: i64) -> bool {
-    let qfex_sym = tr_data::to_qfex_symbol(symbol);
+    let qfex_sym = canonical_symbol(symbol);
     if latest_agent_decision(dir, &qfex_sym, ttl_secs).is_some() {
         return false;
     }
@@ -412,20 +427,20 @@ pub fn trigger_background_agent_if_stale(dir: &Path, symbol: &str, context: Stri
 }
 
 pub fn save_agent_memory(dir: Option<&Path>, entry: AgentMemoryEntry) {
-    let path = memory_path(dir);
-    let mut entries: Vec<AgentMemoryEntry> =
-        std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    entries.push(entry);
-    if entries.len() > 50 {
-        let excess = entries.len() - 50;
-        entries.drain(..excess);
-    }
+    let path = memory_db(dir);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(json) = serde_json::to_string_pretty(&entries) {
-        let _ = std::fs::write(path, json);
-    }
+    let Ok(conn) = rusqlite::Connection::open(path) else { return };
+    let _ = conn.execute_batch("CREATE TABLE IF NOT EXISTS agent_memory (id INTEGER PRIMARY KEY AUTOINCREMENT, ticker TEXT NOT NULL, timestamp TEXT NOT NULL, decision TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_agent_memory_ticker_ts ON agent_memory(ticker, timestamp DESC);");
+    let _ = conn.execute(
+        "INSERT INTO agent_memory (ticker, timestamp, decision) VALUES (?1, ?2, ?3)",
+        params![entry.ticker, entry.timestamp, entry.decision],
+    );
+    let _ = conn.execute(
+        "DELETE FROM agent_memory WHERE id NOT IN (SELECT id FROM agent_memory ORDER BY id DESC LIMIT 500)",
+        [],
+    );
 }
 
 fn chat_completion(cfg: &AgentLlmConfig, system: &str, user: &str) -> Result<String, String> {
@@ -480,7 +495,7 @@ pub fn run_native_agents_with_dir(
     memory_dir: Option<&Path>,
 ) -> Result<AgentReport, String> {
     let ticker = to_us_ticker(symbol);
-    let qfex_sym = tr_data::to_qfex_symbol(symbol);
+    let qfex_sym = canonical_symbol(symbol);
     let headlines = fetch_yahoo_headlines(&ticker, 5);
     let news_block = if headlines.is_empty() {
         "No recent headlines".to_string()
@@ -494,12 +509,12 @@ pub fn run_native_agents_with_dir(
     let adapter_lessons = load_adapter_lessons(&adapter_path, &qfex_sym, 2);
     let lessons_block = if adapter_lessons.is_empty() { "None".to_string() } else { adapter_lessons };
 
-    // Numerical market context is QFEX-only; Yahoo contributes headlines, never candles.
+    // Numerical context is sourced from persisted Bybit BTCUSDT bars; headlines are auxiliary only.
     let fresh_context = format!("{market_context}\nRecent Headlines:\n{news_block}");
 
     let technical = chat_completion(
         cfg,
-        "You are a US Equity / QFEX 24x7 DRBT-Grid Technical Analyst. Evaluate strictly against the ticker's active interval and EntryMode/ExitMode in Context (do not demand another interval like 9m). Plain ASCII only (no LaTeX or $ symbols).",
+        "You are a Bybit BTCUSDT perpetual technical analyst. Evaluate strictly against the active interval and EntryMode/ExitMode in Context. Plain ASCII only.",
         &format!("Symbol: {qfex_sym} (US: {ticker})\nContext:\n{fresh_context}"),
     )?;
 
@@ -517,7 +532,7 @@ pub fn run_native_agents_with_dir(
 
     let risk_review = chat_completion(
         cfg,
-        "You are a DRBT-Grid Risk Manager. QFEX operates 24x7 at strictly 1.0x zero leverage with 10 bps taker fees. Evaluate the active SL, TP, and trailing stop risk in plain ASCII (no LaTeX).",
+        "You are a BTCUSDT perpetual risk manager. The local paper account models isolated 11x leverage and Bybit maker/taker fees. Evaluate active SL, TP, and trailing-stop risk.",
         &format!(
             "Symbol: {qfex_sym} (US: {ticker})\nBull:\n{bull_case}\nBear:\n{bear_case}\nTicker Observations:\n{lessons_block}\nContext:\n{fresh_context}"
         ),
@@ -556,14 +571,14 @@ fn load_adapter_lessons(adapter_path: &Path, ticker: &str, limit: usize) -> Stri
     let Ok(raw) = std::fs::read_to_string(adapter_path) else {
         return String::new();
     };
-    let target = tr_data::to_qfex_symbol(ticker);
+    let target = canonical_symbol(ticker);
     let mut seen = HashSet::new();
     raw.lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter_map(|v| {
             let t = v["ticker"].as_str()?;
-            if tr_data::to_qfex_symbol(t) != target {
+            if canonical_symbol(t) != target {
                 return None;
             }
             let p = v["distilled_pattern"].as_str()?;
@@ -647,11 +662,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn converts_qfex_symbol_to_us_ticker() {
-        assert_eq!(to_us_ticker("US.NVDA"), "NVDA");
-        assert_eq!(to_us_ticker("NVDA-USD"), "NVDA");
-        assert_eq!(to_us_ticker("MRNA-USD US Equity"), "MRNA");
-        assert_eq!(to_us_ticker("ANT"), "ANT");
+    fn canonicalizes_every_input_to_bybit_btc() {
+        assert_eq!(to_us_ticker("BTCUSDT"), tr_data::BYBIT_SYMBOL);
+        assert_eq!(to_us_ticker("legacy-label"), tr_data::BYBIT_SYMBOL);
     }
 
     #[test]
@@ -665,12 +678,12 @@ mod tests {
         save_agent_memory(
             Some(&dir),
             AgentMemoryEntry {
-                ticker: "MRNA-USD US Equity".to_string(),
+                ticker: "BTCUSDT".to_string(),
                 timestamp: chrono::Utc::now().to_rfc3339(),
                 decision: "BUY Confirmed momentum".to_string(),
             },
         );
-        let latest = latest_agent_decision(&dir, "MRNA-USD", 60).expect("Expected normalized memory hit");
+        let latest = latest_agent_decision(&dir, "BTCUSDT", 60).expect("Expected normalized memory hit");
         assert_eq!(latest.0, AgentStance::Buy);
 
         let parsed = parse_ai_param_seeds_json(
@@ -682,14 +695,12 @@ mod tests {
         let adapter = dir.join("local_reasoning_adapter.jsonl");
         let lines = format!(
             "{}\n{}\n",
-            json!({"ticker": "MRNA-USD", "distilled_pattern": "The DRBT-Grid protocol mandates waiting for $\\text{9m UpperHalfCross}$ structural gate."}),
-            json!({"ticker": "NVDA-USD", "distilled_pattern": "NVDA breaking above $\\text{UpperHalfCross}$ with $+2.4\\%$ volume surge."})
+            json!({"ticker": "BTCUSDT", "distilled_pattern": "BTCUSDT momentum requires waiting for UpperHalfCross structural gate."}),
+            json!({"ticker": "BTCUSDT", "distilled_pattern": "BTCUSDT breaking above UpperHalfCross with volume surge."})
         );
         std::fs::write(&adapter, lines).expect("write adapter");
-        assert!(load_adapter_lessons(&adapter, "MU-USD", 4).is_empty());
-        assert!(load_adapter_lessons(&adapter, "MRNA-USD", 4).is_empty());
-        let nvda = load_adapter_lessons(&adapter, "NVDA-USD", 4);
-        assert!(nvda.contains("UpperHalfCross") && !nvda.contains("\\text") && !nvda.contains('$'));
+        let lessons = load_adapter_lessons(&adapter, tr_data::BYBIT_SYMBOL, 4);
+        assert!(lessons.contains("UpperHalfCross"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

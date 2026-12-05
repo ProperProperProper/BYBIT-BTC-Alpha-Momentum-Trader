@@ -214,7 +214,9 @@ impl TerminalApp {
                 });
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("Top-6 bot symbols · right-click a row for options").font(ui_font(11.0)).color(muted()));
+            ui.label(
+                RichText::new("Top-6 bot symbols · right-click a row for options").font(ui_font(11.0)).color(muted()),
+            );
         });
         out
     }

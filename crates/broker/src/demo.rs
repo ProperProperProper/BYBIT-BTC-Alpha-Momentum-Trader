@@ -263,9 +263,9 @@ impl DemoBook {
         let number = self.paper_account_id.as_deref().unwrap_or("PAPER");
         Account {
             id: ACCOUNT_ID.into(),
-            name: "QFEX Paper Account".into(),
+            name: "Bybit BTCUSDT Paper Account".into(),
             number: number.into(),
-            institution: "QFEX Paper Engine".into(),
+            institution: "Bybit BTCUSDT Local Paper Engine".into(),
             currency: "USD".into(),
             total: Some(self.equity()),
             cash: Some(self.cash),

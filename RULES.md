@@ -1,0 +1,105 @@
+# BYBIT-BTC-Alpha-Momentum-Trader — Hard Rules & Operating Spec
+
+## 1. Instrument Hard Rule (`BTCUSDT` Perpetual Only)
+- **Single Instrument Only:** This bot trades **`BTCUSDT` USDT Perpetual Futures** on Bybit **exclusively**.
+- Never discover, subscribe to, backtest, promote, or place orders on any other symbol, spot pair, or equity.
+
+## 2. Leverage Hard Rule (`11x` Isolated)
+- **Fixed `11x` Isolated Leverage:** `BTCUSDT` Perpetual must always use **Isolated Margin at `11x` leverage** (never Cross Margin, never any other leverage multiplier).
+- Ensure `POST /v5/position/switch-isolated` (`tradeMode: 1`, `buyLeverage: "11"`, `sellLeverage: "11"`) and `POST /v5/position/set-leverage` (`buyLeverage: "11"`, `sellLeverage: "11"`) are enforced before placing orders.
+
+## 3. Implementation Language Hard Rule (Native Rust First, Native Python Fallback)
+- **Native Rust First:** All core engine, exchange adapter, strategy, JEPA, backtesting, execution, and UI code must be written in **native Rust** wherever possible.
+- **Native Python Fallback:** Only use **native Python** if a required capability is not feasible in Rust. Never introduce Node.js, shell-script business logic, or third-party runtimes.
+
+## 4. Max Open Positions Hard Rule (`1` Position Maximum)
+- **Single Concurrent Position:** Maximum **`1`** open position at any time (`MAX_CONCURRENT_POSITIONS = 1`).
+- Never open a new position while any position is already open (or pending fill).
+
+## 5. Execution Hard Rule (Local Paper Trading Only)
+- **Local Paper Fills Only:** All orders (`BUY` and `SELL` on `BTCUSDT` Perpetual `11x` Isolated) must execute **locally** in the paper trading engine (`paper_only = true`).
+- **No Live Exchange Orders:** Never submit real/live orders to Bybit (`POST /v5/order/create`, etc.), even when `BYBIT_API_KEY` and `BYBIT_API_SECRET` are present in the macOS Keychain.
+
+## 6. Market Data Hard Rule (Real Data Only — No Synthetic or Fake Data)
+- **Real Bybit Data Only:** All candles (`1m` klines), quotes/BBO, order books, trades, and funding rates for `BTCUSDT` Perpetual must come strictly from **real Bybit market data** (REST/WebSocket + persisted `bars.sqlite3` cache of real bars).
+- **No Synthetic/Sample Fallbacks:** Never fall back to `SampleProvider`, synthetic/generated candles, mock prices, or simulated feeds in runtime execution, backtesting, optimization, or JEPA training. If real market data is unavailable, log the error and skip cleanly.
+
+### 6.1 WebSocket-First Market Data
+- **WebSockets Wherever Possible:** Use Bybit WebSockets for live klines, BBO/order-book updates, trades, and funding updates wherever the feed is available.
+- **REST Is Recovery/Backfill:** Use REST for initial five-day historical backfill, snapshots, metadata, reconnect recovery, and authenticated read-only account data only.
+- **Feed Integrity:** WebSocket consumers must implement heartbeat handling, reconnect/backoff, stale-feed detection, and sequence/snapshot recovery where applicable. Stale or incomplete data must not drive entries.
+
+### 6.2 Persistent-Data Hard Rule
+- **Database Is Authoritative:** All market data and trading state must be persistently stored in SQLite databases under the isolated `bybit-btc-trader` runtime directory.
+- **No Memory-Only State:** In-memory values may be used only as short-lived processing buffers or caches. Candles, quotes/BBO, order books, trades, funding, paper orders, fills, positions, balances, strategy state, JEPA state, AI decisions, and logs must survive process restart through database persistence.
+- **Write Before Decision:** WebSocket events must be persisted before they are eligible to drive strategy decisions or paper fills. On restart, state must be restored from SQLite; missing or corrupt state must fail closed.
+
+## 7. Backtest & Optimization Window Hard Rule (Past 5 Days Only)
+- **5-Day Rolling Window:** Backtesting and optimization must **only** use real `BTCUSDT` market data from the **past 5 days** (`now_ts - 5 * 86_400` / trailing `7,200` `1m` bars).
+- **No Older History in Optimization:** Never include candles older than 5 days in parameter sweeps, walk-forward folds, or promotion scoring.
+
+## 8. Interval & Local Candle Storage Hard Rule (`1m` to `1h` from Bybit)
+- **Full `1m..1h` Interval Sweep:** Backtesting and optimization must test **all intervals from `1m` to `1h`** (`1..=60` minutes; e.g. `1m, 2m, 3m, 4m, 5m, 6m, 7m, 8m, 9m, 14m, 19m, 29m, 44m, 59m, 1h` or every minute interval `1m..=60m` as configured).
+- **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 5 days and **store them locally** in `bars.sqlite3` so all `1m..1h` aggregation, backtesting, and optimization run against locally persisted Bybit data.
+
+## 9. JEPA & AI Final Decision Hard Rule (Always On Across All Modes)
+- **Always Active & Working:** Self-supervised **JEPA** (`jepa.rs`) and the **AI multi-agent final decision** (`trading_agents.rs`) must always be enabled, wired, and verified across:
+  1. **Live Paper Trading**
+  2. **Live Bybit Account** (when live execution is enabled)
+  3. **Backtesting & Optimization** (causal JEPA mask + AI parameter seeds)
+- **No Bypass:** Never disable, mock, or stub out JEPA or AI decision gating in any of these paths.
+
+## 9.1 Continuous Operation & Adaptive Interval Rule
+- **24x7 Operation:** The paper-trading bot runs continuously across the 24-hour crypto market, with reconnect and restart recovery.
+- **Best-Interval Selection:** The active interval must be selected from the configured `1m..=60m` sweep using the combined evidence of the backtester, optimizer, and JEPA. The selected interval and its evidence must be persisted in SQLite.
+- **Safe Promotion:** Re-evaluate the best interval on the rolling five-day window, but do not replace an active strategy while a position is open. A failed or incomplete evaluation leaves the last persisted valid interval active.
+
+## 10. Clean-Slate Hard Rule (Purge Legacy QFEX Params & DB Data)
+- **Zero Legacy QFEX Carryover:** Remove all legacy QFEX symbols, US-equity watchlists, `strategies/` files, `profitable_strategy_params`, `bars.sqlite3` equity bars, `jepa_weights.json`, `agent_memory.json`, `trading_system.json`, and `paper_trader_state.json` data from QFEX.
+- **Fresh Bybit `BTCUSDT` State:** Both the repository (`strategies/`, `trading_system.json`) and the isolated runtime directory (`bybit-btc-trader`) must be initialized cleanly for `BTCUSDT` Perpetual only.
+
+## 11. Build & Deploy Hard Rule (Always Build & Deploy After Changes)
+- **Mandatory Build & Deploy:** After completing any code changes (and passing `cargo test` + `cargo clippy`), always run `cargo build --release`, package the macOS bundle (`./scripts/bundle-macos.sh`), deploy to `/Applications/Bybit BTC Alpha Momentum Trader.app`, and relaunch the app.
+- **Never Overwrite QFEX App:** Always deploy to `/Applications/Bybit BTC Alpha Momentum Trader.app` — never overwrite `/Applications/US-QFEX Alpha Momentum Trader.app`.
+
+## 12. Order Execution Hard Rule (Cheapest Maker + Smart Cancel/Adjust)
+- **Cheapest Fee Path (`0.0200%` Maker):** Place entries and non-emergency exits as **Post-Only Limit (Maker)** orders at the live Bybit BBO (best bid for `BUY`, best ask for `SELL`) to pay `0.0200%` instead of `0.0550%` taker.
+- **Smart & Fast Cancel/Adjust:** If a resting Post-Only order is not filled quickly or the BBO moves away, immediately **cancel/amend** and re-price to the updated best bid/ask (fast chase loop with bounded retries).
+- **Emergency Risk Exits:** Hard `STOP_LOSS` and `TRAILING_STOP` exits may cross the spread (`IOC`/Market) immediately so risk is never left exposed.
+
+## 13. Official Bybit API Reference Hard Rule (`bybit-exchange/pybit`)
+- **Official Reference Repo:** Maintain a local clone of the official Bybit v5 SDK (`https://github.com/bybit-exchange/pybit`) in `reference/pybit/` and adhere strictly to Bybit's official v5 rules (HMAC-SHA256 `X-BAPI-*` signing, `recv_window`, server time sync, `category=linear`, `BTCUSDT` tick/qty precision, rate limits, and isolated leverage/order endpoints).
+- **Native Rust First:** Port and implement all Bybit v5 REST/WebSocket logic in **native Rust** wherever possible (falling back to native Python only if a capability is not feasible in Rust).
+
+## 14. Workspace Isolation
+- All development, builds, tests, and config changes for this bot live strictly inside `BYBIT-BTC-Alpha-Momentum-Trader`.
+- Never modify `US-QFEX-Alpha-Momentum-Trader` or its `/Applications/US-QFEX Alpha Momentum Trader.app` bundle from this project.
+- Runtime state, SQLite bar cache, and logs must use an isolated data directory (`bybit-btc-trader`) so they never collide with `us-qfex-trader`.
+
+## 15. Exchange, Market & Fees
+- **Exchange:** Bybit v5 Unified Trading Account (`api.bybit.com` / `stream.bybit.com`).
+- **Credentials:** Loaded from macOS Keychain (`BYBIT_API_KEY`, `BYBIT_API_SECRET`) or environment variables; never logged or committed.
+- **Fees (VIP 0 USDT Perpetual):** `0.0200%` Maker / `0.0550%` Taker, 8h funding rate only (no hourly margin borrow interest).
+- **Order Execution:** Prefer **Post-Only Limit (Maker)** orders (`0.0200%`) where applicable; model taker fees (`0.0550%`) conservatively in backtests unless maker fill is guaranteed.
+
+## 16. Capital & Position Rules
+- **Minimum Order Cash Gate:** Cancel/skip any new `BUY` order if available wallet balance is `<= $5.00 USD` (`MIN_ORDER_CASH_USD = 5.0`).
+- **Open Position Protection:** An open position is always monitored for exit and never dropped or overwritten by optimization/promotion cycles.
+- **Hard Risk Exits:** `STOP_LOSS` and `TRAILING_STOP` execute immediately and are never overridden by JEPA or AI.
+
+## 17. Strategy, Volume & JEPA Entry Gates
+- **Backtest / Live Parity:** Signal generation, volume gates, and JEPA causal filtering must match between walk-forward backtesting and live execution.
+- **Candle & Volume Filter (`grid.rs` / `optimizer.rs`):**
+  - Require strictly bullish candle (`close > open`, `high > low`).
+  - Require `volume > 0.0` and `volume >= min_rel_volume * avg_vol`, where `min_rel_volume` (`0.15x–2.00x`) is optimized per backtest sweep to filter out dead/low-volume chop.
+- **JEPA Gate (`jepa.rs` / `bot.rs`):**
+  - Require non-collapsed **BULLISH** JEPA (`score > 0.002`, `confidence >= 0.50`). `NEUTRAL`, `BEARISH`, and collapsed forecasts block new entries.
+- **AI Gate:** Veto `BUY` if cached AI stance is `SELL`; soft exits (`TAKE_PROFIT`, grid-down) may extend with trailing protection armed only on `JEPA == BULLISH` (`>= 60%` conf) or `AI == BUY` (when `JEPA != BEARISH`).
+
+## 18. Logging & Quiet Execution
+- Persist plain-text `tracing` logs to `trader.log` in the app's data directory (in addition to `stderr`).
+- No macOS desktop notification banners, blocking modal alert dialogs, or audio alarms on trade execution.
+
+## 19. Verification & Git Hygiene
+- Every code change must pass `cargo test` and `cargo clippy --workspace --all-targets`.
+- Commits must include clear, itemized notes describing exactly what changed.

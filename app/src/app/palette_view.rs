@@ -147,8 +147,8 @@ pub(super) fn static_items() -> Vec<Item> {
     v.push(
         Item::new(
             Kind::Action,
-            "Switch to QFEX Paper Account",
-            "PAPER · QFEX 24x7 zero-leverage simulated trading",
+            "Bybit BTCUSDT Paper Account",
+            "PAPER · Bybit BTCUSDT 24x7 local simulated trading",
             Target::Run("DEMO".into()),
         )
         .keywords("paper practice simulated trading account mode"),
@@ -163,8 +163,13 @@ pub(super) fn static_items() -> Vec<Item> {
         .keywords("real money trading account mode"),
     );
     v.push(
-        Item::new(Kind::Action, "Reset QFEX Paper Account", "Settings › Trading", Target::Settings("Trading".into()))
-            .keywords("paper demo restart cash"),
+        Item::new(
+            Kind::Action,
+            "Reset Bybit BTCUSDT Paper Account",
+            "Settings › Trading",
+            Target::Settings("Trading".into()),
+        )
+        .keywords("paper demo restart cash"),
     );
     for &(a, words) in ACTIONS {
         v.push(Item::new(Kind::Action, a.label(), a.category(), Target::Hotkey(a)).keywords(words).hotkey(a));

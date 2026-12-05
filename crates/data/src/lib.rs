@@ -24,6 +24,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod alpaca;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod bybit;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cache;
 pub mod crypto;
 #[cfg(not(target_arch = "wasm32"))]
@@ -52,6 +54,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use bybit::{
+    BYBIT_CATEGORY, BYBIT_NATIVE_KLINE_INTERVALS_MINUTES, BYBIT_SYMBOL, BybitClient, BybitCredentials,
+    FIVE_DAYS_ONE_MINUTE_BARS, FIVE_DAYS_SECONDS, ISOLATED_LEVERAGE, MAKER_FEE_RATE, MAX_CONCURRENT_POSITIONS,
+    PAPER_ONLY, RECV_WINDOW_MS, TAKER_FEE_RATE, calculate_bybit_execution_fee, sign_read_request, validate_symbol,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use cache::BarCache;
 #[cfg(not(target_arch = "wasm32"))]
@@ -362,7 +370,14 @@ impl<P: MarketData> MarketData for Fallback<P> {
         match self.primary.history(symbol, tf, end, limit).await {
             Ok(b) => Ok(b),
             // Paging older history: never splice sample bars onto real ones. Perps never get them.
-            Err(e) if end.is_some() || is_perp(symbol) => Err(e),
+            Err(e)
+                if end.is_some()
+                    || is_perp(symbol)
+                    || (self.name.contains("Bybit") && !symbol.eq_ignore_ascii_case(bybit::BYBIT_SYMBOL)) =>
+            {
+                Err(e)
+            }
+            Err(e) if self.name.contains("Bybit") => Err(e),
             Err(e) => {
                 tracing::warn!("{} history {symbol} {tf} failed, using sample data: {e:#}", self.name);
                 self.sample.history(symbol, tf, end, limit).await
@@ -445,6 +460,15 @@ impl<P: MarketData> MarketData for Fallback<P> {
 
 /// Resolve a market key or bare ticker.
 pub fn security(symbol: &str) -> Security {
+    // The terminal is BTCUSDT-only.  Normalize common pasted/chart aliases at the
+    // boundary so malformed forms such as BTCUSDTUSD cannot become a fake equity
+    // symbol and reach the data provider.
+    let compact: String = symbol.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
+    if matches!(compact.as_str(), "BTCUSDT" | "BTCUSDTUSD" | "BTCUSDTCURNCY")
+        || symbol.trim().eq_ignore_ascii_case(bybit::BYBIT_SYMBOL)
+    {
+        return Security::new(bybit::BYBIT_SYMBOL, AssetClass::Crypto);
+    }
     Security::parse(symbol).unwrap_or_else(|| Security::equity(symbol))
 }
 
@@ -615,5 +639,14 @@ mod tests {
         let q = Quote { symbol: "X".into(), last: 110.0, prev_close: 100.0, ts: 0, spark: vec![] };
         assert_eq!(q.change(), 10.0);
         assert!((q.change_pct() - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn btc_aliases_canonicalize_to_bybit_perpetual() {
+        for alias in ["BTCUSDT", "BTCUSDTUSD", "BTCUSDT Curncy"] {
+            let sec = security(alias);
+            assert_eq!(sec.ticker, "BTCUSDT");
+            assert_eq!(sec.class, AssetClass::Crypto);
+        }
     }
 }

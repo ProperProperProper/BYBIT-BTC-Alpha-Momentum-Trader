@@ -63,13 +63,14 @@ fn identity_anchor() -> [[f64; LATENT_DIM]; LATENT_DIM] {
 }
 
 fn load_weights(dir: &Path, symbol: &str) -> (Option<[[f64; LATENT_DIM]; LATENT_DIM]>, Option<i64>) {
+    let _ = symbol;
     let Ok(raw) = std::fs::read_to_string(dir.join("jepa_weights.json")) else {
         return (None, None);
     };
     let Ok(parsed) = serde_json::from_str::<PersistedJepaWeights>(&raw) else {
         return (None, None);
     };
-    (parsed.weights.get(symbol).copied(), parsed.last_trained_ts.get(symbol).copied())
+    (parsed.weights.get(tr_data::BYBIT_SYMBOL).copied(), parsed.last_trained_ts.get(tr_data::BYBIT_SYMBOL).copied())
 }
 
 fn save_weights(dir: &Path, symbol: &str, w: &[[f64; LATENT_DIM]; LATENT_DIM], last_ts: i64) {
@@ -151,7 +152,7 @@ pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) ->
         return None;
     }
 
-    let norm_sym = if symbol.is_empty() { String::new() } else { tr_data::to_qfex_symbol(symbol) };
+    let norm_sym = if symbol.is_empty() { String::new() } else { tr_data::BYBIT_SYMBOL.to_string() };
     let latents = compute_latents(bars);
     let (loaded_w, last_ts) = if let Some(d) = dir
         && !norm_sym.is_empty()
@@ -257,6 +258,7 @@ pub fn evaluate_jepa_causal_mask(candles: &[Bar]) -> Vec<bool> {
     let mut pred_sum = 0.0_f64;
     let mut pred_sq_sum = 0.0_f64;
     let mut n_preds = 0usize;
+    let mut last_surprise = 0.0_f64;
 
     for k in 1..candles.len() {
         prefix_vol += candles[k].volume;
@@ -270,7 +272,7 @@ pub fn evaluate_jepa_causal_mask(candles: &[Bar]) -> Vec<bool> {
 
         if latents.len() >= 2 {
             let t = latents.len() - 2;
-            let _ = step_jepa_online(
+            last_surprise = step_jepa_online(
                 &mut w,
                 &latents[t],
                 &latents[t + 1],
@@ -296,8 +298,10 @@ pub fn evaluate_jepa_causal_mask(candles: &[Bar]) -> Vec<bool> {
                 for j in 0..LATENT_DIM {
                     next_pred_0 += w[0][j] * lat[j];
                 }
-                // Matches live entry gate: require BULLISH (`score > 0.002`) and non-collapsed JEPA.
-                allow[k] = next_pred_0 > 0.002;
+                // Exact live-entry parity: bullish score, non-collapsed state,
+                // and the same minimum confidence threshold used by the paper bot.
+                let confidence = (1.0 / (1.0 + last_surprise * 4.0)).clamp(0.05, 0.99);
+                allow[k] = next_pred_0 > 0.002 && confidence >= 0.50;
             }
         }
     }

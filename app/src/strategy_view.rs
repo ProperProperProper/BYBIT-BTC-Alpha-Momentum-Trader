@@ -10,7 +10,7 @@ use tr_strategy::{
 use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
-const INTERVALS_LABEL: &str = "44m (off-hours) / 4m..6h (07:30-18:00 ET)";
+const INTERVALS_LABEL: &str = "1m..1h continuous Bybit BTCUSDT";
 
 pub type AgentReportResult = Result<tr_strategy::trading_agents::AgentReport, String>;
 pub type AgentRxHandle = std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<AgentReportResult>>>>;
@@ -32,8 +32,6 @@ pub struct StrategyPaneState {
     pub agent_running: bool,
     pub agent_rx: AgentRxHandle,
     pub status_message: String,
-    pub qfex_public_key: String,
-    pub qfex_secret_key: String,
 }
 
 impl StrategyPaneState {
@@ -43,8 +41,7 @@ impl StrategyPaneState {
         let mut bot = PaperTradingBot::new(root.clone());
         bot.running = true;
 
-        let active_symbol =
-            if !symbol.trim().is_empty() { tr_data::to_qfex_symbol(symbol) } else { bot.active_symbol.clone() };
+        let active_symbol = tr_data::BYBIT_SYMBOL.to_string();
 
         // The process-wide runner starts with the app and is independent of this pane.
         let runner = paper_runner();
@@ -119,9 +116,7 @@ impl StrategyPaneState {
             agent_report: None,
             agent_running: false,
             agent_rx: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            status_message: format!("AI Strategy Lab Active · {INTERVALS_LABEL} from QFEX 1m for {active_symbol}"),
-            qfex_public_key: std::env::var("QFEX_API_KEY").unwrap_or_default(),
-            qfex_secret_key: std::env::var("QFEX_API_SECRET").unwrap_or_default(),
+            status_message: format!("AI Strategy Lab Active · {INTERVALS_LABEL} from Bybit 1m for {active_symbol}"),
         }
     }
 }
@@ -134,7 +129,10 @@ pub(crate) fn paper_runner() -> tr_strategy::PaperTradingRunner {
         .get_or_init(|| {
             let root = crate::worker::data_dir();
             seed_strategy_config(&root);
-            tr_strategy::PaperTradingRunner::spawn(root, 2)
+            // Crypto paper execution is quote-reactive; keep the supervisory
+            // tick at the minimum safe cadence while the persisted Bybit
+            // websocket supplies the market data.
+            tr_strategy::PaperTradingRunner::spawn(root, 1)
         })
         .clone()
 }
@@ -142,11 +140,7 @@ pub(crate) fn paper_runner() -> tr_strategy::PaperTradingRunner {
 fn seed_strategy_config(root: &std::path::Path) {
     const FILES: &[(&str, &str)] = &[
         ("trading_system.json", include_str!("../../trading_system.json")),
-        ("strategies/US-MRNA/paper.json", include_str!("../../strategies/US-MRNA/paper.json")),
-        ("strategies/US-NVDA/paper.json", include_str!("../../strategies/US-NVDA/paper.json")),
-        ("strategies/US-MU/paper.json", include_str!("../../strategies/US-MU/paper.json")),
-        ("strategies/US-SNDK/paper.json", include_str!("../../strategies/US-SNDK/paper.json")),
-        ("strategies/US-APP/paper.json", include_str!("../../strategies/US-APP/paper.json")),
+        ("strategies/US-BTCUSDT/paper.json", include_str!("../../strategies/US-BTCUSDT/paper.json")),
     ];
     for (relative, contents) in FILES {
         let path = root.join(relative);
@@ -163,37 +157,32 @@ fn seed_strategy_config(root: &std::path::Path) {
             tracing::error!("Failed to seed strategy config {}: {e}", path.display());
         }
     }
-    // Migrate older installs: these symbols are no longer eligible for QFEX paper trading.
+    // Enforce the single supported Bybit instrument on every startup.
     if let Ok(mut system) = tr_strategy::load_trading_system(root) {
-        system.active_symbols.retain(|s| {
-            let n = tr_data::to_qfex_symbol(s);
-            n != "OMH-USD" && n != "ANT-USD"
-        });
-        if tr_data::to_qfex_symbol(&system.active_symbol) == "OMH-USD"
-            || tr_data::to_qfex_symbol(&system.active_symbol) == "ANT-USD"
-        {
-            system.active_symbol = system.active_symbols.first().cloned().unwrap_or_else(|| "MRNA-USD".into());
-        }
+        system.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
+        system.active_symbols = vec![tr_data::BYBIT_SYMBOL.to_string()];
+        system.market = "BYBIT_LINEAR".to_string();
         system.minute_intervals = STRATEGY_INTERVALS.to_vec();
         let _ = tr_strategy::save_trading_system(root, &system);
     }
 }
 
 fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<Action>) {
-    let qfex_sym = tr_data::to_qfex_symbol(sym);
-    state.symbol = qfex_sym.clone();
-    let _ = state.bot.switch_symbol(&qfex_sym);
-    state.runner.switch_symbol(&qfex_sym);
+    let _ = sym;
+    let bybit_sym = tr_data::BYBIT_SYMBOL;
+    state.symbol = bybit_sym.to_string();
+    let _ = state.bot.switch_symbol(bybit_sym);
+    state.runner.switch_symbol(bybit_sym);
     let root = crate::worker::data_dir();
-    if let Ok(strat) = tr_strategy::load_symbol_strategy(&root, &qfex_sym) {
+    if let Ok(strat) = tr_strategy::load_symbol_strategy(&root, bybit_sym) {
         state.active_params = strat.params;
         state.active_interval = normalize_strategy_interval(strat.interval);
     }
-    let bars_1m = load_real_history(&qfex_sym, 1000);
+    let bars_1m = load_real_history(bybit_sym, 1000);
     state.loaded_bars_count = bars_1m.len();
     let intervals: Vec<usize> = STRATEGY_INTERVALS.to_vec();
     let results = run_interval_sweep_with_hourly(
-        &qfex_sym,
+        bybit_sym,
         &bars_1m,
         None,
         &intervals,
@@ -204,7 +193,7 @@ fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<
 
     if let Some(winner) = results.first() {
         let baseline_res = run_backtest(
-            &qfex_sym,
+            bybit_sym,
             state.active_interval,
             &resolve_interval_bars(&bars_1m, None, state.active_interval),
             &state.active_params,
@@ -216,7 +205,7 @@ fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<
         state.promotion_status = Some(evaluate_promotion_gate(winner, &baseline_res, eval_sessions));
     }
     state.sweep_results = results;
-    actions.push(Action::OpenChart(qfex_sym));
+    actions.push(Action::OpenChart(bybit_sym.to_string()));
 }
 
 pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action> {
@@ -246,28 +235,12 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         }
     }
 
-    egui::CollapsingHeader::new("QFEX API Credentials (24x7 Paper / Zero Leverage)")
-        .default_open(!state.bot.qfex.has_credentials())
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Public Key:");
-                ui.add(egui::TextEdit::singleline(&mut state.qfex_public_key).hint_text("qfex_pub_..."));
-                ui.label("Secret Key:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.qfex_secret_key)
-                        .password(true)
-                        .hint_text("HMAC secret (needed for signed API)"),
-                );
-                if ui.button("Apply Keys").clicked() {
-                    state.bot.qfex.set_credentials(&state.qfex_public_key, &state.qfex_secret_key);
-                    state.status_message = if state.bot.qfex.has_credentials() {
-                        "QFEX API credentials applied".to_string()
-                    } else {
-                        "QFEX API credentials cleared".to_string()
-                    };
-                }
-            });
-        });
+    ui.label("Bybit BTCUSDT · linear perpetual · isolated 11x · PAPER ONLY");
+    ui.label(if state.bot.bybit.has_read_credentials() {
+        "Authenticated Bybit read-only access: available from Keychain"
+    } else {
+        "Bybit read-only credentials unavailable; public market data remains enabled"
+    });
 
     if let Ok(mut guard) = state.agent_rx.lock()
         && let Some(rx) = guard.as_ref()
@@ -291,11 +264,11 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
     egui::ScrollArea::vertical().show(ui, |ui| {
         // --- 1. Header & Active Bot Status ---
         ui.horizontal(|ui| {
-            ui.label(RichText::new("DRBT-GRID · US-QFEX ALPHA MOMENTUM LAB").font(ui_font(13.0)).strong().color(amber()));
+            ui.label(RichText::new("DRBT-GRID · BYBIT BTCUSDT ALPHA MOMENTUM LAB").font(ui_font(13.0)).strong().color(amber()));
             ui.add_space(dp(12.0));
 
             let (badge_text, badge_color) = if state.bot.running {
-                (format!("● 24x7 QFEX PAPER RUNNING · {}m · Ticks: {}", state.active_interval, snap.tick_count), up())
+                (format!("● 24x7 BYBIT BTCUSDT PAPER RUNNING · {}m · Ticks: {}", state.active_interval, snap.tick_count), up())
             } else {
                 ("○ BOT STOPPED (Unattended Paused)".into(), muted())
             };
@@ -314,7 +287,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             let (phase_badge, phase_color) = match phase {
                 tr_strategy::MarketSessionPhase::IdleOffSession => ("🌙 IDLE (OFF-SESSION)", muted()),
                 tr_strategy::MarketSessionPhase::WakingPreSession => ("🌅 WAKING UP (PRE-SESSION)", amber()),
-                tr_strategy::MarketSessionPhase::OpenSessionActive => ("⚡ 24x7 QFEX SESSION (ACTIVE)", up()),
+                tr_strategy::MarketSessionPhase::OpenSessionActive => ("⚡ 24x7 BYBIT SESSION (ACTIVE)", up()),
                 tr_strategy::MarketSessionPhase::PostSessionWindDown => ("🌆 POST-SESSION (WIND-DOWN)", Color32::from_rgb(140, 180, 255)),
             };
 
@@ -332,7 +305,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     if ui.button(RichText::new("▶ START UNATTENDED BOT").color(up())).clicked() {
                         state.runner.start();
                         state.bot.start();
-                        state.status_message = format!("Autonomous 24x7 QFEX bot running on {}", state.symbol);
+                        state.status_message = format!("Autonomous 24x7 Bybit BTCUSDT bot running on {}", state.symbol);
                     }
                 }
                 let agent_btn = if state.agent_running { "⏳ AI AGENTS..." } else { "🤖 AI AGENTS" };
@@ -383,7 +356,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         .unwrap_or_else(|| "JEPA Latent State: insufficient bars".to_string());
                     let ctx_str = format!(
                         "Strategy: DRBT-Grid (Dynamic Range-Break Trend)\n\
-                         Symbol: {} | Interval: {} | Session Phase: {:?} (24x7 QFEX Zero Leverage)\n\
+                         Symbol: {} | Interval: {} | Session Phase: {:?} (24x7 Bybit BTCUSDT 11x Isolated Paper)\n\
                          Params: lookback={}, intervals={}, entry={:?}, exit={:?}, SL={:.1}%, TP={:.1}%, TrailAct={:.1}%, TrailStop={:.1}%\n\
                          {}\n\
                          Recent {} Candles (oldest->newest): {}\n\
@@ -481,8 +454,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     state.status_message = format!("Running {INTERVALS_LABEL} backtest & optimization for {}...", state.symbol);
                     state.runner.trigger_backtest();
                 }
-                if ui.button("🌐 Fetch QFEX Symbols & Test All").on_hover_text("Fetch the authenticated QFEX single-stock universe, test every symbol, and retain the top six").clicked() {
-                    state.status_message = "Fetching the QFEX single-stock universe and testing every symbol...".to_string();
+                if ui.button("🌐 Refresh BTCUSDT Data").on_hover_text("Refresh the authenticated Bybit BTCUSDT perpetual data").clicked() {
+                    state.status_message = "Refreshing Bybit BTCUSDT data...".to_string();
                     state.runner.trigger_discover_universe();
                 }
             });
@@ -529,7 +502,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 2. Portfolio Symbol Selector & Live Metrics ---
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("QFEX US-Stock Watchlist (24x7 · 1.0x Zero Leverage · $100 USD):").font(ui_font(11.0)).color(muted()));
+            ui.label(RichText::new("BYBIT BTCUSDT PERPETUAL (24x7 · 11x Isolated · Local Paper):").font(ui_font(11.0)).color(muted()));
         });
 
         ui.add_space(dp(4.0));
@@ -724,7 +697,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 }
             }
 
-            if ui.button(RichText::new("🧹 SWEEP & CULL UNIVERSE").color(amber()).strong()).on_hover_text(format!("Batch test all QFEX watchlist symbols across {INTERVALS_LABEL} against Alpha Strategy requirements")).clicked() {
+            if ui.button(RichText::new("🧹 EVALUATE BTCUSDT INTERVALS").color(amber()).strong()).on_hover_text(format!("Evaluate BTCUSDT across {INTERVALS_LABEL} against the strategy requirements")).clicked() {
                 let mut history_map = std::collections::HashMap::new();
                 for sym in &filtered_symbols {
                     history_map.insert(sym.clone(), load_real_history(sym, 1000));
@@ -811,12 +784,12 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             });
         }
 
-        // QFEX 24x7 Bar Coverage summary
+        // Bybit BTCUSDT 24x7 bar coverage summary
         ui.add_space(dp(6.0));
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("📊 QFEX 24x7 DATA COVERAGE:").font(mono(10.5)).strong().color(amber()));
+            ui.label(RichText::new("📊 BYBIT BTCUSDT 24x7 DATA COVERAGE:").font(mono(10.5)).strong().color(amber()));
             ui.label(RichText::new(format!(
-                "{} 1m candles loaded for {} · Aggregated across {} (0.10% QFEX taker fee, $100 USD 1.0x zero leverage)",
+                "{} persisted 1m candles loaded for {} · Aggregated across {} (0.020% maker / 0.055% taker model, 11x isolated)",
                 state.loaded_bars_count, state.symbol, INTERVALS_LABEL
             )).font(mono(10.0)).color(text()));
         });
@@ -882,25 +855,11 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         state.active_params = r.params.clone();
                         state.status_message = format!("Selected {} params", intv_str);
                     }
-                    let tf = match r.interval {
-                        1 => tr_core::Timeframe::M1,
-                        2 => tr_core::Timeframe::M2,
-                        3 => tr_core::Timeframe::M3,
-                        4 => tr_core::Timeframe::M4,
-                        5 => tr_core::Timeframe::M5,
-                        6 => tr_core::Timeframe::M6,
-                        7 => tr_core::Timeframe::M7,
-                        8 => tr_core::Timeframe::M8,
-                        9 => tr_core::Timeframe::M9,
-                        14 => tr_core::Timeframe::M14,
-                        19 => tr_core::Timeframe::M19,
-                        29 => tr_core::Timeframe::M29,
-                        44 => tr_core::Timeframe::M44,
-                        59 => tr_core::Timeframe::M59,
-                        60 => tr_core::Timeframe::H1,
-                        360 => tr_core::Timeframe::H6,
-                        _ => tr_core::Timeframe::M4,
-                    };
+                    let tf = tr_core::Timeframe::ALL
+                        .iter()
+                        .copied()
+                        .find(|tf| tf.minutes() as usize == r.interval)
+                        .unwrap_or(tr_core::Timeframe::M1);
                     if ui.button(RichText::new("Chart").color(up())).on_hover_text("View on chart with Buy/Sell markers").clicked() {
                         actions.push(Action::ShowStratChart(state.symbol.clone(), tf));
                     }

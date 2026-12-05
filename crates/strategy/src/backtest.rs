@@ -1,6 +1,6 @@
 use crate::exits::RiskTracker;
 use crate::grid::evaluate_signals;
-use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade};
+use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade, TradeDirection};
 use tr_core::Bar;
 
 /// Converts simulated trades into visual chart markers for entry and exit points.
@@ -138,6 +138,7 @@ pub fn run_backtest_range_with_jepa_mask(
     let mut position_qty = 0.0;
     let mut entry_price = 0.0;
     let mut entry_time = String::new();
+    let mut entry_grid = None;
     let mut risk_tracker: Option<RiskTracker> = None;
     let mut trades = Vec::new();
     let slip = slippage_bps / 10000.0;
@@ -145,6 +146,7 @@ pub fn run_backtest_range_with_jepa_mask(
     let mut max_drawdown = 0.0;
     let mut candle_cursor = 0usize;
     let mut last_in_window_sig: Option<&crate::model::StrategySignal> = None;
+    let is_short = matches!(params.direction, TradeDirection::Short);
 
     for sig in &signals {
         while candle_cursor < candles.len() && candles[candle_cursor].ts < sig.bar_time {
@@ -194,18 +196,23 @@ pub fn run_backtest_range_with_jepa_mask(
                 let entry_comm = if commission > 0.0 {
                     commission
                 } else {
-                    tr_data::calculate_qfex_execution_fee(entry_notional, false)
+                    tr_data::calculate_bybit_execution_fee(entry_notional, false)
                 };
                 let exit_comm = if commission > 0.0 {
                     commission
                 } else {
-                    tr_data::calculate_qfex_execution_fee(exit_notional, false)
+                    tr_data::calculate_bybit_execution_fee(exit_notional, false)
                 };
                 let costs = entry_comm + exit_comm;
-                let gross = (exit_p - entry_price) * position_qty;
+                let gross = if is_short {
+                    (entry_price - exit_p) * position_qty
+                } else {
+                    (exit_p - entry_price) * position_qty
+                };
                 let net = gross - costs;
-                cash += position_qty * exit_p - exit_comm;
-                let ret_pct = if entry_notional > 0.0 { (net / entry_notional) * 100.0 } else { 0.0 };
+                let released_margin = entry_notional / tr_data::ISOLATED_LEVERAGE as f64;
+                cash += released_margin + gross - exit_comm;
+                let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
                 trades.push(Trade {
                     entry_time: entry_time.clone(),
@@ -218,10 +225,18 @@ pub fn run_backtest_range_with_jepa_mask(
                     net_pnl: net,
                     return_pct: ret_pct,
                     reason: reason.to_string(),
+                    strategy_snapshot: entry_grid.clone().map(|grid| crate::model::TradeStrategySnapshot {
+                        symbol: symbol.to_string(),
+                        interval,
+                        params: params.clone(),
+                        entry_grid: grid,
+                        exit_grid: Some(sig.grid.clone()),
+                    }),
                 });
 
                 position_qty = 0.0;
                 entry_price = 0.0;
+                entry_grid = None;
                 risk_tracker = None;
                 exit_occurred = true;
             }
@@ -229,26 +244,30 @@ pub fn run_backtest_range_with_jepa_mask(
 
         // 2. If flat and an entry signal + causal JEPA confirms on this candle, buy on candle close
         if position_qty == 0.0 && !exit_occurred && sig.long_signal && jepa_allowed {
-            let fill_p = sig.close * (1.0 + slip);
-            let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::QFEX_STOCK_TAKER_FEE_RATE };
-            let unit_cost = fill_p * (1.0 + fee_rate);
+            let fill_p = if is_short { sig.close * (1.0 - slip) } else { sig.close * (1.0 + slip) };
+            let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::TAKER_FEE_RATE };
+            let leverage = tr_data::ISOLATED_LEVERAGE as f64;
+            let unit_cost = fill_p * (1.0 / leverage + fee_rate);
             let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
             // QFEX lot size is 0.001 (fractional zero-leverage sizing supports $100 USD accounts)
             let qty = if unit_cost > 0.0 { ((spend / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
             if qty > 0.0 {
                 let notional = qty * fill_p;
                 let entry_comm =
-                    if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(notional, false) };
-                cash -= notional + entry_comm;
+                    if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(notional, false) };
+                cash -= notional / leverage + entry_comm;
                 position_qty = qty;
                 entry_price = fill_p;
                 entry_time = sig.bar_time.to_string();
+                entry_grid = Some(sig.grid.clone());
                 risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, params.clone()));
             }
         }
 
         // Track running equity and drawdown
-        let current_equity = cash + position_qty * sig.close;
+        let unrealized =
+            if is_short { (entry_price - sig.close) * position_qty } else { (sig.close - entry_price) * position_qty };
+        let current_equity = cash + (entry_price * position_qty / tr_data::ISOLATED_LEVERAGE as f64) + unrealized;
         if current_equity > peak_equity {
             peak_equity = current_equity;
         }
@@ -266,14 +285,16 @@ pub fn run_backtest_range_with_jepa_mask(
         let entry_notional = entry_price * position_qty;
         let exit_notional = exit_p * position_qty;
         let entry_comm =
-            if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(entry_notional, false) };
+            if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(entry_notional, false) };
         let exit_comm =
-            if commission > 0.0 { commission } else { tr_data::calculate_qfex_execution_fee(exit_notional, false) };
+            if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(exit_notional, false) };
         let costs = entry_comm + exit_comm;
-        let gross = (exit_p - entry_price) * position_qty;
+        let gross =
+            if is_short { (entry_price - exit_p) * position_qty } else { (exit_p - entry_price) * position_qty };
         let net = gross - costs;
-        cash += position_qty * exit_p - exit_comm;
-        let ret_pct = if entry_notional > 0.0 { (net / entry_notional) * 100.0 } else { 0.0 };
+        let released_margin = entry_notional / tr_data::ISOLATED_LEVERAGE as f64;
+        cash += released_margin + gross - exit_comm;
+        let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
         trades.push(Trade {
             entry_time,
@@ -286,6 +307,13 @@ pub fn run_backtest_range_with_jepa_mask(
             net_pnl: net,
             return_pct: ret_pct,
             reason: "END_OF_DATA".to_string(),
+            strategy_snapshot: entry_grid.map(|grid| crate::model::TradeStrategySnapshot {
+                symbol: symbol.to_string(),
+                interval,
+                params: params.clone(),
+                entry_grid: grid,
+                exit_grid: Some(last_sig.grid.clone()),
+            }),
         });
     }
 

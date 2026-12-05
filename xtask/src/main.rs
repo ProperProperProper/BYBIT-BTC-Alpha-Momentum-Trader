@@ -1,4 +1,4 @@
-//! Native Rust build, bundling, and release automation for US-QFEX-Alpha-Momentum-Trader.
+//! Native Rust build, bundling, and release automation for Bybit BTC Alpha Momentum Trader.
 //!
 //! Run with:
 //!     cargo xtask <subcommand>
@@ -24,7 +24,7 @@ struct Cli {
 enum Commands {
     /// Bundle a binary into a native macOS .app bundle
     BundleMacos {
-        /// Path to the us-qfex-trader binary (default: target/release/us-qfex-trader)
+        /// Path to the bybit-btc-trader binary (default: target/release/bybit-btc-trader)
         #[arg(long)]
         bin: Option<PathBuf>,
     },
@@ -104,14 +104,14 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
             }
         }
         None => {
-            let rel = root.join("target/release/us-qfex-trader");
-            let deb = root.join("target/debug/us-qfex-trader");
+            let rel = root.join("target/release/bybit-btc-trader");
+            let deb = root.join("target/debug/bybit-btc-trader");
             if rel.exists() {
                 rel
             } else if deb.exists() {
                 deb
             } else {
-                root.join("target/release/us-qfex-trader")
+                root.join("target/release/bybit-btc-trader")
             }
         }
     };
@@ -120,7 +120,7 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
         println!("Binary not found at {}, building release target first...", bin.display());
         let status = Command::new("cargo")
             .current_dir(root)
-            .args(["build", "--release", "-p", "us-qfex-trader"])
+            .args(["build", "--release", "-p", "bybit-btc-trader"])
             .status()
             .context("Failed to run cargo build")?;
         if !status.success() {
@@ -129,8 +129,8 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     }
 
     let bin_dir = bin.parent().unwrap_or(Path::new("."));
-    let app = bin_dir.join("US-QFEX Alpha Momentum Trader.app");
-    let bundle_id = "com.qfex.alpha-momentum-trader";
+    let app = bin_dir.join("Bybit BTC Alpha Momentum Trader.app");
+    let bundle_id = "com.bybit.btc-alpha-momentum-trader";
     let version = workspace_version(root)?;
 
     println!("Creating macOS bundle: {}", app.display());
@@ -145,7 +145,7 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     fs::create_dir_all(&macos_dir)?;
     fs::create_dir_all(&resources_dir)?;
 
-    let dest_bin = macos_dir.join("us-qfex-trader");
+    let dest_bin = macos_dir.join("bybit-btc-trader");
     fs::copy(&bin, &dest_bin).with_context(|| format!("Failed to copy {} to {}", bin.display(), dest_bin.display()))?;
 
     #[cfg(unix)]
@@ -167,10 +167,10 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>US-QFEX Alpha Momentum Trader</string>
-  <key>CFBundleDisplayName</key><string>US-QFEX Alpha Momentum Trader</string>
+  <key>CFBundleName</key><string>Bybit BTC Alpha Momentum Trader</string>
+  <key>CFBundleDisplayName</key><string>Bybit BTC Alpha Momentum Trader</string>
   <key>CFBundleIdentifier</key><string>{bundle_id}</string>
-  <key>CFBundleExecutable</key><string>us-qfex-trader</string>
+  <key>CFBundleExecutable</key><string>bybit-btc-trader</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>{version}</string>
@@ -239,25 +239,25 @@ fn sign_bundle_hardened(root: &Path, app: &Path) -> Result<()> {
 /// Release packager for macOS.
 fn release_macos(root: &Path, out_dir: &Path, _notarize: bool) -> Result<()> {
     let version = workspace_version(root)?;
-    println!("Building release for US-QFEX-Alpha-Momentum-Trader v{}", version);
+    println!("Building release for Bybit BTC Alpha Momentum Trader v{}", version);
 
     let abs_out = if out_dir.is_absolute() { out_dir.to_path_buf() } else { root.join(out_dir) };
     fs::create_dir_all(&abs_out)?;
 
     // Build release binary
     let status =
-        Command::new("cargo").current_dir(root).args(["build", "--release", "-p", "us-qfex-trader"]).status()?;
+        Command::new("cargo").current_dir(root).args(["build", "--release", "-p", "bybit-btc-trader"]).status()?;
     if !status.success() {
-        bail!("Failed to compile us-qfex-trader release binary");
+        bail!("Failed to compile bybit-btc-trader release binary");
     }
 
-    let rel_bin = root.join("target/release/us-qfex-trader");
-    let target_bin = abs_out.join("us-qfex-trader");
+    let rel_bin = root.join("target/release/bybit-btc-trader");
+    let target_bin = abs_out.join("bybit-btc-trader");
     fs::copy(&rel_bin, &target_bin)?;
 
     bundle_macos(root, Some(target_bin))?;
 
-    let app = abs_out.join("US-QFEX Alpha Momentum Trader.app");
+    let app = abs_out.join("Bybit BTC Alpha Momentum Trader.app");
     println!("Built and bundled macOS release: {}", app.display());
     println!("Artifact ready at: {}", abs_out.display());
     Ok(())
@@ -307,7 +307,7 @@ fn build_web(root: &Path, out: &Path) -> Result<()> {
 
     let status = Command::new("cargo")
         .current_dir(root)
-        .args(["build", "--profile", "web", "--target", "wasm32-unknown-unknown", "-p", "us-qfex-trader"])
+        .args(["build", "--profile", "web", "--target", "wasm32-unknown-unknown", "-p", "bybit-btc-trader"])
         .status()?;
 
     if !status.success() {

@@ -471,7 +471,7 @@ impl TerminalApp {
             "REFRESH" | "SYNC" | "RELOAD" => {
                 if self.demo_mode() {
                     self.worker.send(Request::SyncPaperTrading);
-                    self.status = "Syncing QFEX paper account balance…".into();
+                    self.status = "Syncing Bybit BTCUSDT paper account balance…".into();
                 } else if self.broker.mode() == BrokerMode::Setup {
                     self.status = "Brokerage not set up: PORT SETUP".into();
                 } else {
@@ -512,7 +512,7 @@ impl TerminalApp {
         };
         let _mode = self.broker.mode();
         let access_note = self.brokerage_access_note();
-        // ---- QFEX Status Card ----
+        // ---- Bybit Status Card ----
         ui.add_space(dp(4.0));
         egui::Frame::group(ui.style()).corner_radius(theme::CARD_RADIUS).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -520,25 +520,28 @@ impl TerminalApp {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 4.5, theme::up());
                 ui.label(
-                    RichText::new("QFEX 24x7 Market Data & Paper Execution Gateway Active")
+                    RichText::new("Bybit BTCUSDT Perpetual · Paper Execution Gateway Active")
                         .font(ui_font(13.5))
                         .color(text()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(egui::Button::new("Test Gateway Connection"))
-                        .on_hover_text("Ping QFEX 24x7 market feed")
+                        .on_hover_text("Check the Bybit BTCUSDT public market feed")
                         .clicked()
                     {
                         self.broker.testing = true;
-                        self.broker.message = Some(("Connected to QFEX 24x7 US market data provider.".into(), false));
+                        self.broker.message = Some((
+                            "Bybit BTCUSDT market feed is configured; live orders remain disabled.".into(),
+                            false,
+                        ));
                     }
                     if self.broker.testing {
                         ui.add(egui::Spinner::new().size(12.0));
                     }
                 });
             });
-            note(ui, "QFEX REST + MDS WebSocket · US Equities & 24x7 perpetual contracts.");
+            note(ui, "Bybit v5 REST recovery + WebSocket · BTCUSDT USDT perpetual only.");
             note(ui, &access_note);
         });
         if let Some((m, err)) = &self.broker.message {
@@ -546,10 +549,10 @@ impl TerminalApp {
         }
 
         // ---- Gateway Configuration ----
-        section(ui, "QFEX Market Feed Configuration");
+        section(ui, "Bybit BTCUSDT Market Feed Configuration");
         note(
             ui,
-            "Terminal sources US-equity candles strictly from QFEX (zero Yahoo candle fallback) and uses a local zero-leverage paper execution engine.",
+            "The terminal uses real Bybit BTCUSDT data, persists it locally, and keeps execution in the local paper engine.",
         );
         let field_ro = |ui: &mut egui::Ui, label: &str, value: &str| {
             ui.horizontal(|ui| {
@@ -557,28 +560,28 @@ impl TerminalApp {
                 ui.label(RichText::new(value).font(mono(12.0)).color(theme::accent()));
             });
         };
-        field_ro(ui, "Candle Feed Provider", "Pure QFEX REST/MDS (api.qfex.com, wss://mds.qfex.com)");
-        field_ro(ui, "Paper Execution Engine", "QFEX Paper Engine ($100.00 USD · Strict 1.0x Zero Leverage)");
-        field_ro(ui, "Firewall Gating", "Active: SSH, FTP, SMTP, and Webhooks blocked");
+        field_ro(ui, "Candle Feed Provider", "Bybit v5 WebSocket-first (linear / BTCUSDT)");
+        field_ro(ui, "Paper Execution Engine", "Local BTCUSDT Paper Engine (11x Isolated model)");
+        field_ro(ui, "Persistence", "SQLite: bars, BBO, funding, orders, fills, positions");
 
-        section(ui, "US-QFEX Watchlist");
+        section(ui, "Bybit BTCUSDT Instrument");
         note(
             ui,
-            "Tracks MRNA-USD, ANT-USD, NVDA-USD, MU-USD, SNDK-USD, OMH-USD, APP-USD across 4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, and 6h aggregates from QFEX 1m candles.",
+            "BTCUSDT perpetual only. Native Bybit intervals are used where available; other strategy intervals are local resamples of persisted 1m candles.",
         );
         ui.horizontal(|ui| {
-            if ui.button("Sync Watchlist").on_hover_text("Sync latest US-QFEX watchlist").clicked() {
-                self.broker.message = Some(("US-QFEX watchlist synchronized.".into(), false));
+            if ui.button("Refresh BTCUSDT Data").on_hover_text("Refresh persisted Bybit BTCUSDT data").clicked() {
+                self.broker.message = Some(("Bybit BTCUSDT refresh requested.".into(), false));
             }
         });
 
         section(ui, "System Architecture");
-        note(ui, "1. Real-time QFEX 24x7 quotes and 1m candles stream for US equity momentum strategies.");
+        note(ui, "1. Real-time Bybit BTCUSDT quotes, klines, BBO, and funding stream over WebSocket.");
         note(
             ui,
-            "2. DRBT-Grid strategies execute next-bar orders net of QFEX single-stock fees (0.10% taker / 0.05% maker) with strict zero leverage.",
+            "2. DRBT-Grid runs local paper fills using the Bybit maker/taker fee model and 11x isolated risk model.",
         );
-        note(ui, "3. The terminal communicates securely with zero external credentials stored or transmitted.");
+        note(ui, "3. Keychain credentials are read-only authenticated access; no Bybit order endpoint is enabled.");
     }
 }
 

@@ -121,9 +121,9 @@ impl TerminalApp {
         p.rect_filled(badge, 10.0, fill);
         p.galley(badge.center() - badge_text.size() / 2.0, badge_text, Color32::WHITE);
         let tip = if live_mode {
-            "LIVE: Live Trading Account. Click to switch to QFEX Paper Trading Account."
+            "LIVE: Live account (order placement is disabled by project rules)."
         } else {
-            "PAPER: QFEX 24x7 Paper Trading Account (zero-leverage USD). Click to switch to Live Accounts."
+            "PAPER: Bybit BTCUSDT perpetual paper trading (local fills; live orders disabled)."
         };
         if resp.on_hover_text(tip).clicked() {
             let next = if live_mode { crate::prefs::AccountMode::Demo } else { crate::prefs::AccountMode::Live };
@@ -623,7 +623,7 @@ impl TerminalApp {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Sweep Engine:").font(ui_font(10.0)).color(theme::muted()));
-                ui.label(RichText::new("1m-derived QFEX Strategy Intervals (24x7 Zero-Leverage)").font(mono(9.5)).color(theme::text()));
+                ui.label(RichText::new("1m-derived Bybit BTCUSDT intervals (24x7 paper mode)").font(mono(9.5)).color(theme::text()));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Safety:").font(ui_font(10.0)).color(theme::muted()));
@@ -636,13 +636,17 @@ impl TerminalApp {
                 }
             });
 
-            let bt_open = collapsible_section(
+            // Keep the BTC winner visible in the sidebar so the chart action is
+            // discoverable; the section is the entry point to the separate
+            // winning-parameter backtest chart.
+            let _ = collapsible_section(
                 ui,
                 "sidebar-backtest-open",
                 "Backtest Results & Winning Strats",
                 self.watchlist.len(),
                 true,
             );
+            let bt_open = true;
             if bt_open {
                 for key in &self.watchlist {
                 let sec = tr_data::security(key);
@@ -1024,9 +1028,8 @@ fn collapsible_section(ui: &mut Ui, id_key: &str, label: &str, count: usize, def
     ui.add_space(10.0);
     let arrow = if open { "▾" } else { "▸" };
     let text_str = format!("{arrow} {label} ({count})");
-    let resp = ui.add(
-        egui::Label::new(RichText::new(text_str).font(ui_font(11.0)).color(muted())).sense(Sense::click()),
-    );
+    let resp =
+        ui.add(egui::Label::new(RichText::new(text_str).font(ui_font(11.0)).color(muted())).sense(Sense::click()));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }

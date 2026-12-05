@@ -1,5 +1,5 @@
 //! Terminal: an automated, strategy-driven, and AI-driven quantitative trading platform
-//! and autonomous execution engine with GPU charts and 24x7 US-QFEX quantitative trading.
+//! and autonomous execution engine with GPU charts and 24x7 Bybit BTCUSDT paper trading.
 
 mod action;
 mod anim;
@@ -75,9 +75,9 @@ fn init_logging() {
         .unwrap_or_else(|_| "info,wgpu_core=warn,wgpu_hal=warn,naga=warn".into());
 
     let log_dir = worker::data_dir();
-    let log_file = std::fs::create_dir_all(&log_dir).ok().and_then(|_| {
-        std::fs::OpenOptions::new().create(true).append(true).open(log_dir.join("trader.log")).ok()
-    });
+    let log_file = std::fs::create_dir_all(&log_dir)
+        .ok()
+        .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(log_dir.join("trader.log")).ok());
 
     let stderr_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
     let file_layer =
@@ -98,8 +98,8 @@ fn main() -> eframe::Result {
         .filter(|n| matches!(n, 1 | 2 | 4 | 8))
         .unwrap_or(if cfg!(target_os = "macos") { 4 } else { 1 });
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("US-QFEX Alpha Momentum Trader")
-        .with_app_id("us-qfex-trader")
+        .with_title("Bybit BTC Alpha Momentum Trader")
+        .with_app_id("bybit-btc-trader")
         .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("app icon"))
         .with_inner_size([1600.0, 960.0])
         .with_min_inner_size([900.0, 560.0]);
@@ -119,7 +119,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "us-qfex-trader",
+        "bybit-btc-trader",
         options,
         Box::new(move |cc| Ok(Box::new(create_app(cc, tr_data::from_env(), u32::from(msaa), t0)?))),
     )

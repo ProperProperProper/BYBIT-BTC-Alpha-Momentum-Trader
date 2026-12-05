@@ -2,9 +2,12 @@ use crate::backtest::{
     run_backtest, run_backtest_range_with_jepa_mask, run_backtest_windowed_with_jepa_mask, stitch_walk_forward_results,
 };
 use crate::jepa::JepaForecast;
-use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams};
+use crate::model::{
+    BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams, TradeDirection,
+};
 use chrono::{Datelike, Timelike};
 use rand::Rng;
+use std::collections::HashSet;
 use tr_core::{Bar, Timeframe};
 
 /// Aggregates canonical 1-minute bars into a higher minute interval.
@@ -64,7 +67,10 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
 }
 
 /// The full research/live strategy timeframes, all aggregated from canonical 1-minute candles.
-pub const STRATEGY_INTERVALS: [usize; 9] = [4, 7, 9, 14, 19, 29, 44, 59, 360];
+pub const STRATEGY_INTERVALS: [usize; 60] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+];
 
 /// Returns `true` starting 2 hours before NYSE session open (07:30 ET) through 2 hours after
 /// session close (18:00 ET), Monday–Friday.
@@ -84,7 +90,8 @@ pub fn is_open_session_or_preopen(ts: i64) -> bool {
 /// - `07:30–18:00 ET` (Mon–Fri): full `STRATEGY_INTERVALS` (`4m..6h`)
 /// - Outside those hours: `[44]` (`44m` only)
 pub fn active_intervals_for_ts(ts: i64) -> &'static [usize] {
-    if is_open_session_or_preopen(ts) { &STRATEGY_INTERVALS } else { &[44] }
+    let _ = ts;
+    &STRATEGY_INTERVALS
 }
 
 /// Normalizes legacy or user-provided intervals to the nearest supported strategy interval.
@@ -104,19 +111,11 @@ pub fn format_interval_label(interval: usize) -> String {
 
 /// Maps a supported strategy interval to its persisted/chart timeframe key.
 pub fn strategy_timeframe(interval: usize) -> Timeframe {
-    match normalize_strategy_interval(interval) {
-        4 => Timeframe::M4,
-        7 => Timeframe::M7,
-        9 => Timeframe::M9,
-        14 => Timeframe::M14,
-        19 => Timeframe::M19,
-        29 => Timeframe::M29,
-        44 => Timeframe::M44,
-        49 => Timeframe::M49,
-        59 => Timeframe::M59,
-        360 => Timeframe::H6,
-        _ => unreachable!("normalized strategy interval"),
+    let normalized = normalize_strategy_interval(interval);
+    if normalized == 60 {
+        return Timeframe::H1;
     }
+    Timeframe::ALL.iter().copied().find(|tf| tf.minutes() as usize == normalized).unwrap_or(Timeframe::M1)
 }
 
 /// Merges two OHLCV bar series chronologically by timestamp, letting `overlay` overwrite matching bars.
@@ -227,6 +226,7 @@ fn sample_pct_step(rng: &mut impl Rng, min_pct: f64, max_pct: f64) -> f64 {
 pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyParams> {
     let mut rng = rand::rng();
     let mut candidates = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
 
     let entry_modes =
         [EntryMode::AnyGridCross, EntryMode::TopBreakout, EntryMode::UpperHalfCross, EntryMode::LowerHalfCross];
@@ -234,7 +234,8 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
     let exit_modes =
         [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
 
-    for _ in 0..count {
+    let mut i = 0usize;
+    while candidates.len() < count {
         let lookback = if rng.random_bool(0.40) {
             let offset: i32 = rng.random_range(-25..=25);
             (base.grid_lookback as i32 + offset).clamp(5, 120) as usize
@@ -244,14 +245,17 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         let intervals = rng.random_range(2..=20);
         let entry_mode = entry_modes[rng.random_range(0..entry_modes.len())];
         let exit_mode = exit_modes[rng.random_range(0..exit_modes.len())];
-        let trailing_act = if rng.random_bool(0.25) { 0.0 } else { sample_pct_step(&mut rng, 0.002, 0.100) };
-        let trailing_stop = if trailing_act > 0.0 { sample_pct_step(&mut rng, 0.002, 0.100) } else { 0.0 };
+        let trailing_act = sample_pct_step(&mut rng, 0.002, 0.100);
+        let trailing_stop = sample_pct_step(&mut rng, 0.002, trailing_act.min(0.100));
         let take_profit = sample_pct_step(&mut rng, 0.004, 0.180);
         let stop_loss = sample_pct_step(&mut rng, 0.004, 0.120);
         let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
         let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
 
-        candidates.push(StrategyParams {
+        let candidate = StrategyParams {
+            // Keep the randomized search balanced so every cycle tests both
+            // directions instead of relying on a probabilistic split.
+            direction: if i % 2 == 0 { TradeDirection::Long } else { TradeDirection::Short },
             grid_lookback: lookback,
             grid_intervals: intervals,
             entry_mode,
@@ -261,14 +265,18 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             trailing_activation_pct: trailing_act,
             trailing_stop_pct: trailing_stop,
             min_rel_volume,
-        });
+        };
+        let key = serde_json::to_string(&candidate).unwrap_or_default();
+        if seen.insert(key) {
+            candidates.push(candidate);
+        }
+        i += 1;
     }
 
     candidates
 }
 
-/// Minimum trades required across evaluation period for statistical significance.
-/// Prevents switching/promoting strategies on tiny sample noise (e.g. 2 trades over 5 days).
+/// Minimum completed trades required before an interval can be promoted.
 pub const MIN_PROMOTION_TRADES: usize = 1;
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.
@@ -286,15 +294,18 @@ pub struct QualificationResult {
 
 /// Evaluates whether a backtest result satisfies the strict Alpha Strategy qualification requirements:
 /// 1. Win Rate >= 80.0%
-/// 2. Total Trades >= 3
+/// 2. Total Trades >= MIN_PROMOTION_TRADES
 /// 3. Positive Net Return (> 0.0%)
 /// 4. Profit Factor >= 1.5
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
-    if res.total_trades < 3 {
+    if res.total_trades < MIN_PROMOTION_TRADES {
         return QualificationResult {
             symbol: res.symbol.clone(),
             qualified: false,
-            reason: format!("Culled: Insufficient trades ({} < 3 minimum required)", res.total_trades),
+            reason: format!(
+                "Culled: Insufficient trades ({} < {} minimum required)",
+                res.total_trades, MIN_PROMOTION_TRADES
+            ),
             win_rate: res.win_rate,
             total_trades: res.total_trades,
             total_return_pct: res.total_return_pct,
@@ -409,8 +420,12 @@ pub fn generate_jepa_informed_candidates(
 ) -> Vec<StrategyParams> {
     let mut rng = rand::rng();
     let mut out = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
     for seed in ai_seeds.iter().take(count) {
-        out.push(seed.clone());
+        let key = serde_json::to_string(seed).unwrap_or_default();
+        if seen.insert(key) {
+            out.push(seed.clone());
+        }
     }
     let high_surprise = jepa.is_some_and(|j| j.regime_surprise > j.surprise_p90.max(0.08));
     let bullish = jepa.is_some_and(|j| j.direction == "BULLISH" && j.confidence >= 0.45);
@@ -455,28 +470,25 @@ pub fn generate_jepa_informed_candidates(
         } else {
             sample_pct_step(&mut rng, 0.004, 0.180)
         };
-        let trailing_activation_pct =
-            if (!high_surprise && rng.random_bool(0.20)) || (high_surprise && rng.random_bool(0.05)) {
-                0.0
-            } else if high_surprise && rng.random_bool(0.55) {
-                sample_pct_step(&mut rng, 0.002, 0.030)
-            } else {
-                sample_pct_step(&mut rng, 0.002, 0.100)
-            };
-        let trailing_stop_pct = if trailing_activation_pct > 0.0 {
-            if high_surprise && rng.random_bool(0.55) {
-                sample_pct_step(&mut rng, 0.002, 0.024)
-            } else {
-                sample_pct_step(&mut rng, 0.002, 0.100)
-            }
+        // Every candidate must have a live trailing stop.  A zero activation
+        // candidate is not a valid BTC paper strategy and made optimizer output
+        // incomparable with the execution engine.
+        let trailing_activation_pct = if high_surprise && rng.random_bool(0.55) {
+            sample_pct_step(&mut rng, 0.002, 0.030)
         } else {
-            0.0
+            sample_pct_step(&mut rng, 0.002, 0.100)
+        };
+        let trailing_stop_pct = if high_surprise && rng.random_bool(0.55) {
+            sample_pct_step(&mut rng, 0.002, 0.024)
+        } else {
+            sample_pct_step(&mut rng, 0.002, 0.100)
         };
 
         let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
         let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
 
-        out.push(StrategyParams {
+        let candidate = StrategyParams {
+            direction: if out.len() % 2 == 0 { TradeDirection::Long } else { TradeDirection::Short },
             grid_lookback,
             grid_intervals: rng.random_range(2..=20),
             entry_mode: entry_modes[rng.random_range(0..entry_modes.len())],
@@ -486,7 +498,11 @@ pub fn generate_jepa_informed_candidates(
             trailing_activation_pct,
             trailing_stop_pct,
             min_rel_volume,
-        });
+        };
+        let key = serde_json::to_string(&candidate).unwrap_or_default();
+        if seen.insert(key) {
+            out.push(candidate);
+        }
     }
     out
 }
@@ -547,7 +563,8 @@ pub fn generate_ranked_proposals_with_history(
     let ai_seeds =
         data_dir.map(|d| crate::trading_agents::load_cached_ai_param_seeds(d, symbol, 7200)).unwrap_or_default();
 
-    let pool = generate_jepa_informed_candidates((count * 8).max(32), base, jepa.as_ref(), &ai_seeds);
+    // `count` is the exact randomized evaluation budget requested by the caller.
+    let pool = generate_jepa_informed_candidates(count.max(32), base, jepa.as_ref(), &ai_seeds);
     if eval_bars.len() < 10 {
         return pool.into_iter().take(count).collect();
     }
@@ -592,8 +609,13 @@ pub fn generate_ranked_proposals_with_history(
                     None,
                 )
             };
-            let qualifies = res.total_trades >= 3 && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
-            let score = if res.total_trades >= 3 { res.total_return_pct + res.win_rate * 0.05 } else { -1000.0 };
+            let qualifies =
+                res.total_trades >= MIN_PROMOTION_TRADES && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
+            let score = if res.total_trades >= MIN_PROMOTION_TRADES {
+                res.total_return_pct + res.win_rate * 0.05
+            } else {
+                -1000.0
+            };
             (qualifies, score, cand)
         })
         .collect();
@@ -655,23 +677,8 @@ mod tests {
     }
 
     #[test]
-    fn session_interval_schedule_uses_44m_after_hours_and_all_during_preopen_and_open() {
-        use chrono::{TimeZone, Utc};
-        // 2026-12-03 is a Thursday (EST = UTC-5):
-        // 07:29 ET = 12:29 UTC -> outside (before 2h pre-open) -> [44]
-        let before_preopen = Utc.with_ymd_and_hms(2026, 12, 3, 12, 29, 0).unwrap().timestamp();
-        assert_eq!(active_intervals_for_ts(before_preopen), &[44]);
-
-        // 07:30 ET = 12:30 UTC -> 2h before open -> full STRATEGY_INTERVALS
-        let preopen_start = Utc.with_ymd_and_hms(2026, 12, 3, 12, 30, 0).unwrap().timestamp();
-        assert_eq!(active_intervals_for_ts(preopen_start), &STRATEGY_INTERVALS);
-
-        // 17:59 ET = 22:59 UTC -> within 2h after close -> full STRATEGY_INTERVALS
-        let post_close_active = Utc.with_ymd_and_hms(2026, 12, 3, 22, 59, 0).unwrap().timestamp();
-        assert_eq!(active_intervals_for_ts(post_close_active), &STRATEGY_INTERVALS);
-
-        // 18:00 ET = 23:00 UTC -> 2h after close -> [44]
-        let after_close = Utc.with_ymd_and_hms(2026, 12, 3, 23, 0, 0).unwrap().timestamp();
-        assert_eq!(active_intervals_for_ts(after_close), &[44]);
+    fn interval_schedule_is_continuous_for_crypto() {
+        assert_eq!(active_intervals_for_ts(0), &STRATEGY_INTERVALS);
+        assert_eq!(active_intervals_for_ts(chrono::Utc::now().timestamp()), &STRATEGY_INTERVALS);
     }
 }

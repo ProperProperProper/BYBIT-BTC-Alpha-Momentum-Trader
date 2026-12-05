@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native Rust bundle forwarder
+# Native Rust Bybit BTC bundle forwarder
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bin_arg=""

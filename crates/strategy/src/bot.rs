@@ -6,18 +6,46 @@ use crate::exits::RiskTracker;
 use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperPosition, SignalAlert, SignalAlertType,
-    StrategyParams, SymbolPaperConfig, Trade,
+    StrategyParams, SymbolPaperConfig, Trade, TradeStrategySnapshot,
 };
 use crate::optimizer::{
-    STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates, merge_bar_series,
-    normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
+    MIN_PROMOTION_TRADES, STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates,
+    merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
 };
 use crate::storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system};
 use anyhow::{Result, bail};
+use rusqlite::params;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tr_core::{Bar, Timeframe};
 use tr_data::QfexClient;
+
+fn best_in_sample_candidate(
+    symbol: &str,
+    interval: usize,
+    train_bars: &[Bar],
+    train_mask: &[bool],
+    capital: f64,
+    candidates: Vec<StrategyParams>,
+) -> Option<(StrategyParams, bool, f64)> {
+    let mut best: Option<(StrategyParams, bool, f64)> = None;
+    for cand in candidates {
+        let tr_res =
+            run_backtest_with_jepa_mask(symbol, interval, train_bars, &cand, capital, 0.95, 2.0, 0.0, train_mask);
+        if tr_res.total_trades < MIN_PROMOTION_TRADES {
+            continue;
+        }
+        let qualified = tr_res.win_rate >= 80.0 && tr_res.total_return_pct > 0.0;
+        let score = tr_res.total_return_pct + tr_res.win_rate * 0.02;
+        if best
+            .as_ref()
+            .is_none_or(|(_, old_q, old_score)| (qualified && !*old_q) || (qualified == *old_q && score > *old_score))
+        {
+            best = Some((cand, qualified, score));
+        }
+    }
+    best
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct PersistedPaperState {
@@ -47,26 +75,28 @@ struct PersistedPaperState {
 pub struct PaperAccountSnapshot {
     pub paper_balance: f64,
     pub positions: HashMap<String, PaperPosition>,
+    pub trade_history: Vec<Trade>,
 }
 
 impl Default for PaperAccountSnapshot {
     fn default() -> Self {
-        Self { paper_balance: DEFAULT_TESTING_BALANCE, positions: HashMap::new() }
+        Self { paper_balance: DEFAULT_TESTING_BALANCE, positions: HashMap::new(), trade_history: Vec::new() }
     }
 }
 
 /// Reads the persisted paper account balance and positions without constructing a `PaperTradingBot`
 /// or spawning live `wss://mds.qfex.com` streams.
 pub fn load_paper_account_snapshot(root: &std::path::Path) -> Result<PaperAccountSnapshot> {
-    let path = root.join("paper_trader_state.json");
-    if !path.exists() {
-        return Ok(PaperAccountSnapshot::default());
-    }
-    let state: PersistedPaperState = serde_json::from_slice(&std::fs::read(path)?)?;
+    let state = load_persisted_state(root)?;
+    let Some(state) = state else { return Ok(PaperAccountSnapshot::default()) };
     if state.version != 1 {
         bail!("unsupported paper state version {}", state.version);
     }
-    Ok(PaperAccountSnapshot { paper_balance: state.paper_balance, positions: state.positions })
+    Ok(PaperAccountSnapshot {
+        paper_balance: state.paper_balance,
+        positions: state.positions,
+        trade_history: state.trade_history,
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -77,12 +107,31 @@ pub struct PaperChartState {
 
 /// Reads the durable autonomous-paper fills used by standard watchlist charts.
 pub fn load_paper_chart_state(root: &std::path::Path) -> Result<PaperChartState> {
-    let path = root.join("paper_trader_state.json");
-    if !path.exists() {
-        return Ok(PaperChartState::default());
-    }
-    let state: PersistedPaperState = serde_json::from_slice(&std::fs::read(path)?)?;
+    let Some(state) = load_persisted_state(root)? else { return Ok(PaperChartState::default()) };
     Ok(PaperChartState { positions: state.positions, alerts: state.recent_alerts })
+}
+
+fn runtime_dir(root: &std::path::Path) -> PathBuf {
+    if root.file_name().is_some_and(|name| name == "bybit-btc-trader") {
+        root.to_path_buf()
+    } else {
+        root.join("bybit-btc-trader")
+    }
+}
+
+fn load_persisted_state(root: &std::path::Path) -> Result<Option<PersistedPaperState>> {
+    let path = runtime_dir(root).join("state.sqlite3");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let conn = rusqlite::Connection::open(path)?;
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS paper_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);")?;
+    let payload = conn.query_row("SELECT payload FROM paper_state WHERE id=1", [], |row| row.get::<_, String>(0));
+    match payload {
+        Ok(raw) => Ok(Some(serde_json::from_str(&raw)?)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn default_state_version() -> u32 {
@@ -96,18 +145,19 @@ pub struct PortfolioCullReport {
     pub culled: Vec<(String, String, BacktestResult)>,
 }
 
-/// Local paper-trading autonomous bot engine managing 24x7 zero-leverage QFEX USD accounts.
-/// Hard rule: Live paper trading can only have at most ONE position open per symbol.
+/// Local paper-trading autonomous bot engine managing 24x7 Bybit BTCUSDT perpetuals.
+/// Hard rule: live paper trading can only have at most ONE position open globally.
 #[derive(Debug, Clone)]
 pub struct PaperTradingBot {
     pub qfex: QfexClient,
+    pub bybit: tr_data::BybitClient,
     pub config_root: PathBuf,
     pub active_symbol: String,
     pub active_interval: usize,
     pub active_params: StrategyParams,
     pub session_phase: MarketSessionPhase,
     pub running: bool,
-    /// Active positions tracked per symbol. Invariant: At most ONE position per symbol.
+    /// Active positions tracked by symbol. Invariant: at most ONE BTCUSDT position globally.
     pub positions: HashMap<String, PaperPosition>,
     /// Total Starting / Reference Account Balance (USD).
     pub total_super_balance: f64,
@@ -150,9 +200,10 @@ impl PaperTradingBot {
     pub fn new(config_root: PathBuf) -> Self {
         let mut bot = Self {
             qfex: QfexClient::new().with_paper_only(true),
+            bybit: tr_data::BybitClient::new(),
             config_root,
-            active_symbol: "MRNA-USD".to_string(),
-            active_interval: 9,
+            active_symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            active_interval: 1,
             active_params: StrategyParams::default(),
             session_phase: MarketSessionPhase::OpenSessionActive,
             running: true,
@@ -186,6 +237,8 @@ impl PaperTradingBot {
         let _ = bot.reload_config();
         if let Err(e) = bot.restore_state() {
             tracing::warn!("Paper state restore failed; retaining configured defaults: {e:#}");
+        } else if let Err(e) = bot.persist_state() {
+            tracing::warn!("Canonical BTCUSDT paper state migration could not be saved: {e:#}");
         }
         if !bot.positions.is_empty()
             && let Ok(mut sys) = load_trading_system(&bot.config_root)
@@ -197,27 +250,41 @@ impl PaperTradingBot {
             }
         }
         if tokio::runtime::Handle::try_current().is_ok() {
-            let mut syms = vec![bot.active_symbol.clone()];
-            for s in bot.positions.keys() {
-                if !syms.contains(s) {
-                    syms.push(s.clone());
-                }
-            }
-            bot.qfex.start_mds_stream(syms);
+            let bybit = bot.bybit.clone();
+            let cache_path = runtime_dir(&bot.config_root).join("bars.sqlite3");
+            tokio::spawn(async move {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+                let reader = tokio::spawn(async move { bybit.run_public_websocket_persisted(cache_path, tx).await });
+                while rx.recv().await.is_some() {}
+                let _ = reader.await;
+            });
         }
         bot
     }
 
     async fn fetch_1m_qfex(&self, sym: &str, limit: usize) -> Vec<Bar> {
-        self.qfex.fetch_candles(sym, "1m", limit).await.unwrap_or_default()
+        if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
+            return self
+                .bybit
+                .fetch_trailing_1m_candles()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .rev()
+                .take(limit)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+        }
+        Vec::new()
     }
 
     async fn fetch_last_price_qfex(&self, sym: &str) -> Result<f64> {
-        let px = self.qfex.fetch_last_price(sym).await?;
-        if px.is_finite() && px > 0.0 {
-            return Ok(px);
+        if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
+            return self.bybit.fetch_last_price().await;
         }
-        bail!("QFEX quote unavailable for {sym}")
+        bail!("symbol {sym} is outside the fixed BTCUSDT universe")
     }
 
     fn merge_candles_map(map: &mut HashMap<String, Vec<Bar>>, symbol: &str, new_bars: Vec<Bar>) -> Vec<Bar> {
@@ -235,8 +302,8 @@ impl PaperTradingBot {
         Self::merge_candles_map(&mut self.candle_history, symbol, new_bars)
     }
 
-    fn state_path(&self) -> PathBuf {
-        self.config_root.join("paper_trader_state.json")
+    fn state_db_path(&self) -> PathBuf {
+        runtime_dir(&self.config_root).join("state.sqlite3")
     }
 
     fn record_alert(&mut self, alert: SignalAlert) {
@@ -251,7 +318,7 @@ impl PaperTradingBot {
     /// Atomically persists the complete local paper account. Remote alerts are deliberately
     /// excluded from this transaction: execution never waits for notification delivery.
     pub fn persist_state(&self) -> Result<()> {
-        std::fs::create_dir_all(&self.config_root)?;
+        std::fs::create_dir_all(runtime_dir(&self.config_root))?;
         let state = PersistedPaperState {
             version: 1,
             active_symbol: self.active_symbol.clone(),
@@ -271,25 +338,30 @@ impl PaperTradingBot {
             last_session_open: self.last_session_open,
             status_message: self.status_message.clone(),
         };
-        let path = self.state_path();
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec_pretty(&state)?)?;
-        std::fs::rename(&temporary, &path)?;
+        let conn = rusqlite::Connection::open(self.state_db_path())?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS paper_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);")?;
+        conn.execute("INSERT INTO paper_state(id,payload,updated_at) VALUES (1,?1,unixepoch()) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at", params![serde_json::to_string(&state)?])?;
         Ok(())
     }
 
     fn restore_state(&mut self) -> Result<()> {
-        let path = self.state_path();
-        if !path.exists() {
-            return Ok(());
-        }
-        let state: PersistedPaperState = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let Some(state) = load_persisted_state(&self.config_root)? else { return Ok(()) };
         if state.version != 1 {
             bail!("unsupported paper state version {}", state.version);
         }
-        self.active_symbol = tr_data::to_qfex_symbol(&state.active_symbol);
+        self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         self.active_interval = normalize_strategy_interval(state.active_interval);
         self.active_params = state.active_params;
+        // Migrate older persisted BTC paper states that predate mandatory
+        // trailing protection. Existing state must not silently disable the
+        // new risk layer after a restart.
+        let defaults = StrategyParams::default();
+        if self.active_params.trailing_activation_pct <= 0.0 {
+            self.active_params.trailing_activation_pct = defaults.trailing_activation_pct;
+        }
+        if self.active_params.trailing_stop_pct <= 0.0 {
+            self.active_params.trailing_stop_pct = defaults.trailing_stop_pct;
+        }
         self.running = state.running;
         self.positions = state.positions;
         self.total_super_balance = state.total_super_balance;
@@ -317,6 +389,10 @@ impl PaperTradingBot {
         self.positions.get(symbol).map(|p| p.qty > 0.0).unwrap_or(false)
     }
 
+    pub fn has_any_open_position(&self) -> bool {
+        self.positions.values().any(|p| p.qty > 0.0)
+    }
+
     /// Returns a reference to the active position for a symbol if one exists.
     pub fn position_for(&self, symbol: &str) -> Option<&PaperPosition> {
         self.positions.get(symbol)
@@ -339,8 +415,8 @@ impl PaperTradingBot {
 
     /// Reloads portfolio and active symbol strategy from disk.
     pub fn reload_config(&mut self) -> Result<()> {
-        let sys = load_trading_system(&self.config_root)?;
-        self.active_symbol = tr_data::to_qfex_symbol(&sys.active_symbol);
+        let _sys = load_trading_system(&self.config_root)?;
+        self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
         self.active_interval = normalize_strategy_interval(strat.interval);
         self.active_params = strat.params;
@@ -357,7 +433,8 @@ impl PaperTradingBot {
 
     /// Switches the active trading symbol; each symbol independently maintains its own single position.
     pub fn switch_symbol(&mut self, new_symbol: &str) -> Result<()> {
-        let normalized = tr_data::to_qfex_symbol(new_symbol);
+        tr_data::validate_symbol(new_symbol)?;
+        let normalized = tr_data::BYBIT_SYMBOL.to_string();
         self.active_symbol = normalized.clone();
 
         // Update trading_system.json
@@ -469,6 +546,11 @@ impl PaperTradingBot {
         _legacy_bars_1h: Option<&[Bar]>,
         candidate_count: usize,
     ) -> Result<(StrategyParams, BacktestResult)> {
+        // RULES.md: optimization may use only the trailing five days of persisted
+        // BTCUSDT 1m data. Keep this boundary here as a second line of defence
+        // for UI/manual callers as well as the unattended scheduler.
+        const MAX_OPTIMIZATION_BARS: usize = 5 * 24 * 60;
+        let bars = if bars.len() > MAX_OPTIMIZATION_BARS { &bars[bars.len() - MAX_OPTIMIZATION_BARS..] } else { bars };
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
         let mut best_interval = normalize_strategy_interval(self.active_interval);
         let mut best_params = self.active_params.clone();
@@ -556,25 +638,50 @@ impl PaperTradingBot {
 
                     let train_bars = &eval_bars[..train_count];
                     let train_mask = &eval_jepa_mask[..train_count];
-                    let mut fold_winner = &self.active_params;
-                    let mut best_in_sample_score = f64::NEG_INFINITY;
-                    let mut best_in_sample_qual = false;
-
-                    for cand in candidates {
-                        let tr_res = run_backtest_with_jepa_mask(
-                            symbol, iv, train_bars, cand, capital, 0.95, 2.0, 0.0, train_mask,
-                        );
-                        if tr_res.total_trades >= 2 {
-                            let q = tr_res.win_rate >= 80.0 && tr_res.total_return_pct > 0.0;
-                            let score = tr_res.total_return_pct + tr_res.win_rate * 0.02;
-                            if (q && !best_in_sample_qual) || (q == best_in_sample_qual && score > best_in_sample_score)
-                            {
-                                best_in_sample_qual = q;
-                                best_in_sample_score = score;
-                                fold_winner = cand;
-                            }
-                        }
-                    }
+                    // Long and short candidates are independent research jobs. Run both
+                    // pools concurrently so a strong long search cannot starve short testing.
+                    let long_candidates: Vec<_> = candidates
+                        .iter()
+                        .filter(|p| matches!(p.direction, crate::model::TradeDirection::Long))
+                        .cloned()
+                        .collect();
+                    let short_candidates: Vec<_> = candidates
+                        .iter()
+                        .filter(|p| matches!(p.direction, crate::model::TradeDirection::Short))
+                        .cloned()
+                        .collect();
+                    let (long_best, short_best) = std::thread::scope(|scope| {
+                        let long = scope.spawn(|| {
+                            best_in_sample_candidate(symbol, iv, train_bars, train_mask, capital, long_candidates)
+                        });
+                        let short = scope.spawn(|| {
+                            best_in_sample_candidate(symbol, iv, train_bars, train_mask, capital, short_candidates)
+                        });
+                        (long.join().ok().flatten(), short.join().ok().flatten())
+                    });
+                    let _ = crate::storage::record_optimizer_direction_run(
+                        &self.config_root,
+                        symbol,
+                        iv,
+                        "Long",
+                        candidates.iter().filter(|p| matches!(p.direction, crate::model::TradeDirection::Long)).count(),
+                    );
+                    let _ = crate::storage::record_optimizer_direction_run(
+                        &self.config_root,
+                        symbol,
+                        iv,
+                        "Short",
+                        candidates
+                            .iter()
+                            .filter(|p| matches!(p.direction, crate::model::TradeDirection::Short))
+                            .count(),
+                    );
+                    let fold_winner_owned = [long_best, short_best]
+                        .into_iter()
+                        .flatten()
+                        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
+                        .map(|(p, _, _)| p);
+                    let fold_winner = fold_winner_owned.as_ref().unwrap_or(&self.active_params);
 
                     let fold_oos = run_backtest_range_with_jepa_mask(
                         symbol,
@@ -596,9 +703,11 @@ impl PaperTradingBot {
 
                 if !fold_results.is_empty() {
                     let stitched = stitch_walk_forward_results(symbol, iv, &latest_fold_params, capital, &fold_results);
-                    if stitched.total_trades >= 3 {
+                    let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &stitched);
+                    if stitched.total_trades >= MIN_PROMOTION_TRADES {
                         let qualifies = stitched.win_rate >= 79.0;
-                        let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 79.0;
+                        let current_qualifies =
+                            best_result.total_trades >= MIN_PROMOTION_TRADES && best_result.win_rate >= 79.0;
                         if (qualifies && !current_qualifies)
                             || (qualifies == current_qualifies
                                 && stitched.total_return_pct > best_result.total_return_pct)
@@ -613,12 +722,17 @@ impl PaperTradingBot {
             }
 
             // Fallback only for very short bar slices
+            let mut interval_best: Option<BacktestResult> = None;
             for cand in candidates {
                 let res =
                     run_backtest_with_jepa_mask(symbol, iv, &eval_bars, cand, capital, 0.95, 2.0, 0.0, &eval_jepa_mask);
-                if res.total_trades >= 3 {
+                if interval_best.as_ref().is_none_or(|best| res.total_return_pct > best.total_return_pct) {
+                    interval_best = Some(res.clone());
+                }
+                if res.total_trades >= MIN_PROMOTION_TRADES {
                     let qualifies = res.win_rate >= 79.0;
-                    let current_qualifies = best_result.total_trades >= 3 && best_result.win_rate >= 79.0;
+                    let current_qualifies =
+                        best_result.total_trades >= MIN_PROMOTION_TRADES && best_result.win_rate >= 79.0;
                     if (qualifies && !current_qualifies)
                         || (qualifies == current_qualifies && res.total_return_pct > best_result.total_return_pct)
                     {
@@ -627,6 +741,9 @@ impl PaperTradingBot {
                         best_result = res;
                     }
                 }
+            }
+            if let Some(interval_result) = interval_best {
+                let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &interval_result);
             }
         }
 
@@ -644,7 +761,7 @@ impl PaperTradingBot {
                     0.0,
                     &eval_jepa_mask,
                 );
-                if res.total_trades >= 3 && res.total_return_pct > best_result.total_return_pct {
+                if res.total_trades >= MIN_PROMOTION_TRADES && res.total_return_pct > best_result.total_return_pct {
                     best_params = cand.clone();
                     best_result = res;
                 }
@@ -775,10 +892,8 @@ impl PaperTradingBot {
         });
         report.qualified.truncate(6);
         if let Ok(mut sys) = load_trading_system(&self.config_root) {
-            sys.active_symbols = report.qualified.iter().map(|q| tr_data::to_qfex_symbol(&q.symbol)).collect();
-            if sys.active_symbols.is_empty() {
-                sys.active_symbols.push(tr_data::to_qfex_symbol(&self.active_symbol));
-            }
+            sys.active_symbols = vec![tr_data::BYBIT_SYMBOL.to_string()];
+            sys.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
             let _ = save_trading_system(&self.config_root, &sys);
         }
 
@@ -810,7 +925,7 @@ impl PaperTradingBot {
         if tail_limit.is_some() && self.last_saved_1m_sig.get(sym) == Some(&sig) {
             return;
         }
-        if let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
+        if let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")) {
             let one_minute_slice = match tail_limit {
                 Some(n) => &accumulated[accumulated.len().saturating_sub(n)..],
                 None => accumulated,
@@ -831,7 +946,7 @@ impl PaperTradingBot {
     #[allow(dead_code)]
     fn process_sweep_symbol(&mut self, sym: &str, active_norm: &str, bars_1m: Vec<Bar>) {
         // Load canonical 1m DB candles first so optimization always tests full DB + fresh pulls.
-        if let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+        if let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
             && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
             && !db_bars.is_empty()
         {
@@ -856,7 +971,7 @@ impl PaperTradingBot {
     /// Scheduler 1: Daily/manual QFEX active-symbol discovery, persisted to SQLite `active_universe`.
     pub async fn run_discovery_scheduler(&mut self, force: bool) -> Result<Vec<String>> {
         let now_ts = chrono::Utc::now().timestamp();
-        let cached_universe = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+        let cached_universe = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
             .and_then(|c| c.load_active_universe())
             .unwrap_or_default();
         self.active_universe_count = cached_universe.len();
@@ -866,44 +981,28 @@ impl PaperTradingBot {
             return Ok(cached_universe);
         }
 
-        self.fetch_status = "Fetching QFEX active symbols...".to_string();
-        match self.qfex.fetch_single_stock_symbols().await {
-            Ok(raw) => {
-                let filtered: Vec<String> = raw
-                    .into_iter()
-                    .map(|s| tr_data::to_qfex_symbol(&s))
-                    .filter(|s| s != "ANT-USD" && s != "OMH-USD")
-                    .collect();
-                if filtered.is_empty() {
-                    self.fetch_status = "Fetch failed: QFEX returned 0 symbols".to_string();
-                    bail!("QFEX returned 0 symbols");
-                }
-                if let Ok(mut cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")) {
-                    let _ = cache.save_active_universe(&filtered);
-                    let _ = cache.replace_qfex_symbols(&filtered, now_ts);
-                }
-                self.active_universe_count = filtered.len();
-                self.last_discovery_ts = Some(now_ts);
-                self.ingestion_cursor = 0;
-                let backtest_interval_secs =
-                    if crate::optimizer::is_open_session_or_preopen(now_ts) { 1800 } else { 3600 };
-                if self.last_backtest_completed_ts.is_none_or(|ts| now_ts - ts >= backtest_interval_secs) {
-                    self.pending_full_universe_test = true;
-                }
-                self.fetch_status = format!("Fetched {} QFEX symbols", filtered.len());
-                Ok(filtered)
+        self.fetch_status = "Using fixed Bybit BTCUSDT universe".to_string();
+        {
+            let filtered = vec![tr_data::BYBIT_SYMBOL.to_string()];
+            if let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")) {
+                let _ = cache.save_active_universe(&filtered);
             }
-            Err(e) => {
-                self.fetch_status = format!("Fetch failed: {e}");
-                Err(e)
+            self.active_universe_count = filtered.len();
+            self.last_discovery_ts = Some(now_ts);
+            self.ingestion_cursor = 0;
+            let backtest_interval_secs = 900;
+            if self.last_backtest_completed_ts.is_none_or(|ts| now_ts - ts >= backtest_interval_secs) {
+                self.pending_full_universe_test = true;
             }
+            self.fetch_status = "Bybit BTCUSDT universe ready".to_string();
+            Ok(filtered)
         }
     }
 
     /// Scheduler 2: Incremental, rate-limited 1-minute candle delta ingestion for persisted universe symbols.
     /// Fetches only missing bars since `latest_bar_ts` (no full 1,000-bar re-downloads, no duplicates).
     pub async fn run_candle_ingestion_scheduler(&mut self) -> Result<()> {
-        let universe = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+        let universe = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
             .and_then(|c| c.load_active_universe())
             .unwrap_or_default();
         self.active_universe_count = universe.len();
@@ -913,8 +1012,9 @@ impl PaperTradingBot {
         }
 
         let now_ts = chrono::Utc::now().timestamp();
-        let cache_opt = tr_data::BarCache::open(self.config_root.join("bars.sqlite3")).ok();
-        let mut target: Option<(usize, String, Option<i64>, Option<i64>, usize)> = None;
+        let cache_opt = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")).ok();
+        type IngestionTarget = (usize, String, Option<i64>, Option<i64>, usize);
+        let mut target: Option<IngestionTarget> = None;
         for _ in 0..universe.len() {
             let idx = self.ingestion_cursor % universe.len();
             self.ingestion_cursor = self.ingestion_cursor.wrapping_add(1);
@@ -929,21 +1029,21 @@ impl PaperTradingBot {
             target = Some((idx, sym, latest_ts, earliest_ts, count));
             break;
         }
-        let Some((idx, sym, latest_ts, earliest_ts, count)) = target else {
+        let Some((idx, sym, latest_ts, _earliest_ts, count)) = target else {
             self.candle_ingestion_progress = format!("Up-to-date ({}/{})", universe.len(), universe.len());
             return Ok(());
         };
 
-        if count < 7200
-            && let Some(min_ts) = earliest_ts
-        {
+        if count < tr_data::FIVE_DAYS_ONE_MINUTE_BARS {
             self.candle_ingestion_progress =
                 format!("Backfilling {}/{} ({}, {}/7200)", idx + 1, universe.len(), sym, count);
-            let from_ts = min_ts - 1000 * 60;
-            if let Ok(older_bars) = self.qfex.fetch_1m_candles_range(&sym, from_ts, min_ts).await
-                && !older_bars.is_empty()
+            if sym == tr_data::BYBIT_SYMBOL
+                && let Ok(bars) = self.bybit.fetch_trailing_1m_candles().await
             {
-                let accumulated = self.merge_candles(&sym, older_bars);
+                if let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")) {
+                    cache.store_bybit_btc_1m(&bars)?;
+                }
+                let accumulated = self.merge_candles(&sym, bars);
                 self.persist_all_intervals(&sym, &accumulated, None);
             }
             return Ok(());
@@ -959,7 +1059,7 @@ impl PaperTradingBot {
         let bars_1m = self.fetch_1m_qfex(&sym, delta_limit).await;
         if !bars_1m.is_empty() {
             if !self.candle_history.contains_key(&sym)
-                && let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+                && let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
                 && let Ok(db_bars) = cache.load(&sym, Timeframe::M1, 10_000)
                 && !db_bars.is_empty()
             {
@@ -975,8 +1075,8 @@ impl PaperTradingBot {
     /// Ranks backtest results by configured win-rate threshold (>=80%) then return %, keeping the top 6.
     pub fn rank_top_six_candidates(mut results: Vec<BacktestResult>) -> Vec<BacktestResult> {
         results.sort_by(|a, b| {
-            let a_qual = a.total_trades >= 3 && a.win_rate >= 80.0 && a.total_return_pct > 0.0;
-            let b_qual = b.total_trades >= 3 && b.win_rate >= 80.0 && b.total_return_pct > 0.0;
+            let a_qual = a.total_trades >= MIN_PROMOTION_TRADES && a.win_rate >= 80.0 && a.total_return_pct > 0.0;
+            let b_qual = b.total_trades >= MIN_PROMOTION_TRADES && b.win_rate >= 80.0 && b.total_return_pct > 0.0;
             b_qual
                 .cmp(&a_qual)
                 .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
@@ -986,7 +1086,7 @@ impl PaperTradingBot {
         results
     }
 
-    /// Scheduler 3: Backtest/optimization cycle every 30 minutes during open session
+    /// Scheduler 3: Backtest/optimization cycle every 15 minutes after completion
     /// (`08:30–16:00 ET` Mon–Fri) and every 60 minutes outside open session hours.
     /// - On session transitions (`08:30 ET` -> any best interval; `16:00 ET` -> `44m` best candidates),
     ///   replaces non-open-position symbols with the new regime's best qualifying candidates while
@@ -996,7 +1096,7 @@ impl PaperTradingBot {
     pub async fn run_backtest_scheduler(&mut self, force: bool) -> Result<()> {
         let now_ts = chrono::Utc::now().timestamp();
         let in_session = crate::optimizer::is_open_session_or_preopen(now_ts);
-        let interval_secs = if in_session { 1800 } else { 3600 };
+        let interval_secs = 900;
 
         let existing_active: Vec<String> = load_trading_system(&self.config_root)
             .map(|sys| {
@@ -1034,7 +1134,7 @@ impl PaperTradingBot {
         }
 
         self.backtest_cycle_status = "Running backtest cycle...".to_string();
-        let mut universe = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+        let mut universe = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
             .and_then(|c| c.load_active_universe())
             .unwrap_or_default();
         if universe.is_empty()
@@ -1055,24 +1155,30 @@ impl PaperTradingBot {
         for sym in &universe {
             let mut bars_1m = self.candle_history.get(sym).cloned().unwrap_or_default();
             if bars_1m.is_empty()
-                && let Ok(cache) = tr_data::BarCache::open(self.config_root.join("bars.sqlite3"))
+                && let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
                 && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 5000)
             {
                 bars_1m = db_bars;
             }
+            const MAX_OPTIMIZATION_BARS: usize = 5 * 24 * 60;
+            if bars_1m.len() > MAX_OPTIMIZATION_BARS {
+                let start = bars_1m.len() - MAX_OPTIMIZATION_BARS;
+                bars_1m = bars_1m[start..].to_vec();
+            }
             if bars_1m.is_empty() {
                 continue;
             }
-            let recent_vol_n = bars_1m.len().min(44 * 20).max(1);
-            let avg_vol = bars_1m.iter().rev().take(recent_vol_n).map(|b| b.volume.max(0.0)).sum::<f64>()
-                / recent_vol_n as f64;
+            let recent_vol_n = bars_1m.len().clamp(1, 44 * 20);
+            let avg_vol =
+                bars_1m.iter().rev().take(recent_vol_n).map(|b| b.volume.max(0.0)).sum::<f64>() / recent_vol_n as f64;
             vol_by_sym.insert(tr_data::to_qfex_symbol(sym), avg_vol);
             let prev_interval = self.active_interval;
             let prev_params = self.active_params.clone();
-            if let Ok((params, res)) = self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 128 })
+            if let Ok((params, res)) = self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 100_000 })
                 && res.total_trades > 0
             {
                 let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &res);
+                let _ = crate::storage::save_winning_strategy(&self.config_root, sym, &res, 0, "interval_winner");
                 // Update params/interval for symbols already in the list ONLY if they have no open position.
                 let norm_sym = tr_data::to_qfex_symbol(sym);
                 if existing_active.contains(&norm_sym)
@@ -1108,8 +1214,8 @@ impl PaperTradingBot {
 
         let mut ranked = results.clone();
         ranked.sort_by(|a, b| {
-            let a_qual = a.total_trades >= 3 && a.win_rate >= 80.0 && a.total_return_pct > 0.0;
-            let b_qual = b.total_trades >= 3 && b.win_rate >= 80.0 && b.total_return_pct > 0.0;
+            let a_qual = a.total_trades >= MIN_PROMOTION_TRADES && a.win_rate >= 80.0 && a.total_return_pct > 0.0;
+            let b_qual = b.total_trades >= MIN_PROMOTION_TRADES && b.win_rate >= 80.0 && b.total_return_pct > 0.0;
             if !in_session {
                 let a_vol = vol_by_sym.get(&tr_data::to_qfex_symbol(&a.symbol)).copied().unwrap_or(0.0);
                 let b_vol = vol_by_sym.get(&tr_data::to_qfex_symbol(&b.symbol)).copied().unwrap_or(0.0);
@@ -1119,7 +1225,9 @@ impl PaperTradingBot {
             } else {
                 b_qual
                     .cmp(&a_qual)
-                    .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| {
+                        b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal)
+                    })
                     .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
             }
         });
@@ -1144,7 +1252,7 @@ impl PaperTradingBot {
                     .unwrap_or(0.0);
                 let best_cand = ranked
                     .iter()
-                    .find(|r| r.total_trades >= 3 && r.win_rate >= 80.0 && r.total_return_pct > 0.0);
+                    .find(|r| r.total_trades >= MIN_PROMOTION_TRADES && r.win_rate >= 80.0 && r.total_return_pct > 0.0);
                 let chosen = match (cur_flat, best_cand) {
                     (Some(cur), Some(best)) => {
                         let best_sym = tr_data::to_qfex_symbol(&best.symbol);
@@ -1203,7 +1311,8 @@ impl PaperTradingBot {
                 let mut switched_count = 0usize;
                 for res in &ranked {
                     let norm = tr_data::to_qfex_symbol(&res.symbol);
-                    let qualifies = res.total_trades >= 3 && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
+                    let qualifies =
+                        res.total_trades >= MIN_PROMOTION_TRADES && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
                     if !qualifies || active.contains(&norm) {
                         continue;
                     }
@@ -1270,6 +1379,15 @@ impl PaperTradingBot {
         }
 
         ranked.truncate(Self::MAX_WATCHLIST_SYMBOLS);
+        for (rank, result) in ranked.iter().take(5).enumerate() {
+            let _ = crate::storage::save_winning_strategy(
+                &self.config_root,
+                &result.symbol,
+                result,
+                rank + 1,
+                "cycle_top5",
+            );
+        }
         self.top_six_candidates = ranked;
 
         self.pending_full_universe_test = false;
@@ -1281,7 +1399,11 @@ impl PaperTradingBot {
     }
 
     fn out_of_hours_score(res: &BacktestResult, avg_vol: f64) -> f64 {
-        if res.total_trades < 3 || res.win_rate < 80.0 || res.total_return_pct <= 0.0 || avg_vol <= 0.0 {
+        if res.total_trades < MIN_PROMOTION_TRADES
+            || res.win_rate < 80.0
+            || res.total_return_pct <= 0.0
+            || avg_vol <= 0.0
+        {
             return 0.0;
         }
         res.total_return_pct * (res.win_rate / 100.0) * (1.0 + avg_vol).ln().max(0.1)
@@ -1311,7 +1433,7 @@ impl PaperTradingBot {
         let _ = self.run_candle_ingestion_scheduler().await;
         let _ = self.run_backtest_scheduler(false).await;
 
-        let active_norm = tr_data::to_qfex_symbol(&self.active_symbol);
+        let active_norm = tr_data::BYBIT_SYMBOL.to_string();
         let now_ts = chrono::Utc::now().timestamp();
         let phase = get_market_session_phase(now_ts);
         self.session_phase = phase;
@@ -1319,19 +1441,8 @@ impl PaperTradingBot {
         let et_str =
             utc_to_us_eastern(now_ts).map(|et| et.format("%H:%M:%S ET").to_string()).unwrap_or_else(|| "ET".into());
 
-        // 24x7 QFEX US Equity Execution:
-        // - During pre-open/open (07:30–18:00 ET): evaluate active_symbols + open positions.
-        // - Out-of-hours: evaluate only the single best symbol + any open positions.
-        let in_session = crate::optimizer::is_open_session_or_preopen(now_ts);
-        let mut symbols_to_check = vec![active_norm.clone()];
-        if in_session && let Ok(sys) = load_trading_system(&self.config_root) {
-            for s in sys.active_symbols {
-                let norm = tr_data::to_qfex_symbol(&s);
-                if norm != "ANT-USD" && norm != "OMH-USD" && !symbols_to_check.contains(&norm) {
-                    symbols_to_check.push(norm);
-                }
-            }
-        }
+        // Crypto is continuous: always evaluate the one fixed BTCUSDT instrument.
+        let mut symbols_to_check = vec![tr_data::BYBIT_SYMBOL.to_string()];
         for sym in self.positions.keys() {
             if !symbols_to_check.contains(sym) {
                 symbols_to_check.push(sym.clone());
@@ -1345,7 +1456,7 @@ impl PaperTradingBot {
                 Ok(px) => px,
                 Err(e) => {
                     if sym == active_norm {
-                        self.status_message = format!("QFEX quote error for {}: {e}", sym);
+                        self.status_message = format!("Bybit BTCUSDT quote error for {}: {e}", sym);
                     }
                     continue;
                 }
@@ -1361,8 +1472,10 @@ impl PaperTradingBot {
             } else {
                 (44, StrategyParams::default())
             };
-            let strat_interval =
-                if crate::optimizer::is_open_session_or_preopen(now_ts) { raw_interval } else { 44 };
+            // BTCUSDT trades continuously. Keep the persisted optimizer-selected interval
+            // active across the full 24x7 paper-trading loop; equity-market session clocks
+            // must never alter crypto strategy cadence.
+            let strat_interval = raw_interval;
             let strat_iv_label = format_interval_label(strat_interval);
 
             let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
@@ -1372,15 +1485,24 @@ impl PaperTradingBot {
             if bars.is_empty() {
                 continue;
             }
-            let signals = evaluate_signals(&bars, &strat_params);
+            // Use only completed strategy candles. This is the same causal input
+            // supplied to the backtester; the still-forming bucket can never create
+            // a paper-only signal or repaint an entry/exit.
+            let signal_bars = if bars.len() > 1 { &bars[..bars.len() - 1] } else { &bars[..] };
+            let signals = evaluate_signals(signal_bars, &strat_params);
             let latest_signal = signals.last();
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
-                let mut risk_tracker = RiskTracker::new(sym.clone(), pos.entry_price, pos.qty, strat_params.clone());
-                risk_tracker.peak_price = pos.peak_price.max(current_price);
+                let position_params =
+                    pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
+                let mut risk_tracker = RiskTracker::new(sym.clone(), pos.entry_price, pos.qty, position_params.clone());
+                let short = matches!(position_params.direction, crate::model::TradeDirection::Short);
+                risk_tracker.peak_price =
+                    if short { pos.peak_price.min(current_price) } else { pos.peak_price.max(current_price) };
                 pos.peak_price = risk_tracker.peak_price;
                 pos.trailing_armed = risk_tracker.is_trailing_armed();
+                pos.trailing_stop_price = risk_tracker.trailing_stop_price();
 
                 let mut exit_reason = None;
 
@@ -1392,16 +1514,18 @@ impl PaperTradingBot {
                 // Check candle open cross downward
                 if exit_reason.is_none()
                     && let Some(sig) = latest_signal
-                    && sig.close_signal
+                    && ((short && sig.reverse_signal) || (!short && sig.close_signal))
                 {
-                    exit_reason = Some("OPEN_CROSSED_GRID_DOWN");
+                    exit_reason = Some(if short { "LONG_SIGNAL_REVERSAL" } else { "OPEN_CROSSED_GRID_DOWN" });
                 }
 
                 // Signal-only JEPA & AI exit assessment: allow extending profit take on
                 // TAKE_PROFIT or OPEN_CROSSED_GRID_DOWN when JEPA is BULLISH or AI says BUY
                 // (never override hard STOP_LOSS or TRAILING_STOP).
                 if let Some(reason) = exit_reason
-                    && (reason == "TAKE_PROFIT" || reason == "OPEN_CROSSED_GRID_DOWN")
+                    && (reason == "TAKE_PROFIT"
+                        || reason == "OPEN_CROSSED_GRID_DOWN"
+                        || reason == "QUOTE_CROSSED_GRID_DOWN")
                 {
                     let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym);
                     let jepa_dir = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
@@ -1438,16 +1562,22 @@ impl PaperTradingBot {
                 }
 
                 if let Some(reason) = exit_reason {
-                    let exit_price = current_price * (1.0 - 0.0002);
+                    let exit_price =
+                        if short { current_price * (1.0 + 0.0002) } else { current_price * (1.0 - 0.0002) };
                     let entry_notional = pos.entry_price * pos.qty;
                     let exit_notional = exit_price * pos.qty;
-                    let entry_comm = tr_data::calculate_qfex_execution_fee(entry_notional, false);
-                    let exit_comm = tr_data::calculate_qfex_execution_fee(exit_notional, false);
+                    let entry_comm = tr_data::calculate_bybit_execution_fee(entry_notional, false);
+                    let exit_comm = tr_data::calculate_bybit_execution_fee(exit_notional, false);
                     let costs = entry_comm + exit_comm;
-                    let gross = (exit_price - pos.entry_price) * pos.qty;
+                    let gross = if short {
+                        (pos.entry_price - exit_price) * pos.qty
+                    } else {
+                        (exit_price - pos.entry_price) * pos.qty
+                    };
                     let net = gross - costs;
-                    self.paper_balance += pos.qty * exit_price - exit_comm;
-                    let return_pct = if entry_notional > 0.0 { (net / entry_notional) * 100.0 } else { 0.0 };
+                    let released_margin = entry_notional / tr_data::ISOLATED_LEVERAGE as f64;
+                    self.paper_balance += released_margin + gross - exit_comm;
+                    let return_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
                     let trade = Trade {
                         entry_time: pos.entry_time.clone(),
@@ -1460,9 +1590,16 @@ impl PaperTradingBot {
                         net_pnl: net,
                         return_pct,
                         reason: reason.to_string(),
+                        strategy_snapshot: pos.strategy_snapshot.clone().map(|mut snapshot| {
+                            snapshot.exit_grid = latest_signal.map(|signal| signal.grid.clone());
+                            snapshot
+                        }),
                     };
 
                     self.positions.remove(&sym);
+                    if reason == "LONG_SIGNAL_REVERSAL" || reason == "OPEN_CROSSED_GRID_DOWN" {
+                        self.last_traded_bar_time.remove(&sym);
+                    }
                     self.last_trade = Some(trade.clone());
                     self.trade_history.push(trade);
 
@@ -1487,7 +1624,7 @@ impl PaperTradingBot {
                     publish_remote_alert(&alert);
 
                     let msg = format!(
-                        "ORDER EXECUTED: SELL {} x {:.3} @ ${:.2} (Reason: {}, PnL: ${:+.2} USD, QFEX Fee: ${:.4})",
+                        "PAPER EXECUTED: SELL {} x {:.3} @ ${:.2} (Reason: {}, PnL: ${:+.2} USD, Bybit Fee: ${:.4})",
                         sym, pos.qty, exit_price, reason, net, costs
                     );
                     tracing::info!("{msg}");
@@ -1510,9 +1647,16 @@ impl PaperTradingBot {
                 let bar_time = latest_signal.map(|s| s.bar_time).unwrap_or(0);
                 let already_traded_bar = bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&bar_time);
                 let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
+                let short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
                 let ai_allows_entry = cached_agent
                     .as_ref()
-                    .map(|(stance, _, _)| *stance != crate::trading_agents::AgentStance::Sell)
+                    .map(|(stance, _, _)| {
+                        if short {
+                            *stance == crate::trading_agents::AgentStance::Sell
+                        } else {
+                            *stance != crate::trading_agents::AgentStance::Sell
+                        }
+                    })
                     .unwrap_or(true);
                 let ai_stance_str = cached_agent
                     .as_ref()
@@ -1523,7 +1667,7 @@ impl PaperTradingBot {
                     })
                     .unwrap_or("N/A");
 
-                if !self.has_open_position(&sym)
+                if !self.has_any_open_position()
                     && !already_traded_bar
                     && let Some(sig) = latest_signal
                     && sig.long_signal
@@ -1541,8 +1685,10 @@ impl PaperTradingBot {
                     }
                     // Signal-only JEPA & AI triggering: only evaluate when a BUY signal actually occurs.
                     let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym);
-                    let jepa_allows_entry =
-                        jepa_forecast.as_ref().is_some_and(|j| j.direction == "BULLISH" && j.confidence >= 0.50);
+                    let jepa_allows_entry = jepa_forecast.as_ref().is_some_and(|j| {
+                        (short && j.direction == "BEARISH" || !short && j.direction == "BULLISH")
+                            && j.confidence >= 0.50
+                    });
                     let jepa_dir_str = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
                     let bg_ctx = format!(
                         "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: BUY ({:?}) | JEPA: {} | LastPx: {:.2}",
@@ -1559,16 +1705,25 @@ impl PaperTradingBot {
                         );
                         continue;
                     }
-                    let entry_price = current_price * (1.0 + 0.0002);
+                    let entry_price = if sym == tr_data::BYBIT_SYMBOL {
+                        self.bybit
+                            .best_bid_ask()
+                            .await
+                            .map(|(bid, ask)| if short { ask } else { bid })
+                            .unwrap_or(current_price)
+                    } else {
+                        current_price
+                    };
                     let available_cash = self.paper_balance.max(0.0);
-                    let unit_cost = entry_price + tr_data::calculate_qfex_execution_fee(entry_price, false);
+                    let leverage = tr_data::ISOLATED_LEVERAGE as f64;
+                    let unit_cost = entry_price / leverage + tr_data::calculate_bybit_execution_fee(entry_price, true);
                     // QFEX fractional lot size 0.001 (essential for $100 USD zero-leverage US equities)
                     let mut qty =
                         if unit_cost > 0.0 { ((available_cash / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
                     while qty >= 0.001 {
                         let notional = qty * entry_price;
-                        let fee = tr_data::calculate_qfex_execution_fee(notional, false);
-                        if notional + fee <= available_cash + 1e-6 {
+                        let fee = tr_data::calculate_bybit_execution_fee(notional, true);
+                        if notional / leverage + fee <= available_cash + 1e-6 {
                             break;
                         }
                         qty = ((qty - 0.001) * 1000.0).round() / 1000.0;
@@ -1576,13 +1731,9 @@ impl PaperTradingBot {
 
                     if qty >= 0.001 {
                         let notional = qty * entry_price;
-                        let fee = tr_data::calculate_qfex_execution_fee(notional, false);
-                        if let Err(err) =
-                            self.qfex.submit_zero_leverage_order(&sym, "BUY", qty, entry_price, available_cash).await
-                        {
-                            tracing::warn!("QFEX zero-leverage order rejected for {}: {}", sym, err);
-                        } else {
-                            self.paper_balance = (self.paper_balance - (notional + fee)).max(0.0);
+                        let fee = tr_data::calculate_bybit_execution_fee(notional, true);
+                        if sym == tr_data::BYBIT_SYMBOL {
+                            self.paper_balance = (self.paper_balance - (notional / leverage + fee)).max(0.0);
                             let new_pos = PaperPosition {
                                 symbol: sym.clone(),
                                 qty,
@@ -1590,6 +1741,14 @@ impl PaperTradingBot {
                                 entry_time: chrono::Utc::now().to_rfc3339(),
                                 peak_price: entry_price,
                                 trailing_armed: false,
+                                trailing_stop_price: None,
+                                strategy_snapshot: Some(TradeStrategySnapshot {
+                                    symbol: sym.clone(),
+                                    interval: strat_interval,
+                                    params: strat_params.clone(),
+                                    entry_grid: sig.grid.clone(),
+                                    exit_grid: None,
+                                }),
                             };
                             self.positions.insert(sym.clone(), new_pos);
 
@@ -1617,7 +1776,7 @@ impl PaperTradingBot {
                             publish_remote_alert(&alert);
 
                             let msg = format!(
-                                "ORDER EXECUTED: BUY {} x {:.3} @ ${:.2} (Reason: {}, QFEX Fee: ${:.4})",
+                                "PAPER EXECUTED: BUY {} x {:.3} @ ${:.2} (Reason: {}, Bybit Fee: ${:.4})",
                                 sym, qty, entry_price, sig.entry_mode, fee
                             );
                             tracing::info!("{msg}");
@@ -1663,7 +1822,7 @@ pub fn publish_remote_alert(alert: &SignalAlert) {
         }
     };
 
-    let topic = std::env::var("QFEX_ALERT_TOPIC").unwrap_or_else(|_| "qfex_trade_alerts_stream_primary".to_string());
+    let topic = std::env::var("BYBIT_ALERT_TOPIC").unwrap_or_else(|_| "bybit_btc_paper_alerts".to_string());
     let url = format!("https://ntfy.sh/{}", topic.trim());
     let alert_copy = alert.clone();
 
@@ -1720,65 +1879,39 @@ mod tests {
         let _ = std::fs::create_dir_all(&temp_dir);
 
         let mut bot = PaperTradingBot::new(temp_dir.clone());
-        bot.active_symbol = "MRNA-USD".to_string();
+        bot.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
 
-        assert!(!bot.has_open_position("MRNA-USD"));
-        assert!(!bot.has_open_position("NVDA-USD"));
+        assert!(!bot.has_open_position(tr_data::BYBIT_SYMBOL));
         assert_eq!(bot.position_qty, 0.0);
 
         // Open 1 position for MRNA-USD (fractional zero-leverage sizing on $100 USD)
         bot.positions.insert(
-            "MRNA-USD".to_string(),
+            tr_data::BYBIT_SYMBOL.to_string(),
             PaperPosition {
-                symbol: "MRNA-USD".to_string(),
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
                 qty: 0.375,
                 entry_price: 253.50,
                 entry_time: chrono::Utc::now().to_rfc3339(),
                 peak_price: 253.50,
                 trailing_armed: false,
+                trailing_stop_price: None,
+                strategy_snapshot: None,
             },
         );
         bot.sync_active_projections();
 
-        assert!(bot.has_open_position("MRNA-USD"));
+        assert!(bot.has_open_position(tr_data::BYBIT_SYMBOL));
+        assert!(bot.has_any_open_position());
         assert_eq!(bot.position_qty, 0.375);
         assert_eq!(bot.entry_price, 253.50);
 
         // Cannot promote MRNA-USD while holding open position
-        let promote_err = bot.promote_winner("MRNA-USD", 5, StrategyParams::default());
+        let promote_err = bot.promote_winner(tr_data::BYBIT_SYMBOL, 5, StrategyParams::default());
         assert!(promote_err.is_err());
         assert!(promote_err.unwrap_err().to_string().contains("holding an open position"));
 
-        // But NVDA-USD is flat, so can promote or trade NVDA-USD
-        assert!(!bot.has_open_position("NVDA-USD"));
-
-        bot.positions.insert(
-            "NVDA-USD".to_string(),
-            PaperPosition {
-                symbol: "NVDA-USD".to_string(),
-                qty: 0.625,
-                entry_price: 151.75,
-                entry_time: chrono::Utc::now().to_rfc3339(),
-                peak_price: 151.75,
-                trailing_armed: false,
-            },
-        );
-
-        assert!(bot.has_open_position("MRNA-USD"));
-        assert!(bot.has_open_position("NVDA-USD"));
-        assert!(!bot.has_open_position("AAPL-USD"));
-
-        // Switch active symbol to NVDA-USD: unblocked, projections sync to NVDA-USD
-        let _ = bot.switch_symbol("US.NVDA");
-        assert_eq!(bot.active_symbol, "NVDA-USD");
-        assert_eq!(bot.position_qty, 0.625);
-        assert_eq!(bot.entry_price, 151.75);
-
-        // Switch active symbol to AAPL-USD (flat): unblocked, projections sync to flat
-        let _ = bot.switch_symbol("US.AAPL");
-        assert_eq!(bot.active_symbol, "AAPL-USD");
-        assert_eq!(bot.position_qty, 0.0);
-        assert_eq!(bot.entry_price, 0.0);
+        assert!(bot.switch_symbol("ETHUSDT").is_err());
+        assert!(bot.switch_symbol(tr_data::BYBIT_SYMBOL).is_ok());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1790,26 +1923,28 @@ mod tests {
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let mut first = PaperTradingBot::new(temp_dir.clone());
-        first.active_symbol = "NVDA-USD".to_string();
+        first.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         first.paper_balance = 42.15;
         first.positions.insert(
-            "NVDA-USD".to_string(),
+            tr_data::BYBIT_SYMBOL.to_string(),
             PaperPosition {
-                symbol: "NVDA-USD".to_string(),
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
                 qty: 0.375,
                 entry_price: 151.25,
                 entry_time: "2026-11-30T00:00:00Z".to_string(),
                 peak_price: 154.40,
                 trailing_armed: true,
+                trailing_stop_price: None,
+                strategy_snapshot: None,
             },
         );
-        first.last_traded_bar_time.insert("NVDA-USD".to_string(), 1_796_016_600);
-        first.last_alerted_bar_time.insert("NVDA-USD".to_string(), 1_796_016_600);
+        first.last_traded_bar_time.insert(tr_data::BYBIT_SYMBOL.to_string(), 1_796_016_600);
+        first.last_alerted_bar_time.insert(tr_data::BYBIT_SYMBOL.to_string(), 1_796_016_600);
         first.recent_alerts.push(SignalAlert {
-            id: "ALERT-BUY-NVDA-USD-1796016600".to_string(),
+            id: "ALERT-BUY-BTCUSDT-1796016600".to_string(),
             timestamp: 1_796_016_600,
             time_str: "10:10:00 ET".to_string(),
-            symbol: "NVDA-USD".to_string(),
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
             alert_type: SignalAlertType::Buy,
             entry_price: 151.25,
             exit_price: None,
@@ -1822,17 +1957,17 @@ mod tests {
         first.persist_state().unwrap();
 
         let restored = PaperTradingBot::new(temp_dir.clone());
-        assert_eq!(restored.active_symbol, "NVDA-USD");
+        assert_eq!(restored.active_symbol, tr_data::BYBIT_SYMBOL);
         assert_eq!(restored.paper_balance, 42.15);
-        assert_eq!(restored.positions["NVDA-USD"].qty, 0.375);
-        assert_eq!(restored.positions["NVDA-USD"].peak_price, 154.40);
-        assert_eq!(restored.last_traded_bar_time["NVDA-USD"], 1_796_016_600);
-        assert_eq!(restored.last_alerted_bar_time["NVDA-USD"], 1_796_016_600);
+        assert_eq!(restored.positions[tr_data::BYBIT_SYMBOL].qty, 0.375);
+        assert_eq!(restored.positions[tr_data::BYBIT_SYMBOL].peak_price, 154.40);
+        assert_eq!(restored.last_traded_bar_time[tr_data::BYBIT_SYMBOL], 1_796_016_600);
+        assert_eq!(restored.last_alerted_bar_time[tr_data::BYBIT_SYMBOL], 1_796_016_600);
         assert!(!restored.running);
         let chart_state = load_paper_chart_state(&temp_dir).unwrap();
-        assert_eq!(chart_state.positions["NVDA-USD"].qty, 0.375);
+        assert_eq!(chart_state.positions[tr_data::BYBIT_SYMBOL].qty, 0.375);
         assert_eq!(chart_state.alerts.len(), 1);
-        assert_eq!(chart_state.alerts[0].symbol, "NVDA-USD");
+        assert_eq!(chart_state.alerts[0].symbol, tr_data::BYBIT_SYMBOL);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1991,6 +2126,8 @@ mod tests {
                 entry_time: "2026-12-01T00:00:00Z".to_string(),
                 peak_price: 124.0,
                 trailing_armed: true,
+                trailing_stop_price: None,
+                strategy_snapshot: None,
             },
         );
         bot.persist_state().unwrap();
@@ -2041,7 +2178,7 @@ mod tests {
         assert!(bot.auto_optimize_and_promote("SNDK-USD", &bad_bars).is_err());
 
         let reloaded_sys = load_trading_system(&temp_dir).unwrap();
-        assert!(reloaded_sys.active_symbols.contains(&"SNDK-USD".to_string()));
+        assert_eq!(reloaded_sys.active_symbols, vec![tr_data::BYBIT_SYMBOL.to_string()]);
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
 
@@ -2161,10 +2298,7 @@ mod tests {
         assert_eq!(bot.active_interval, 4);
         assert_eq!(bot.active_params, custom_params);
         let reloaded_sys = load_trading_system(&temp_dir).unwrap();
-        assert_eq!(
-            reloaded_sys.active_symbols,
-            vec!["MRNA-USD".to_string(), "SNDK-USD".to_string(), "NVDA-USD".to_string()]
-        );
+        assert_eq!(reloaded_sys.active_symbols, vec![tr_data::BYBIT_SYMBOL.to_string()]);
 
         // 3. Active symbol with declining bars: must preserve active_interval & active_params.
         bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", down_bars);
@@ -2181,6 +2315,8 @@ mod tests {
                 entry_time: "2026-12-01T00:00:00Z".to_string(),
                 peak_price: 252.0,
                 trailing_armed: false,
+                trailing_stop_price: None,
+                strategy_snapshot: None,
             },
         );
         bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", up_bars);
@@ -2202,33 +2338,33 @@ mod tests {
         let minute =
             |ts, close| Bar { ts, open: close - 0.5, high: close + 1.0, low: close - 1.0, close, volume: 10.0 };
         let first = vec![minute(0, 100.0), minute(60, 101.0), minute(120, 102.0)];
-        let accumulated = bot.merge_candles("NVDA-USD", first);
-        bot.persist_all_intervals("NVDA-USD", &accumulated, Some(32));
+        let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, first);
+        bot.persist_all_intervals(tr_data::BYBIT_SYMBOL, &accumulated, Some(32));
 
-        let cache_path = temp_dir.join("bars.sqlite3");
+        let cache_path = temp_dir.join("bybit-btc-trader").join("bars.sqlite3");
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let initial = cache.load("NVDA-USD", Timeframe::M44, 10).unwrap();
+        let initial = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M44, 10).unwrap();
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].close, 102.0);
         drop(cache);
 
-        let accumulated = bot.merge_candles("NVDA-USD", vec![minute(180, 103.0)]);
-        bot.persist_all_intervals("NVDA-USD", &accumulated, Some(32));
+        let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, vec![minute(180, 103.0)]);
+        bot.persist_all_intervals(tr_data::BYBIT_SYMBOL, &accumulated, Some(32));
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let updated = cache.load("NVDA-USD", Timeframe::M44, 10).unwrap();
+        let updated = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M44, 10).unwrap();
         assert_eq!(updated.len(), 1, "the forming bucket must update in place");
         assert_eq!(updated[0].close, 103.0);
         drop(cache);
 
-        let accumulated = bot.merge_candles("NVDA-USD", vec![minute(44 * 60, 104.0)]);
-        bot.persist_all_intervals("NVDA-USD", &accumulated, Some(32));
+        let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, vec![minute(44 * 60, 104.0)]);
+        bot.persist_all_intervals(tr_data::BYBIT_SYMBOL, &accumulated, Some(32));
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let advanced = cache.load("NVDA-USD", Timeframe::M44, 10).unwrap();
+        let advanced = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M44, 10).unwrap();
         assert_eq!(advanced.len(), 2, "a new aggregate bucket must insert a new row");
         assert_eq!(advanced[1].ts, 44 * 60);
         assert_eq!(advanced[1].close, 104.0);
         for interval in STRATEGY_INTERVALS {
-            assert!(!cache.load("NVDA-USD", strategy_timeframe(interval), 10).unwrap().is_empty());
+            assert!(!cache.load(tr_data::BYBIT_SYMBOL, strategy_timeframe(interval), 10).unwrap().is_empty());
         }
 
         let _ = std::fs::remove_dir_all(&temp_dir);

@@ -238,7 +238,7 @@ impl LayoutDoc {
     /// The default workspace: chart, watchlist, portfolio summary and positions.
     pub fn default_workspace(name: &str, defaults: &crate::prefs::PanelDefaults) -> LayoutDoc {
         let panes = vec![
-            chart_settings("MRNA-USD", defaults),
+            chart_settings(tr_data::BYBIT_SYMBOL, defaults),
             PaneSettings::Watchlist,
             PaneSettings::Portfolio {
                 view: crate::command::PortView::Summary,

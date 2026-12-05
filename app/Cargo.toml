@@ -1,16 +1,16 @@
 [package]
-name = "us-qfex-trader"
-description = "US-QFEX Alpha Momentum quantitative trading platform and execution engine"
+name = "bybit-btc-trader"
+description = "Bybit BTCUSDT Alpha Momentum paper-trading platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-default-run = "us-qfex-trader"
+default-run = "bybit-btc-trader"
 
 [[bin]]
-name = "us-qfex-trader"
+name = "bybit-btc-trader"
 path = "src/main.rs"
 
 [features]

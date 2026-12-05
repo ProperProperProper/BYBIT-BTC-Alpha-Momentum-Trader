@@ -1,0 +1,18 @@
+{
+  "symbol": "BTCUSDT",
+  "interval": 1,
+  "mode": "PAPER",
+  "params": {
+    "grid_lookback": 20,
+    "grid_intervals": 4,
+    "entry_mode": "lower_half_cross",
+    "exit_mode": "bottom_breakdown",
+    "stop_loss_pct": 0.03,
+    "take_profit_pct": 0.005,
+    "trailing_activation_pct": 0.005,
+    "trailing_stop_pct": 0.003,
+    "min_rel_volume": 0.25
+  },
+  "run_id": "BTCUSDT-INITIAL-PAPER",
+  "updated_at": "2026-12-04T00:00:00Z"
+}

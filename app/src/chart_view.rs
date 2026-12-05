@@ -14,6 +14,7 @@ use tr_chart::scene::{self, ChartType, Overlay, PricePane, SeriesGpu};
 use tr_chart::viewport::{PriceScale, Viewport};
 use tr_core::indicators::registry::{self, Category};
 use tr_core::{AssetClass, Bar, Security, Timeframe};
+use tr_strategy::StrategyParams;
 
 use crate::action::Action;
 use crate::command::{IndicatorSpec, Range};
@@ -108,6 +109,9 @@ pub struct ChartState {
     reveal_key: u64,
     /// Renewed when a load's first Congress markers arrive, which pops them in.
     markers_key: u64,
+    /// Backtest markers are a snapshot of one completed persisted result.
+    /// They must not be recomputed as bars refresh or paginate.
+    backtest_markers_loaded: bool,
     loading: bool,
     paging: bool,
     exhausted: bool,
@@ -159,15 +163,17 @@ pub fn active_strategy_timeframe(symbol: &str) -> Option<Timeframe> {
 
 impl ChartState {
     pub fn new(id: PaneId, symbol: &str, tf: Timeframe) -> Self {
+        let sec = tr_data::security(symbol);
+        let canonical_symbol = if sec.ticker.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
+            tr_data::BYBIT_SYMBOL.to_string()
+        } else {
+            sec.key()
+        };
         Self {
             id,
-            symbol: tr_data::security(symbol).key(),
+            symbol: canonical_symbol,
             tf,
-            chart_type: if tr_data::security(symbol).class == AssetClass::Govt {
-                ChartType::Line
-            } else {
-                ChartType::Candles
-            },
+            chart_type: if sec.class == AssetClass::Govt { ChartType::Line } else { ChartType::Candles },
             log: false,
             magnet: false,
             show_volume: true,
@@ -190,6 +196,7 @@ impl ChartState {
             shown_scale: None,
             reveal_key: 0,
             markers_key: 0,
+            backtest_markers_loaded: false,
             loading: false,
             paging: false,
             exhausted: false,
@@ -517,7 +524,7 @@ impl ChartState {
             }
         }
         self.apply_range();
-        if self.is_backtest_chart {
+        if self.is_backtest_chart && !self.backtest_markers_loaded {
             self.reload_strategy_markers();
         } else {
             self.sync_order_fills(None);
@@ -1469,12 +1476,19 @@ impl ChartState {
         let config = tr_strategy::load_symbol_strategy(&data_root, &qfex_sym)
             .ok()
             .or_else(|| tr_strategy::load_symbol_strategy(&std::path::PathBuf::from("."), &qfex_sym).ok());
-
-        let params = config.as_ref().map(|c| c.params.clone()).unwrap_or_default();
-        let interval = config
-            .as_ref()
-            .map(|c| tr_strategy::normalize_strategy_interval(c.interval))
-            .unwrap_or(tr_strategy::STRATEGY_INTERVALS[0]);
+        let chart_interval = tr_strategy::normalize_strategy_interval(self.tf.minutes() as usize);
+        let persisted_winner = tr_strategy::load_profitable_params(&data_root, &qfex_sym, 512)
+            .into_iter()
+            .find(|seed| seed.interval == chart_interval);
+        let (params, interval) = if let Some(seed) = persisted_winner {
+            (seed.params, chart_interval)
+        } else if let Some(cfg) =
+            config.filter(|cfg| tr_strategy::normalize_strategy_interval(cfg.interval) == chart_interval)
+        {
+            (cfg.params, chart_interval)
+        } else {
+            (StrategyParams::default(), chart_interval)
+        };
 
         let agg_bars = if self.tf == tr_core::Timeframe::M1 && interval > 1 {
             tr_strategy::aggregate_bars(&self.bars, interval)
@@ -1494,6 +1508,7 @@ impl ChartState {
         );
 
         self.strategy_markers = tr_strategy::trades_to_markers(&res.trades);
+        self.backtest_markers_loaded = true;
     }
 
     /// Paints Buy (B) and Sell (S) markers on candlestick chart for winning promoted strategy parameters.
@@ -1604,7 +1619,10 @@ impl ChartState {
         // 1. Determine which portfolio to read from: passed-in or demo-account fallback
         let fallback_pf;
         let mut pf_to_use = portfolio;
-        if pf_to_use.is_none_or(|p| p.activities.is_empty() && p.orders.is_empty()) {
+        // BTCUSDT has its own durable autonomous paper ledger. Never mix the
+        // legacy demo-book fills into the BTC paper chart.
+        let is_bybit_paper_chart = tr_data::security(&self.symbol).ticker.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL);
+        if !is_bybit_paper_chart && pf_to_use.is_none_or(|p| p.activities.is_empty() && p.orders.is_empty()) {
             let path = crate::worker::data_dir().join("demo-account.json");
             if let Ok(bytes) = crate::storage::read(&path)
                 && let Ok(book) = tr_broker::demo::DemoBook::from_json(&bytes)
@@ -2020,16 +2038,16 @@ mod tests {
 
     #[test]
     fn interval_to_timeframe_maps_supported_aggregates() {
-        assert_eq!(interval_to_timeframe(1), Timeframe::M4);
+        assert_eq!(interval_to_timeframe(1), Timeframe::M1);
         assert_eq!(interval_to_timeframe(4), Timeframe::M4);
-        assert_eq!(interval_to_timeframe(6), Timeframe::M7);
-        assert_eq!(interval_to_timeframe(8), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(6), Timeframe::M6);
+        assert_eq!(interval_to_timeframe(8), Timeframe::M8);
         assert_eq!(interval_to_timeframe(9), Timeframe::M9);
-        assert_eq!(interval_to_timeframe(15), Timeframe::M14);
+        assert_eq!(interval_to_timeframe(15), Timeframe::M15);
         assert_eq!(interval_to_timeframe(19), Timeframe::M19);
         assert_eq!(interval_to_timeframe(29), Timeframe::M29);
         assert_eq!(interval_to_timeframe(44), Timeframe::M44);
         assert_eq!(interval_to_timeframe(59), Timeframe::M59);
-        assert_eq!(interval_to_timeframe(360), Timeframe::H6);
+        assert_eq!(interval_to_timeframe(60), Timeframe::H1);
     }
 }

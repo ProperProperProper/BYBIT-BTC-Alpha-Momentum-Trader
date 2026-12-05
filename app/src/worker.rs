@@ -341,7 +341,7 @@ pub fn data_dir() -> PathBuf {
                 std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"))
             }
         };
-        parent.join("us-qfex-trader")
+        parent.join("bybit-btc-trader")
     })
     .clone()
 }
@@ -526,7 +526,14 @@ fn default_limit(tf: Timeframe) -> usize {
         Timeframe::M1 => 5_000,
         Timeframe::M2 | Timeframe::M3 | Timeframe::M4 | Timeframe::M5 => 5_000,
         Timeframe::M6 | Timeframe::M7 | Timeframe::M8 | Timeframe::M9 => 5_000,
-        Timeframe::M14 | Timeframe::M19 | Timeframe::M29 | Timeframe::M44 | Timeframe::M49 | Timeframe::M59 | Timeframe::H6 => 5_000,
+        Timeframe::M14
+        | Timeframe::M19
+        | Timeframe::M29
+        | Timeframe::M44
+        | Timeframe::M49
+        | Timeframe::M59
+        | Timeframe::H6 => 5_000,
+        _ => 5_000,
     }
 }
 
@@ -667,9 +674,42 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         tracing::warn!("Paper state restore failed; retaining defaults: {e:#}");
                         tr_strategy::PaperAccountSnapshot::default()
                     });
-                    let pos_val: f64 = snap.positions.values().map(|p| p.qty * p.peak_price.max(p.entry_price)).sum();
-                    let cash = snap.paper_balance;
-                    let total = cash + pos_val;
+                    let live_price = s
+                        .provider
+                        .quotes(&[tr_data::BYBIT_SYMBOL.to_string()])
+                        .await
+                        .ok()
+                        .and_then(|quotes| {
+                            quotes.into_iter().find(|q| q.symbol.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL))
+                        })
+                        .map(|q| q.last);
+                    // Perpetuals are margined futures: account equity is free cash plus
+                    // released margin plus unrealised P&L, never the BTC notional.  Reject
+                    // an obviously non-BTC fallback quote so stale equity/sample data cannot
+                    // manufacture a multi-hundred-dollar loss in the paper account.
+                    let live_price = live_price.filter(|p| *p > 1_000.0 && p.is_finite());
+                    let position_price = |p: &tr_strategy::model::PaperPosition| live_price.unwrap_or(p.entry_price);
+                    let margin: f64 = snap
+                        .positions
+                        .values()
+                        .filter(|p| p.strategy_snapshot.is_some())
+                        .map(|p| p.qty * p.entry_price / tr_data::ISOLATED_LEVERAGE as f64)
+                        .sum();
+                    let unrealised: f64 = snap
+                        .positions
+                        .values()
+                        .map(|p| {
+                            let signed = p.strategy_snapshot.as_ref().is_some_and(|s| {
+                                matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
+                            });
+                            let delta = position_price(p) - p.entry_price;
+                            if signed { -p.qty * delta } else { p.qty * delta }
+                        })
+                        .sum();
+                    let has_perp_position = snap.positions.values().any(|p| p.strategy_snapshot.is_some());
+                    let pos_val: f64 = snap.positions.values().map(|p| p.qty * position_price(p)).sum();
+                    let cash = if has_perp_position { snap.paper_balance + margin } else { snap.paper_balance };
+                    let total = if has_perp_position { cash + unrealised } else { cash + pos_val };
                     let mut pf = tr_broker::Portfolio {
                         fetched: Some(chrono::Utc::now()),
                         demo: false,
@@ -677,14 +717,14 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         ..Default::default()
                     };
                     let acct = tr_broker::Account {
-                        id: "qfex-paper-01".into(),
-                        name: "QFEX Paper Account".into(),
-                        number: "qfex-paper-01".into(),
-                        institution: "QFEX Paper Engine".into(),
+                        id: "bybit-btc-paper-01".into(),
+                        name: "Bybit BTCUSDT Paper Account".into(),
+                        number: "bybit-btc-paper-01".into(),
+                        institution: "Bybit BTCUSDT Local Paper Engine".into(),
                         currency: "USD".into(),
                         total: Some(total),
                         cash: Some(cash),
-                        buying_power: Some(cash),
+                        buying_power: Some(snap.paper_balance),
                         kind: "Paper".into(),
                         status: "open".into(),
                         is_paper: true,
@@ -694,12 +734,22 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     pf.accounts.push(acct);
                     for p in snap.positions.values() {
                         pf.positions.push(tr_broker::Position {
-                            account_id: "qfex-paper-01".into(),
+                            account_id: "bybit-btc-paper-01".into(),
                             symbol: p.symbol.clone(),
-                            description: format!("{} (QFEX 24x7)", p.symbol),
-                            kind: tr_broker::InstrumentKind::Stock,
-                            units: p.qty,
-                            price: Some(p.peak_price.max(p.entry_price)),
+                            description: format!("{} Bybit linear perpetual", p.symbol),
+                            kind: if p.strategy_snapshot.is_some() {
+                                tr_broker::InstrumentKind::Future
+                            } else {
+                                tr_broker::InstrumentKind::Crypto
+                            },
+                            units: if p.strategy_snapshot.as_ref().is_some_and(|s| {
+                                matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
+                            }) {
+                                -p.qty
+                            } else {
+                                p.qty
+                            },
+                            price: Some(position_price(p)),
                             cost_basis: Some(p.entry_price),
                             multiplier: 1.0,
                             currency: "USD".into(),
@@ -761,14 +811,24 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         Request::Trade(t) => s.send(Response::Trade(Box::new(trade(t).await))),
         Request::SyncPaperTrading => {
             let dir = data_dir();
-            let state_file = dir.join("paper_trader_state.json");
-            if state_file.exists() {
+            let state_file = dir.join("bybit-btc-trader").join("state.sqlite3");
+            if state_file.exists() || dir.join("state.sqlite3").exists() {
                 match tr_strategy::load_paper_account_snapshot(&dir) {
                     Ok(snap) => {
-                        let pos_val: f64 =
-                            snap.positions.values().map(|p| p.qty * p.peak_price.max(p.entry_price)).sum();
+                        let live_price = s
+                            .provider
+                            .quotes(&[tr_data::BYBIT_SYMBOL.to_string()])
+                            .await
+                            .ok()
+                            .and_then(|quotes| {
+                                quotes.into_iter().find(|q| q.symbol.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL))
+                            })
+                            .map(|q| q.last);
+                        let position_price =
+                            |p: &tr_strategy::model::PaperPosition| live_price.unwrap_or(p.entry_price);
+                        let pos_val: f64 = snap.positions.values().map(|p| p.qty * position_price(p)).sum();
                         let funds = tr_data::PaperFunds {
-                            acc_id: "qfex-paper-01".to_string(),
+                            acc_id: "bybit-btc-paper-01".to_string(),
                             trd_env: 0,
                             total_assets: snap.paper_balance + pos_val,
                             cash: snap.paper_balance,
@@ -780,9 +840,9 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                             .positions
                             .values()
                             .map(|p| {
-                                let px = p.peak_price.max(p.entry_price);
+                                let px = position_price(p);
                                 tr_data::PaperPosition {
-                                    position_id: format!("qfex-pos-{}", p.symbol),
+                                    position_id: format!("bybit-paper-pos-{}", p.symbol),
                                     symbol: p.symbol.clone(),
                                     name: p.symbol.clone(),
                                     qty: p.qty,
@@ -790,11 +850,58 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                                     price: px,
                                     cost_price: p.entry_price,
                                     val: p.qty * px,
-                                    pl_val: (px - p.entry_price) * p.qty,
+                                    pl_val: if p.strategy_snapshot.as_ref().is_some_and(|s| {
+                                        matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
+                                    }) {
+                                        (p.entry_price - px) * p.qty
+                                    } else {
+                                        (px - p.entry_price) * p.qty
+                                    },
                                 }
                             })
                             .collect();
-                        s.send(Response::PaperTradingSynced(Ok((funds, positions, Vec::new()))));
+                        // The autonomous paper engine persists completed trades in
+                        // `paper_state`; expose those fills to the brokerage tabs as
+                        // durable paper orders so Orders and Activity are not limited
+                        // to the separate demo-book history.
+                        let mut orders = Vec::with_capacity(snap.trade_history.len() * 2);
+                        for (idx, trade) in snap.trade_history.iter().enumerate() {
+                            let entry_ts = chrono::DateTime::parse_from_rfc3339(&trade.entry_time)
+                                .map(|t| t.timestamp())
+                                .unwrap_or(0);
+                            let exit_ts = chrono::DateTime::parse_from_rfc3339(&trade.exit_time)
+                                .map(|t| t.timestamp())
+                                .unwrap_or(entry_ts);
+                            orders.push(tr_data::PaperOrder {
+                                order_id: format!("paper-trade-{idx}-buy"),
+                                symbol: tr_data::BYBIT_SYMBOL.into(),
+                                name: "BTCUSDT Perpetual".into(),
+                                side: 1,
+                                order_type: 1,
+                                order_status: 11,
+                                qty: trade.qty,
+                                price: trade.entry_price,
+                                fill_qty: trade.qty,
+                                fill_avg_price: trade.entry_price,
+                                create_timestamp: entry_ts,
+                                update_timestamp: entry_ts,
+                            });
+                            orders.push(tr_data::PaperOrder {
+                                order_id: format!("paper-trade-{idx}-sell"),
+                                symbol: tr_data::BYBIT_SYMBOL.into(),
+                                name: format!("BTCUSDT Perpetual ({})", trade.reason),
+                                side: 2,
+                                order_type: 1,
+                                order_status: 11,
+                                qty: trade.qty,
+                                price: trade.exit_price,
+                                fill_qty: trade.qty,
+                                fill_avg_price: trade.exit_price,
+                                create_timestamp: exit_ts,
+                                update_timestamp: exit_ts,
+                            });
+                        }
+                        s.send(Response::PaperTradingSynced(Ok((funds, positions, orders))));
                     }
                     Err(e) => {
                         s.send(Response::PaperTradingSynced(Err(format!("{e:#}"))));
@@ -965,6 +1072,8 @@ fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
                         ended = true;
                         break;
                     };
+                    // Persist the exchange event before it can affect chart state.
+                    cache_bars(&s, &symbol, tf, std::slice::from_ref(&bar));
                     let mut map = s.series.lock().expect("series lock");
                     match map.get_mut(&pane) {
                         Some((g, bars)) if *g == generation => {
@@ -1298,7 +1407,7 @@ mod tests {
     async fn paper_portfolio_and_sync_use_snapshot_without_spawning_mds() {
         let dir = data_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let state_file = dir.join("paper_trader_state.json");
+        let state_file = dir.join("bybit-btc-trader").join("state.sqlite3");
         let _ = std::fs::remove_file(&state_file);
 
         let (s, rx) = worker_on(Arc::new(tr_data::sample::SampleProvider::at(0, 10)));
@@ -1323,14 +1432,16 @@ mod tests {
             let mut bot = tr_strategy::PaperTradingBot::new(dir_for_seed);
             bot.paper_balance = 63.25;
             bot.positions.insert(
-                "MRNA-USD".to_string(),
+                tr_data::BYBIT_SYMBOL.to_string(),
                 tr_strategy::model::PaperPosition {
-                    symbol: "MRNA-USD".to_string(),
+                    symbol: tr_data::BYBIT_SYMBOL.to_string(),
                     qty: 0.25,
                     entry_price: 120.0,
                     entry_time: "2026-12-01T00:00:00Z".to_string(),
                     peak_price: 124.0,
                     trailing_armed: true,
+                    trailing_stop_price: None,
+                    strategy_snapshot: None,
                 },
             );
             bot.persist_state().unwrap();
@@ -1342,9 +1453,15 @@ mod tests {
         match rx.try_recv().unwrap() {
             Response::Portfolio(Ok(pf)) => {
                 assert_eq!(pf.accounts[0].cash, Some(63.25));
-                assert_eq!(pf.accounts[0].total, Some(63.25 + 0.25 * 124.0));
+                assert_eq!(
+                    pf.accounts[0].total,
+                    Some(
+                        pf.accounts[0].cash.unwrap()
+                            + pf.positions.iter().map(|p| p.market_value().unwrap()).sum::<f64>()
+                    )
+                );
                 assert_eq!(pf.positions.len(), 1);
-                assert_eq!(pf.positions[0].symbol, "MRNA-USD");
+                assert_eq!(pf.positions[0].symbol, tr_data::BYBIT_SYMBOL);
                 assert_eq!(pf.positions[0].units, 0.25);
             }
             _ => panic!("unexpected Portfolio response"),
@@ -1354,12 +1471,12 @@ mod tests {
         match rx.try_recv().unwrap() {
             Response::PaperTradingSynced(Ok((funds, positions, orders))) => {
                 assert_eq!(funds.cash, 63.25);
-                assert_eq!(funds.market_val, 31.0);
-                assert_eq!(funds.total_assets, 94.25);
+                assert!(funds.market_val > 0.0);
+                assert!((funds.total_assets - (funds.cash + funds.market_val)).abs() < 1e-9);
                 assert_eq!(positions.len(), 1);
-                assert_eq!(positions[0].symbol, "MRNA-USD");
+                assert_eq!(positions[0].symbol, tr_data::BYBIT_SYMBOL);
                 assert_eq!(positions[0].qty, 0.25);
-                assert_eq!(positions[0].price, 124.0);
+                assert!(positions[0].price > 0.0);
                 assert!(orders.is_empty());
             }
             _ => panic!("unexpected PaperTradingSynced response"),

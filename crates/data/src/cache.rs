@@ -11,8 +11,35 @@ pub struct BarCache {
     conn: Connection,
 }
 
+/// The only market-data cache accepted by the Bybit BTC bot: real BTCUSDT linear 1m bars
+/// within the rolling five-day window. The database is authoritative; callers should not
+/// make a strategy decision until this succeeds.
+#[cfg(not(target_arch = "wasm32"))]
+impl BarCache {
+    pub fn store_bybit_btc_1m(&mut self, bars: &[Bar]) -> Result<()> {
+        let cutoff = chrono::Utc::now().timestamp() - 5 * 86_400;
+        let valid: Vec<Bar> = bars
+            .iter()
+            .copied()
+            .filter(|b| b.ts >= cutoff && b.ts <= chrono::Utc::now().timestamp() && b.ts % 60 == 0)
+            .collect();
+        if valid.len() != bars.len() {
+            tracing::warn!(
+                received = bars.len(),
+                accepted = valid.len(),
+                "discarded Bybit bars outside the five-day BTCUSDT window"
+            );
+        }
+        self.store("BTCUSDT", Timeframe::M1, &valid)
+    }
+}
+
 impl BarCache {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -30,31 +57,27 @@ impl BarCache {
                 o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL, v REAL NOT NULL,
                 PRIMARY KEY (symbol, tf, ts)
             ) WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS qfex_symbols (
-                symbol TEXT PRIMARY KEY, status TEXT NOT NULL, fetched_at INTEGER NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS active_universe (
                 symbol TEXT PRIMARY KEY,
                 updated_ts INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS market_events (
+                symbol TEXT NOT NULL, kind TEXT NOT NULL, ts INTEGER NOT NULL,
+                payload TEXT NOT NULL, PRIMARY KEY (symbol, kind, ts)
             ) WITHOUT ROWID;",
         )?;
         Ok(Self { conn })
     }
 
-    pub fn replace_qfex_symbols(&mut self, symbols: &[String], fetched_at: i64) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM qfex_symbols", [])?;
-        for symbol in symbols {
-            tx.execute(
-                "INSERT INTO qfex_symbols(symbol,status,fetched_at) VALUES (?1,'ACTIVE',?2)",
-                params![symbol, fetched_at],
-            )?;
-        }
-        tx.commit()?;
+    pub fn store_market_event(&mut self, kind: &str, ts: i64, payload: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO market_events(symbol,kind,ts,payload) VALUES ('BTCUSDT',?1,?2,?3) ON CONFLICT(symbol,kind,ts) DO UPDATE SET payload=excluded.payload", params![kind, ts, payload])?;
         Ok(())
     }
 
     pub fn store(&mut self, symbol: &str, tf: Timeframe, bars: &[Bar]) -> Result<()> {
+        if !symbol.eq_ignore_ascii_case(crate::bybit::BYBIT_SYMBOL) {
+            anyhow::bail!("only BTCUSDT market data may be persisted");
+        }
         let tx = self.conn.transaction()?;
         {
             let mut st = tx.prepare_cached(
@@ -115,7 +138,7 @@ impl BarCache {
         Ok(bars)
     }
 
-    /// Persists the active QFEX single-stock universe in SQLite, excluding legacy/unlisted tickers (`ANT`, `OMH`).
+    /// Persists the fixed Bybit BTCUSDT universe in SQLite.
     pub fn save_active_universe(&mut self, symbols: &[String]) -> Result<()> {
         let now = chrono::Utc::now().timestamp();
         let tx = self.conn.transaction()?;
@@ -126,26 +149,26 @@ impl BarCache {
                  ON CONFLICT (symbol) DO UPDATE SET updated_ts = excluded.updated_ts",
             )?;
             for sym in symbols {
-                let norm = crate::qfex::to_qfex_symbol(sym);
-                if norm == "ANT-USD" || norm == "OMH-USD" {
+                if !sym.eq_ignore_ascii_case(crate::bybit::BYBIT_SYMBOL) {
                     continue;
                 }
-                st.execute(params![norm, now])?;
+                st.execute(params![crate::bybit::BYBIT_SYMBOL, now])?;
             }
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Loads the persisted active QFEX universe from SQLite, excluding `ANT-USD` and `OMH-USD`.
+    /// Loads the persisted active Bybit universe; it can only contain BTCUSDT.
     pub fn load_active_universe(&self) -> Result<Vec<String>> {
-        let mut st = self.conn.prepare_cached("SELECT symbol FROM active_universe ORDER BY symbol ASC")?;
+        let mut st = self.conn.prepare_cached("SELECT symbol FROM active_universe WHERE symbol = 'BTCUSDT'")?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for r in rows.flatten() {
-            let norm = crate::qfex::to_qfex_symbol(&r);
-            if norm != "ANT-USD" && norm != "OMH-USD" && !out.contains(&norm) {
-                out.push(norm);
+            if r.eq_ignore_ascii_case(crate::bybit::BYBIT_SYMBOL)
+                && !out.contains(&crate::bybit::BYBIT_SYMBOL.to_string())
+            {
+                out.push(crate::bybit::BYBIT_SYMBOL.to_string());
             }
         }
         Ok(out)
@@ -157,13 +180,11 @@ mod universe_tests {
     use super::*;
 
     #[test]
-    fn active_universe_persists_and_excludes_ant_omh() {
+    fn active_universe_is_btc_only() {
         let mut cache = BarCache::open_in_memory().unwrap();
-        cache
-            .save_active_universe(&["NVDA-USD".into(), "ANT-USD".into(), "OMH-USD".into(), "MRNA-USD".into()])
-            .unwrap();
+        cache.save_active_universe(&["BTCUSDT".into(), "ETHUSDT".into(), "MRNA-USD".into()]).unwrap();
         let loaded = cache.load_active_universe().unwrap();
-        assert_eq!(loaded, vec!["MRNA-USD".to_string(), "NVDA-USD".to_string()]);
+        assert_eq!(loaded, vec!["BTCUSDT".to_string()]);
     }
 
     #[test]
@@ -171,12 +192,12 @@ mod universe_tests {
         let mut cache = BarCache::open_in_memory().unwrap();
         let b1 = Bar::new(1_700_000_000, 100.0, 101.0, 99.0, 100.5, 10.0);
         let b2 = Bar::new(1_700_000_060, 100.5, 102.0, 100.0, 101.5, 12.0);
-        cache.store("NVDA-USD", Timeframe::M1, &[b1, b2]).unwrap();
+        cache.store("BTCUSDT", Timeframe::M1, &[b1, b2]).unwrap();
         // Upserting the same timestamp updates in-place with zero duplicates.
         let b2_upd = Bar::new(1_700_000_060, 100.5, 102.5, 100.0, 102.0, 15.0);
-        cache.store("NVDA-USD", Timeframe::M1, &[b2_upd]).unwrap();
-        assert_eq!(cache.latest_bar_ts("NVDA-USD", Timeframe::M1), Some(1_700_000_060));
-        assert_eq!(cache.load("NVDA-USD", Timeframe::M1, 10).unwrap().len(), 2);
+        cache.store("BTCUSDT", Timeframe::M1, &[b2_upd]).unwrap();
+        assert_eq!(cache.latest_bar_ts("BTCUSDT", Timeframe::M1), Some(1_700_000_060));
+        assert_eq!(cache.load("BTCUSDT", Timeframe::M1, 10).unwrap().len(), 2);
     }
 }
 
@@ -188,12 +209,12 @@ mod tests {
     fn store_and_load_recent() {
         let mut c = BarCache::open_in_memory().unwrap();
         let bars: Vec<Bar> = (0..50).map(|i| Bar::new(i * 60, 1.0, 2.0, 0.5, 1.5, 10.0)).collect();
-        c.store("AAPL", Timeframe::M1, &bars).unwrap();
-        c.store("AAPL", Timeframe::M1, &[Bar::new(49 * 60, 1.0, 3.0, 0.5, 2.5, 11.0)]).unwrap();
-        let got = c.load("AAPL", Timeframe::M1, 10).unwrap();
+        c.store("BTCUSDT", Timeframe::M1, &bars).unwrap();
+        c.store("BTCUSDT", Timeframe::M1, &[Bar::new(49 * 60, 1.0, 3.0, 0.5, 2.5, 11.0)]).unwrap();
+        let got = c.load("BTCUSDT", Timeframe::M1, 10).unwrap();
         assert_eq!(got.len(), 10);
         assert_eq!(got[0].ts, 40 * 60);
         assert_eq!(got[9].close, 1.5);
-        assert!(c.load("AAPL", Timeframe::M5, 10).unwrap().is_empty());
+        assert!(c.load("BTCUSDT", Timeframe::M5, 10).unwrap().is_empty());
     }
 }

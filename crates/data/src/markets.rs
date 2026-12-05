@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tr_core::{AssetClass, Bar, Security, Timeframe};
 
+use crate::bybit::{BybitClient, BybitWsEvent};
 use crate::crypto::CryptoProvider;
-use crate::qfex::{QfexClient, from_qfex_symbol, to_qfex_symbol};
+use crate::qfex::{QfexClient, to_qfex_symbol};
 use crate::treasury::TreasuryProvider;
 use crate::yahoo::YahooProvider;
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
     perp_needs_server, security,
 };
 
-pub const DEFAULT_QFEX_WATCHLIST: [&str; 5] = ["MRNA-USD", "NVDA-USD", "MU-USD", "SNDK-USD", "APP-USD"];
+pub const DEFAULT_QFEX_WATCHLIST: [&str; 1] = [crate::bybit::BYBIT_SYMBOL];
 
 fn is_non_us_legacy_symbol(symbol: &str) -> bool {
     let upper = symbol.trim().to_ascii_uppercase();
@@ -48,16 +49,19 @@ fn load_configured_watchlist() -> Vec<String> {
 }
 
 pub struct Markets {
+    bybit: BybitClient,
     qfex: QfexClient,
     yahoo: YahooProvider,
     crypto: CryptoProvider,
     treasury: TreasuryProvider,
     name: String,
+    cache_path: PathBuf,
     cache: Mutex<Option<BarCache>>,
 }
 
 impl Markets {
     pub fn new() -> Result<Self> {
+        let bybit = BybitClient::new();
         let qfex = QfexClient::new();
         let yahoo = YahooProvider::new()?;
         let crypto = CryptoProvider::new()?;
@@ -65,20 +69,21 @@ impl Markets {
         if tokio::runtime::Handle::try_current().is_ok() {
             qfex.start_mds_stream(load_configured_watchlist());
         }
-        let name = "QFEX (24x7 US Equities)".to_string();
-        let cache = {
+        let name = "Bybit BTCUSDT Perpetual (paper-only)".to_string();
+        let cache_path = {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
             let dir = if cfg!(target_os = "macos") {
-                home.join("Library/Application Support/us-qfex-trader")
+                home.join("Library/Application Support/bybit-btc-trader")
             } else {
                 std::env::var_os("XDG_DATA_HOME")
                     .map(PathBuf::from)
-                    .unwrap_or_else(|| home.join(".local/share/us-qfex-trader"))
+                    .unwrap_or_else(|| home.join(".local/share/bybit-btc-trader"))
             };
             let _ = std::fs::create_dir_all(&dir);
-            BarCache::open(dir.join("bars.sqlite3")).ok()
+            dir.join("bars.sqlite3")
         };
-        Ok(Self { qfex, yahoo, crypto, treasury, name, cache: Mutex::new(cache) })
+        let cache = BarCache::open(&cache_path).ok();
+        Ok(Self { bybit, qfex, yahoo, crypto, treasury, name, cache_path, cache: Mutex::new(cache) })
     }
 
     fn cache_load(&self, symbol: &str, tf: Timeframe, limit: usize) -> Vec<Bar> {
@@ -114,6 +119,11 @@ impl Markets {
     }
 }
 
+fn is_bybit_btc_symbol(symbol: &str) -> bool {
+    let normalized = symbol.trim().to_ascii_uppercase();
+    normalized == crate::bybit::BYBIT_SYMBOL || normalized == "BTCUSDT CURNcy".to_ascii_uppercase()
+}
+
 #[async_trait]
 impl MarketData for Markets {
     fn name(&self) -> &str {
@@ -121,6 +131,19 @@ impl MarketData for Markets {
     }
 
     async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+        if is_bybit_btc_symbol(symbol) {
+            // REST is only the recovery/backfill source. Persist the canonical 1m feed
+            // before any resampling or caller-visible return so SQLite remains authoritative.
+            let bars_1m = self.bybit.fetch_trailing_1m_candles().await?;
+            self.cache_store(crate::bybit::BYBIT_SYMBOL, Timeframe::M1, &bars_1m);
+            let bars_1m =
+                if let Some(end_ts) = end { bars_1m.into_iter().filter(|b| b.ts <= end_ts).collect() } else { bars_1m };
+            let bars = tf.resample(&bars_1m);
+            return Ok(crate::clip(bars, None, limit));
+        }
+        if !symbol.eq_ignore_ascii_case(crate::bybit::BYBIT_SYMBOL) {
+            bail!("only Bybit BTCUSDT perpetual data is enabled");
+        }
         if is_perp(symbol) {
             return Err(perp_needs_server(symbol));
         }
@@ -141,7 +164,7 @@ impl MarketData for Markets {
         }
 
         // Pure QFEX 24x7 US Equities:
-        // For configured aggregate intervals, fetch 1m bars strictly from QFEX, merge with SQLite, and resample.
+        // For configured aggregate intervals, fetch persisted Bybit 1m bars and resample locally.
         let need_1m = matches!(
             tf,
             Timeframe::M1
@@ -216,6 +239,13 @@ impl MarketData for Markets {
         let now = chrono::Utc::now().timestamp();
 
         for key in symbols {
+            if is_bybit_btc_symbol(key) {
+                let (last, prev_close) = self.bybit.fetch_24h_quote().await?;
+                // Preserve the exact requested display key (normally `BTCUSDT Curncy`)
+                // so the UI can join the quote back to its watchlist row.
+                out.push(Quote { symbol: key.clone(), last, prev_close, ts: now, spark: vec![prev_close, last] });
+                continue;
+            }
             if is_perp(key) || is_non_us_legacy_symbol(key) {
                 continue;
             }
@@ -290,6 +320,28 @@ impl MarketData for Markets {
     }
 
     fn live(&self, symbol: &str, tf: Timeframe) -> Option<LiveFeed> {
+        if is_bybit_btc_symbol(symbol) && tf == Timeframe::M1 {
+            let client = self.bybit.clone();
+            let cache_path = self.cache_path.clone();
+            let (tx, rx) = tokio::sync::mpsc::channel(64);
+            tokio::spawn(async move {
+                let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(128);
+                let reader = client.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = reader.run_public_websocket_persisted(cache_path, event_tx).await {
+                        tracing::warn!(%error, "Bybit persisted live feed stopped");
+                    }
+                });
+                while let Some(event) = event_rx.recv().await {
+                    if let BybitWsEvent::Kline(bar) = event
+                        && tx.send(bar).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            return Some(rx);
+        }
         if is_perp(symbol) || is_non_us_legacy_symbol(symbol) {
             return None;
         }
@@ -340,45 +392,41 @@ impl MarketData for Markets {
 
     async fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
         let q = query.trim().to_ascii_uppercase();
-        if q.is_empty() {
+        if q.is_empty() || !crate::bybit::BYBIT_SYMBOL.contains(&q) {
             return Ok(Vec::new());
         }
-        let mut hits = Vec::new();
-        for sym in load_configured_watchlist() {
-            let clean = from_qfex_symbol(&sym);
-            if sym.contains(&q) || clean.contains(&q) {
-                hits.push(SearchHit {
-                    key: format!("{sym} US Equity"),
-                    name: format!("{clean} (QFEX 24x7)"),
-                    class: AssetClass::Equity,
-                    exchange: Some("QFEX".to_string()),
-                });
-            }
-        }
-        if let Ok(yahoo_hits) = self.yahoo.search(query).await {
-            for h in yahoo_hits {
-                if is_non_us_legacy_symbol(&h.key) {
-                    continue;
-                }
-                if !hits.iter().any(|existing| existing.key == h.key) {
-                    hits.push(h);
-                }
-            }
-        }
-        Ok(hits)
+        Ok(vec![SearchHit {
+            key: crate::bybit::BYBIT_SYMBOL.to_string(),
+            name: "BTCUSDT Bybit linear perpetual".to_string(),
+            class: AssetClass::Crypto,
+            exchange: Some("Bybit".to_string()),
+        }])
     }
 
     async fn news(&self, symbol: Option<&str>) -> Result<Vec<NewsItem>> {
-        let cleaned = symbol.map(from_qfex_symbol);
-        self.yahoo.news(cleaned.as_deref().unwrap_or("US stock market")).await
+        if symbol.is_some_and(|s| !s.eq_ignore_ascii_case(crate::bybit::BYBIT_SYMBOL)) {
+            bail!("only BTCUSDT news is enabled")
+        }
+        Ok(Vec::new())
     }
 
     async fn options(&self, symbol: &str, expiration: Option<i64>) -> Result<OptionChain> {
-        let us_ticker = from_qfex_symbol(symbol);
-        self.yahoo.options(&us_ticker, expiration).await
+        let _ = expiration;
+        bail!("options are not supported for BTCUSDT perpetuals: {symbol}")
     }
 
     async fn order_book(&self, symbol: &str, depth: usize) -> Result<OrderBook> {
+        if symbol.eq_ignore_ascii_case(crate::bybit::BYBIT_SYMBOL) {
+            let (bid, ask) =
+                self.bybit.best_bid_ask().await.ok_or_else(|| anyhow::anyhow!("waiting for Bybit BTCUSDT BBO"))?;
+            return Ok(OrderBook {
+                symbol: crate::bybit::BYBIT_SYMBOL.to_string(),
+                bids: vec![(bid, 0.0)].into_iter().take(depth.max(1)).collect(),
+                asks: vec![(ask, 0.0)].into_iter().take(depth.max(1)).collect(),
+                source: "Bybit BTCUSDT BBO".to_string(),
+                simulated: false,
+            });
+        }
         let sec = security(symbol);
         if sec.class == AssetClass::Crypto {
             return self.crypto.order_book(symbol, &sec, depth).await;

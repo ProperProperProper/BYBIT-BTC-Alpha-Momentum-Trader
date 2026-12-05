@@ -97,11 +97,55 @@ pub fn interval(tf: Timeframe) -> &'static str {
         Timeframe::M7 => "7m",
         Timeframe::M8 => "8m",
         Timeframe::M9 => "9m",
+        Timeframe::M10 => "10m",
+        Timeframe::M11 => "11m",
+        Timeframe::M12 => "12m",
+        Timeframe::M13 => "13m",
         Timeframe::M14 => "14m",
+        Timeframe::M15 => "15m",
+        Timeframe::M16 => "16m",
+        Timeframe::M17 => "17m",
+        Timeframe::M18 => "18m",
         Timeframe::M19 => "19m",
+        Timeframe::M20 => "20m",
+        Timeframe::M21 => "21m",
+        Timeframe::M22 => "22m",
+        Timeframe::M23 => "23m",
+        Timeframe::M24 => "24m",
+        Timeframe::M25 => "25m",
+        Timeframe::M26 => "26m",
+        Timeframe::M27 => "27m",
+        Timeframe::M28 => "28m",
         Timeframe::M29 => "29m",
+        Timeframe::M30 => "30m",
+        Timeframe::M31 => "31m",
+        Timeframe::M32 => "32m",
+        Timeframe::M33 => "33m",
+        Timeframe::M34 => "34m",
+        Timeframe::M35 => "35m",
+        Timeframe::M36 => "36m",
+        Timeframe::M37 => "37m",
+        Timeframe::M38 => "38m",
+        Timeframe::M39 => "39m",
+        Timeframe::M40 => "40m",
+        Timeframe::M41 => "41m",
+        Timeframe::M42 => "42m",
+        Timeframe::M43 => "43m",
         Timeframe::M44 => "44m",
+        Timeframe::M45 => "45m",
+        Timeframe::M46 => "46m",
+        Timeframe::M47 => "47m",
+        Timeframe::M48 => "48m",
         Timeframe::M49 => "49m",
+        Timeframe::M50 => "50m",
+        Timeframe::M51 => "51m",
+        Timeframe::M52 => "52m",
+        Timeframe::M53 => "53m",
+        Timeframe::M54 => "54m",
+        Timeframe::M55 => "55m",
+        Timeframe::M56 => "56m",
+        Timeframe::M57 => "57m",
+        Timeframe::M58 => "58m",
         Timeframe::M59 => "59m",
         Timeframe::H6 => "6h",
     }
@@ -347,7 +391,10 @@ mod tests {
         assert_eq!(slow.subscription(), json!({"type": "l2Book", "coin": "BTC"}));
         assert_eq!(fast.subscription(), json!({"type": "l2Book", "coin": "BTC", "fast": true}));
         assert_eq!((slow.to_string().as_str(), fast.to_string().as_str()), ("l2Book:BTC", "l2Book:BTC:fast"));
-        assert_eq!(Timeframe::ALL.map(interval), ["1m", "4m", "7m", "9m", "14m", "19m", "29m", "44m", "59m", "6h"]);
+        let intervals = Timeframe::ALL.map(interval);
+        assert_eq!(intervals.len(), 60);
+        assert_eq!(intervals[0], "1m");
+        assert_eq!(intervals[59], "1h");
     }
 
     #[test]

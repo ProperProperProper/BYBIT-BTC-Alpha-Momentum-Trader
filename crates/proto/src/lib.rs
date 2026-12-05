@@ -599,10 +599,10 @@ mod tests {
             TopicStatus::Unavailable { reason: UnavailableReason::Upstream, detail: String::new() },
         ];
         assert_eq!(status.map(|x| t(postcard::to_stdvec(&x).unwrap())), [0, 1, 2]);
-        // tr-core types are part of the wire format. Existing tags stay fixed; new aggregate
-        // intervals were appended and Timeframe::ALL is the currently exposed QFEX set.
+        // tr-core types are part of the wire format. Existing tags stay fixed; the full
+        // minute-resolution interval set is exposed for Bybit BTCUSDT local resampling.
         let tfs: Vec<u8> = Timeframe::ALL.iter().map(|tf| t(postcard::to_stdvec(tf).unwrap())).collect();
-        assert_eq!(tfs, [0, 3, 6, 8, 11, 12, 13, 14, 15, 16]);
+        assert_eq!(tfs, (0..Timeframe::ALL.len() as u8).collect::<Vec<_>>());
         let b = postcard::to_stdvec(&Bar::new(1, 2.0, 3.0, 4.0, 5.0, 6.0)).unwrap();
         assert_eq!(b.len(), 1 + 5 * 8, "ts as a varint, then five f64 in field order");
         assert_eq!(&b[1..9], &2.0f64.to_le_bytes());

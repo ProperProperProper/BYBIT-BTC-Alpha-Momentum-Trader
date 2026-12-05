@@ -1653,7 +1653,7 @@ impl TerminalApp {
         }
     }
 
-    /// Confirm switching from the QFEX Paper account to live accounts.
+    /// Confirm switching from the Bybit BTCUSDT Paper account to live accounts.
     fn live_dialog(&mut self, ctx: &egui::Context) {
         let mut choice = None;
         let enabled = self.trading_enabled();
@@ -1665,7 +1665,7 @@ impl TerminalApp {
             });
             ui.add_space(dp(4.0));
             for line in [
-                "Portfolio panes and the order ticket will use your real accounts instead of the QFEX Paper account.",
+                "Portfolio panes and the order ticket will use your real accounts instead of the Bybit BTCUSDT Paper account.",
                 if enabled {
                     "Live orders are enabled: confirmed orders are sent to your broker gateway with real money."
                 } else {
@@ -1697,8 +1697,7 @@ impl TerminalApp {
 
     /// Settings › Brokerage access line.
     pub(super) fn brokerage_access_note(&self) -> String {
-        "Pure QFEX 24x7 US Equity Candle Mode: Terminal sources candles strictly from QFEX REST/MDS \
-         (`api.qfex.com`, `wss://mds.qfex.com`) with zero Yahoo candle fallback and strict 1.0x zero-leverage paper execution."
+        "Bybit BTCUSDT USDT perpetual paper mode: WebSocket-first real market data, SQLite persistence, 11x isolated model, and live order placement disabled."
             .into()
     }
 
@@ -1727,7 +1726,7 @@ impl TerminalApp {
             mode_badge(ui, !demo_mode);
             ui.label(
                 RichText::new(if demo_mode {
-                    "QFEX Paper Account: simulated 24x7 zero-leverage USD trading via local paper execution engine."
+                    "Bybit BTCUSDT Paper Account: simulated 24x7 local paper trading; live orders disabled."
                 } else {
                     "Live Accounts: your real brokerage accounts."
                 })
@@ -1740,13 +1739,13 @@ impl TerminalApp {
                 if ui.button(RichText::new("Switch to Live Accounts…").color(theme::down())).clicked() {
                     self.set_account_mode(AccountMode::Live, false);
                 }
-            } else if ui.button("Switch to QFEX Paper Account").clicked() {
+            } else if ui.button("Switch to Bybit BTCUSDT Paper Account").clicked() {
                 self.set_account_mode(AccountMode::Demo, false);
             }
         });
         note(ui, "The toolbar badge shows which account is active; click it to switch.");
 
-        section(ui, "QFEX Paper account");
+        section(ui, "Bybit BTCUSDT Paper account");
         let b = &self.demo.book;
         let equity = b.equity();
         let pnl = equity - b.starting_cash;
@@ -1773,7 +1772,7 @@ impl TerminalApp {
                 ui.add(
                     egui::DragValue::new(&mut self.demo.reset_cash).range(10.0..=10_000_000.0).speed(10.0).prefix("$"),
                 );
-                if ui.add(filled("Reset QFEX Paper Account", theme::down(), true)).clicked() {
+                if ui.add(filled("Reset Bybit BTCUSDT Paper Account", theme::down(), true)).clicked() {
                     let cash = self.demo.reset_cash;
                     self.reset_demo(cash);
                 }
@@ -1781,7 +1780,7 @@ impl TerminalApp {
                     self.demo.confirm_reset = false;
                 }
             } else if ui
-                .button("Reset QFEX Paper Account…")
+                .button("Reset Bybit BTCUSDT Paper Account…")
                 .on_hover_text("Clear paper positions, orders and history and start again with virtual USD cash")
                 .clicked()
             {

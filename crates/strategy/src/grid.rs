@@ -1,4 +1,6 @@
-use crate::model::{EntryMode, ExitMode, GridLevels, MarketSessionPhase, StrategyParams, StrategySignal};
+use crate::model::{
+    EntryMode, ExitMode, GridLevels, MarketSessionPhase, StrategyParams, StrategySignal, TradeDirection,
+};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Utc};
 use tr_core::Bar;
 
@@ -54,6 +56,37 @@ pub fn calculate_grid_levels(lookback: usize, intervals: usize, highs: &[f64], l
     let upper_mid = prior_low + span * 0.50;
 
     Some(GridLevels { bottom, lower_mid, upper_mid, top, levels })
+}
+
+/// Evaluates a live quote against the grid built from completed bars.
+/// Returns `(entry_crossed, exit_crossed)` without waiting for a candle boundary.
+pub fn evaluate_quote_crosses(
+    previous_close: f64,
+    current_price: f64,
+    grid: &GridLevels,
+    params: &StrategyParams,
+) -> (bool, bool) {
+    let entry = match params.entry_mode {
+        EntryMode::AnyGridCross => grid.levels.iter().any(|level| previous_close <= *level && current_price > *level),
+        EntryMode::TopBreakout => previous_close <= grid.top && current_price > grid.top,
+        EntryMode::UpperHalfCross => previous_close <= grid.upper_mid && current_price > grid.upper_mid,
+        EntryMode::LowerHalfCross => {
+            (previous_close <= grid.lower_mid && current_price > grid.lower_mid)
+                || (previous_close <= grid.bottom && current_price > grid.bottom)
+        }
+    };
+    let exit = match params.exit_mode {
+        ExitMode::AnyGridCrossDown => {
+            grid.levels.iter().any(|level| previous_close >= *level && current_price < *level)
+        }
+        ExitMode::TopBreakdown => previous_close >= grid.top && current_price < grid.top,
+        ExitMode::BottomBreakdown => previous_close >= grid.bottom && current_price < grid.bottom,
+        ExitMode::LowerHalfBreakdown => {
+            (previous_close >= grid.lower_mid && current_price < grid.lower_mid)
+                || (previous_close >= grid.bottom && current_price < grid.bottom)
+        }
+    };
+    (entry, exit)
 }
 
 /// Translates any UTC timestamp to US Eastern Time (ET), accurately switching between
@@ -176,7 +209,12 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         let has_volume = cur_bar.volume > 0.0 && (avg_vol <= 0.0 || cur_bar.volume >= min_vol_ratio * avg_vol);
         let bullish = cur_close > cur_open && cur_bar.high > cur_bar.low;
         let buy_signal = buy_trigger && bullish && has_volume;
+        let short_entry = close_trigger && cur_close < cur_open && has_volume;
         let close_signal = close_trigger;
+        let entry_signal = match params.direction {
+            TradeDirection::Long => buy_signal,
+            TradeDirection::Short => short_entry,
+        };
 
         signals.push(StrategySignal {
             bar_time: cur_bar.ts,
@@ -185,9 +223,10 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             low: cur_bar.low,
             close: cur_bar.close,
             grid,
-            buy_signal,
+            buy_signal: entry_signal,
             close_signal,
-            long_signal: buy_signal,
+            long_signal: entry_signal,
+            reverse_signal: if matches!(params.direction, TradeDirection::Short) { buy_signal } else { short_entry },
             exit_signal: close_signal,
             entry_mode: format!("{:?}", params.entry_mode),
             exit_mode: format!("{:?}", params.exit_mode),

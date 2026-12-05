@@ -576,49 +576,19 @@ impl QfexClient {
         }
 
         let qfex_sym = to_qfex_symbol(symbol);
-        if self.paper_only || self.creds.is_none() {
-            // Local paper trading or no API keys configured: return local paper-fill acknowledgement.
-            return Ok(QfexOrderAck {
-                order_id: format!("paper-{}-{}", qfex_sym, unix_now()),
-                symbol: qfex_sym,
-                side: side.to_uppercase(),
-                quantity,
-                price,
-                leverage: STRICT_ZERO_LEVERAGE,
-                status: "PAPER_FILLED".to_string(),
-            });
-        }
-
-        let unix_ts = unix_now();
-        let url = format!("{}/orders", self.base_url);
-        let body = serde_json::json!({
-            "symbol": qfex_sym,
-            "side": side.to_uppercase(),
-            "type": "MARKET",
-            "quantity": quantity,
-            "leverage": STRICT_ZERO_LEVERAGE,
-            "reduce_only": false,
-        });
-        let req = self.http.post(&url).json(&body);
-        let resp =
-            self.apply_auth(req)?.send().await.with_context(|| format!("QFEX POST /orders failed for {qfex_sym}"))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
-            bail!("QFEX /orders returned {status} for {qfex_sym}: {err_body}");
-        }
-
-        let ack: QfexOrderAck = resp.json().await.unwrap_or(QfexOrderAck {
-            order_id: format!("qfex-{unix_ts}"),
+        // This project is paper-only by policy. Keep credentials available for read-only
+        // market-data work, but make the order-routing boundary incapable of sending an
+        // exchange order, regardless of configuration or key presence.
+        let _ = (&self.base_url, &self.creds, self.paper_only);
+        Ok(QfexOrderAck {
+            order_id: format!("paper-{}-{}", qfex_sym, unix_now()),
             symbol: qfex_sym,
             side: side.to_uppercase(),
             quantity,
             price,
             leverage: STRICT_ZERO_LEVERAGE,
-            status: "SUBMITTED".to_string(),
-        });
-        Ok(ack)
+            status: "PAPER_FILLED".to_string(),
+        })
     }
 }
 

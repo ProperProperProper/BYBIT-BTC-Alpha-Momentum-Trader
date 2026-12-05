@@ -21,6 +21,14 @@ pub enum ExitMode {
     LowerHalfBreakdown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TradeDirection {
+    #[default]
+    Long,
+    Short,
+}
+
 /// Market session lifecycle phase:
 /// - IdleOffSession: 17:00 ET to 08:30 ET (and weekends) -> Completely idle outside open session.
 /// - WakingPreSession: 08:30 ET to 09:30 ET (1 hour before session open) -> Wakes up, pre-market quote/candle prep, flat.
@@ -51,7 +59,7 @@ impl MarketSessionPhase {
             Self::IdleOffSession => "Off-session idle state.",
             Self::WakingPreSession => "Pre-session warm-up: ingesting quotes & calculating grid levels.",
             Self::OpenSessionActive => {
-                "QFEX 24x7 US Equity market session active (1.0x zero leverage; 1m candles aggregated to 4m, 7m, 9m, 14m, 19m, 29m, 44m, 59m, and 6h). Full algorithmic execution & risk tracking."
+                "Bybit BTCUSDT linear perpetual session active (11x isolated paper mode; 1m candles evaluated across the full interval sweep)."
             }
             Self::PostSessionWindDown => "Post-session wind-down state.",
         }
@@ -79,10 +87,10 @@ fn default_take_profit() -> f64 {
     0.0274
 }
 fn default_active_symbol() -> String {
-    "MRNA-USD".to_string()
+    "BTCUSDT".to_string()
 }
 fn default_mode() -> String {
-    "SIMULATE".to_string()
+    "PAPER".to_string()
 }
 fn default_allocation() -> f64 {
     0.95
@@ -99,9 +107,17 @@ fn default_interval() -> usize {
 fn default_min_rel_volume() -> f64 {
     0.25
 }
+fn default_trailing_activation() -> f64 {
+    0.005
+}
+fn default_trailing_stop() -> f64 {
+    0.003
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StrategyParams {
+    #[serde(default)]
+    pub direction: TradeDirection,
     #[serde(default = "default_grid_lookback")]
     pub grid_lookback: usize,
     #[serde(default = "default_grid_intervals")]
@@ -114,9 +130,9 @@ pub struct StrategyParams {
     pub stop_loss_pct: f64,
     #[serde(default = "default_take_profit")]
     pub take_profit_pct: f64,
-    #[serde(default)]
+    #[serde(default = "default_trailing_activation")]
     pub trailing_activation_pct: f64,
-    #[serde(default)]
+    #[serde(default = "default_trailing_stop")]
     pub trailing_stop_pct: f64,
     #[serde(default = "default_min_rel_volume")]
     pub min_rel_volume: f64,
@@ -125,14 +141,15 @@ pub struct StrategyParams {
 impl Default for StrategyParams {
     fn default() -> Self {
         Self {
+            direction: TradeDirection::Long,
             grid_lookback: default_grid_lookback(),
             grid_intervals: default_grid_intervals(),
             entry_mode: EntryMode::AnyGridCross,
             exit_mode: ExitMode::AnyGridCrossDown,
             stop_loss_pct: 0.02,
             take_profit_pct: 0.03,
-            trailing_activation_pct: 0.0,
-            trailing_stop_pct: 0.0,
+            trailing_activation_pct: default_trailing_activation(),
+            trailing_stop_pct: default_trailing_stop(),
             min_rel_volume: default_min_rel_volume(),
         }
     }
@@ -161,15 +178,9 @@ pub struct TradingSystemConfig {
 impl Default for TradingSystemConfig {
     fn default() -> Self {
         Self {
-            active_symbol: "MRNA-USD".to_string(),
-            active_symbols: vec![
-                "MRNA-USD".into(),
-                "NVDA-USD".into(),
-                "MU-USD".into(),
-                "SNDK-USD".into(),
-                "APP-USD".into(),
-            ],
-            market: "QFEX".to_string(),
+            active_symbol: "BTCUSDT".to_string(),
+            active_symbols: vec!["BTCUSDT".into()],
+            market: "BYBIT_LINEAR".to_string(),
             minute_intervals: STRATEGY_INTERVALS.to_vec(),
             mode: "PAPER".to_string(),
             portfolio_allocation: 0.95,
@@ -202,7 +213,11 @@ pub struct PaperPosition {
     pub entry_price: f64,
     pub peak_price: f64,
     pub trailing_armed: bool,
+    #[serde(default)]
+    pub trailing_stop_price: Option<f64>,
     pub entry_time: String,
+    #[serde(default)]
+    pub strategy_snapshot: Option<TradeStrategySnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -225,6 +240,8 @@ pub struct StrategySignal {
     pub buy_signal: bool,
     pub close_signal: bool,
     pub long_signal: bool,
+    #[serde(default)]
+    pub reverse_signal: bool,
     pub exit_signal: bool,
     pub entry_mode: String,
     pub exit_mode: String,
@@ -242,6 +259,21 @@ pub struct Trade {
     pub net_pnl: f64,
     pub return_pct: f64,
     pub reason: String,
+    #[serde(default)]
+    pub strategy_snapshot: Option<TradeStrategySnapshot>,
+}
+
+/// Immutable strategy configuration and causal grid inputs used for one trade.
+/// This is stored with the trade so chart markers and paper results remain auditable
+/// after the active strategy is later changed by optimization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TradeStrategySnapshot {
+    pub symbol: String,
+    pub interval: usize,
+    pub params: StrategyParams,
+    pub entry_grid: GridLevels,
+    #[serde(default)]
+    pub exit_grid: Option<GridLevels>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -303,41 +335,22 @@ pub const DEFAULT_SUPER_BALANCE: f64 = 100.0;
 pub const DEFAULT_CORE_SUPER_BALANCE: f64 = 0.0;
 pub const DEFAULT_TESTING_BALANCE: f64 = 100.0;
 
-/// Returns configured interval & real persisted backtest statistics for a US-QFEX watchlist symbol:
+/// Returns configured interval and persisted BTCUSDT backtest statistics.
 /// (interval_min, return_pct, win_rate, profit_factor, total_trades, cumulative_pnl_usd)
-pub fn symbol_promoted_stats(ticker: &str) -> (usize, f64, f64, f64, usize, f64) {
-    let mut roots: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        if cfg!(target_os = "macos") {
-            roots.push(home.join("Library/Application Support/us-qfex-trader"));
-        } else if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from) {
-            roots.push(xdg.join("us-qfex-trader"));
-        } else {
-            roots.push(home.join(".local/share/us-qfex-trader"));
-        }
+pub fn symbol_promoted_stats(_ticker: &str) -> (usize, f64, f64, f64, usize, f64) {
+    let root = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .map(|home| home.join("Library/Application Support/bybit-btc-trader"))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    if let Some(stats) = crate::storage::load_backtest_stats_cached(&root, tr_data::BYBIT_SYMBOL) {
+        return (
+            stats.interval,
+            stats.return_pct,
+            stats.win_rate,
+            stats.profit_factor,
+            stats.total_trades,
+            stats.cum_pnl_usd,
+        );
     }
-    roots.push(std::path::PathBuf::from("."));
-
-    for root in &roots {
-        if let Some(stats) = crate::storage::load_backtest_stats_cached(root, ticker) {
-            return (
-                stats.interval,
-                stats.return_pct,
-                stats.win_rate,
-                stats.profit_factor,
-                stats.total_trades,
-                stats.cum_pnl_usd,
-            );
-        }
-    }
-
-    let clean = tr_data::from_qfex_symbol(ticker);
-    let interval = match clean.as_str() {
-        "MRNA" => 9,
-        "ANT" | "MU" | "SNDK" | "APP" => 7,
-        "NVDA" => 5,
-        "OMH" => 1,
-        _ => 5,
-    };
-    (interval, 0.0, 0.0, 0.0, 0, 0.0)
+    (1, 0.0, 0.0, 0.0, 0, 0.0)
 }
