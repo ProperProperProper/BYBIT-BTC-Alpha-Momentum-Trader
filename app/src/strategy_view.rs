@@ -413,10 +413,10 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 let cycle_text = match state.bot.last_backtest_completed_ts {
                     Some(ts) => {
                         let elapsed = (now_ts - ts).max(0);
-                        let rem = (3600 - elapsed).max(0);
-                        format!("Last completed {}m ago · Next 60m cycle in {}m {:02}s", elapsed / 60, rem / 60, rem % 60)
+                        let rem = (900 - elapsed).max(0);
+                        format!("Last completed {}m ago · Next 15m cycle in {}m {:02}s", elapsed / 60, rem / 60, rem % 60)
                     }
-                    None => "Pending initial sweep (runs every 60m after completion)".to_string(),
+                    None => "Pending initial sweep (runs every 15m after completion)".to_string(),
                 };
                 ui.label(RichText::new(cycle_text).font(mono(10.5)).color(text()));
                 if ui.button("⚡ Run Backtest & Optimize").on_hover_text(INTERVALS_LABEL).clicked() {

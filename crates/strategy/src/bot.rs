@@ -442,8 +442,11 @@ impl PaperTradingBot {
         emergency: bool,
         link_prefix: &str,
     ) -> Result<()> {
-        if !tr_data::LIVE_MIRROR_ENABLED || !self.bybit.has_read_credentials() {
+        if cfg!(test) || !tr_data::LIVE_MIRROR_ENABLED {
             return Ok(());
+        }
+        if !self.bybit.has_read_credentials() {
+            anyhow::bail!("live mirror requires Bybit API credentials in the project Keychain");
         }
         let order_link_id = format!("BTCMIRROR-{}-{}", link_prefix, chrono::Utc::now().timestamp_millis());
         let response =
