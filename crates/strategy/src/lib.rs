@@ -46,8 +46,8 @@ pub use optimizer::{
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use storage::{
-    load_profitable_params, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
-    symbol_slug,
+    load_profitable_params, load_promoted_params, load_symbol_strategy, load_trading_system, save_symbol_strategy,
+    save_trading_system, symbol_slug,
 };
 
 #[cfg(test)]

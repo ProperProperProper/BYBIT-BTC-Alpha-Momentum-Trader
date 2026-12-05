@@ -104,6 +104,71 @@ pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, ra
     Ok(())
 }
 
+/// Loads a persisted, promotion-qualified strategy for an exact interval.
+/// Research/config defaults are deliberately not valid backtest-chart inputs.
+pub fn load_promoted_params(root: &Path, symbol: &str, interval: usize) -> Option<StrategyParams> {
+    let conn = open_param_db(root).ok()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT params_json, result_json FROM winning_strategies
+             WHERE symbol = ?1 AND interval = ?2 ORDER BY created_at DESC, rank ASC",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(params![tr_data::to_qfex_symbol(symbol), interval as i64], |row| {
+            let params_json: String = row.get(0)?;
+            let result_json: String = row.get(1)?;
+            Ok((params_json, result_json))
+        })
+        .ok()?;
+    for row in rows.flatten() {
+        let Ok(result) = serde_json::from_str::<BacktestResult>(&row.1) else { continue };
+        if crate::optimizer::is_promotion_eligible(&result)
+            && let Ok(params) = serde_json::from_str::<StrategyParams>(&row.0)
+        {
+            return Some(params);
+        }
+    }
+    None
+}
+
+/// Loads the best currently persisted, promotion-qualified BTCUSDT result.
+/// The JSON summary is only a cache; SQLite is authoritative and survives a
+/// research-cycle reset of `backtest_stats.json`.
+pub fn load_promoted_stats(root: &Path, symbol: &str) -> Option<BacktestStatsRecord> {
+    let conn = open_param_db(root).ok()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT result_json FROM winning_strategies
+             WHERE symbol = ?1 ORDER BY created_at DESC, rank ASC",
+        )
+        .ok()?;
+    let rows = stmt.query_map(params![tr_data::to_qfex_symbol(symbol)], |row| row.get::<_, String>(0)).ok()?;
+    let mut best: Option<BacktestStatsRecord> = None;
+    for raw in rows.flatten() {
+        let Ok(result) = serde_json::from_str::<BacktestResult>(&raw) else { continue };
+        if !crate::optimizer::is_promotion_eligible(&result) {
+            continue;
+        }
+        let record = BacktestStatsRecord {
+            interval: result.interval,
+            return_pct: result.total_return_pct,
+            win_rate: result.win_rate,
+            profit_factor: result.profit_factor,
+            total_trades: result.total_trades,
+            cum_pnl_usd: result.ending_equity - DEFAULT_TESTING_BALANCE,
+        };
+        let replace = best.as_ref().is_none_or(|current| {
+            record.return_pct > current.return_pct
+                || (record.return_pct == current.return_pct && record.total_trades > current.total_trades)
+        });
+        if replace {
+            best = Some(record);
+        }
+    }
+    best
+}
+
 /// Persist the latest completed result for every tested interval. The global winner is
 /// stored separately by `save_backtest_stats`; this table preserves the complete sweep.
 pub fn save_interval_evidence(root: &Path, _symbol: &str, res: &BacktestResult) -> Result<()> {

@@ -14,7 +14,6 @@ use tr_chart::scene::{self, ChartType, Overlay, PricePane, SeriesGpu};
 use tr_chart::viewport::{PriceScale, Viewport};
 use tr_core::indicators::registry::{self, Category};
 use tr_core::{AssetClass, Bar, Security, Timeframe};
-use tr_strategy::StrategyParams;
 
 use crate::action::Action;
 use crate::command::{IndicatorSpec, Range};
@@ -1477,22 +1476,18 @@ impl ChartState {
         let sec = tr_data::security(&self.symbol);
         let data_root = crate::worker::data_dir();
         let qfex_sym = tr_data::to_qfex_symbol(&sec.ticker);
-        let config = tr_strategy::load_symbol_strategy(&data_root, &qfex_sym)
-            .ok()
-            .or_else(|| tr_strategy::load_symbol_strategy(&std::path::PathBuf::from("."), &qfex_sym).ok());
         let chart_interval = tr_strategy::normalize_strategy_interval(self.tf.minutes() as usize);
-        let persisted_winner = tr_strategy::load_profitable_params(&data_root, &qfex_sym, 512)
-            .into_iter()
-            .find(|seed| seed.interval == chart_interval);
-        let (params, interval) = if let Some(seed) = persisted_winner {
-            (seed.params, chart_interval)
-        } else if let Some(cfg) =
-            config.filter(|cfg| tr_strategy::normalize_strategy_interval(cfg.interval) == chart_interval)
-        {
-            (cfg.params, chart_interval)
-        } else {
-            (StrategyParams::default(), chart_interval)
+        let (_stats_interval, _return_pct, _win_rate, _pf, total_trades, _cum_pnl) =
+            tr_strategy::symbol_promoted_stats(&sec.ticker);
+        let Some(params) = (total_trades > 0)
+            .then(|| tr_strategy::load_promoted_params(&data_root, &qfex_sym, chart_interval))
+            .flatten()
+        else {
+            self.strategy_markers.clear();
+            self.backtest_markers_loaded = true;
+            return;
         };
+        let interval = chart_interval;
 
         let agg_bars = if self.tf == tr_core::Timeframe::M1 && interval > 1 {
             tr_strategy::aggregate_bars(&self.bars, interval)
