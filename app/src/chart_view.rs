@@ -1475,12 +1475,23 @@ impl ChartState {
         }
         let sec = tr_data::security(&self.symbol);
         let data_root = crate::worker::data_dir();
-        let qfex_sym = tr_data::to_qfex_symbol(&sec.ticker);
         let chart_interval = tr_strategy::normalize_strategy_interval(self.tf.minutes() as usize);
         let (_stats_interval, _return_pct, _win_rate, _pf, total_trades, _cum_pnl) =
             tr_strategy::symbol_promoted_stats(&sec.ticker);
+        let Some(active_strategy) = tr_strategy::load_symbol_strategy(&data_root, &sec.ticker).ok() else {
+            self.strategy_markers.clear();
+            self.backtest_markers_loaded = true;
+            return;
+        };
         let Some(params) = (total_trades > 0)
-            .then(|| tr_strategy::load_promoted_params(&data_root, &qfex_sym, chart_interval))
+            .then(|| {
+                tr_strategy::load_promoted_params_for_direction(
+                    &data_root,
+                    tr_data::BYBIT_SYMBOL,
+                    chart_interval,
+                    active_strategy.params.direction,
+                )
+            })
             .flatten()
         else {
             self.strategy_markers.clear();
@@ -1496,7 +1507,7 @@ impl ChartState {
         };
 
         let res = tr_strategy::run_backtest(
-            &qfex_sym,
+            tr_data::BYBIT_SYMBOL,
             interval,
             &agg_bars,
             &params,

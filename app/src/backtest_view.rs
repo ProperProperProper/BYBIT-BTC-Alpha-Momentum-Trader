@@ -85,6 +85,18 @@ impl BacktestPaneState {
             ui.label(RichText::new("·").color(muted()));
             let sec = tr_data::security(&self.symbol);
             ui.label(RichText::new(&sec.ticker).font(mono(11.5)).strong().color(text()));
+            let direction = tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &sec.ticker)
+                .ok()
+                .map(|cfg| match cfg.params.direction {
+                    tr_strategy::TradeDirection::Long => "LONG",
+                    tr_strategy::TradeDirection::Short => "SHORT",
+                })
+                .unwrap_or("UNKNOWN");
+            ui.label(RichText::new(direction).font(mono(11.0)).strong().color(if direction == "SHORT" {
+                down()
+            } else {
+                up()
+            }));
             let intv_str = tr_strategy::format_interval_label(self.interval);
             ui.label(RichText::new(format!("★ {}", intv_str)).font(mono(11.0)).color(up()));
             ui.label(RichText::new("·").color(muted()));
