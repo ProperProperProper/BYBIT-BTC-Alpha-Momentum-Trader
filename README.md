@@ -2,12 +2,12 @@
 
 Rust/macOS desktop terminal and research engine for BTCUSDT USDT-margined linear perpetuals on Bybit.
 
-The application is permanently configured for local paper trading. It does not place live Bybit orders. Keychain credentials are used only for authenticated read-only account checks.
+The local paper engine is the sole strategy authority. When the configured Bybit credentials are available, each approved paper entry/exit is mirrored to the BTCUSDT linear perpetual account with the same side and quantity; no independent live strategy or manual live order path is enabled.
 
 ## Operating rules
 
 - BTCUSDT perpetual only; no equities, spot pairs, or legacy QFEX symbols.
-- Local paper fills only; maximum one open position.
+- Paper-signal live mirror only; maximum one open position.
 - Isolated 9x leverage with Bybit fee/slippage modeling.
 - Real Bybit data only, WebSocket-first; REST is recovery/backfill.
 - SQLite is authoritative for market data, paper state, strategy evidence, learning memory, and restart recovery; model artifacts are persisted alongside it.
@@ -63,7 +63,7 @@ Paper charts and backtest/winning-strategy charts are separate, but an open back
 
 JEPA trains incrementally from persisted BTCUSDT bars and supplies causal regime information to optimization and paper entry gates. Its learned weights, agent memory, and decisions are persisted in learning.sqlite3. The optional native agent pipeline can use an OpenAI-compatible local gateway or NVIDIA NIM for bounded parameter seeds and decision context.
 
-AI and JEPA cannot override hard stop-loss or trailing-stop exits. No model can enable live order placement or change the BTCUSDT-only instrument rule.
+AI and JEPA cannot override hard stop-loss or trailing-stop exits. No model can change the BTCUSDT-only instrument rule or create an order without a matching paper signal.
 
 ## Build and run
 

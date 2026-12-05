@@ -121,9 +121,9 @@ impl TerminalApp {
         p.rect_filled(badge, 10.0, fill);
         p.galley(badge.center() - badge_text.size() / 2.0, badge_text, Color32::WHITE);
         let tip = if live_mode {
-            "LIVE: Live account (order placement is disabled by project rules)."
+            "LIVE: UI order placement is disabled; bot live orders only mirror approved paper signals."
         } else {
-            "PAPER: Bybit BTCUSDT perpetual paper trading (local fills; live orders disabled)."
+            "PAPER SIGNAL MIRROR: Bybit BTCUSDT perpetual (approved paper signals may be mirrored live)."
         };
         if resp.on_hover_text(tip).clicked() {
             let next = if live_mode { crate::prefs::AccountMode::Demo } else { crate::prefs::AccountMode::Live };

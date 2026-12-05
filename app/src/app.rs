@@ -609,8 +609,8 @@ impl TerminalApp {
         let system_accent =
             tr_macos::accent_color().map_or(theme::DEFAULT_ACCENT, |[r, g, b]| Color32::from_rgb(r, g, b));
         let mut prefs = Prefs::load(&prefs_path());
-        // This application is permanently local-paper-only until the project owner
-        // explicitly changes the execution policy in the source.
+        // Manual UI orders remain disabled. The strategy engine may mirror
+        // approved paper signals through its dedicated Bybit execution path.
         if prefs.trading.account_mode != prefs::AccountMode::Demo || prefs.trading.enabled {
             prefs.trading.account_mode = prefs::AccountMode::Demo;
             prefs.trading.enabled = false;

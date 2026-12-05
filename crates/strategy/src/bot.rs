@@ -433,6 +433,43 @@ impl PaperTradingBot {
         }
     }
 
+    async fn mirror_live_order(
+        &self,
+        is_buy: bool,
+        qty: f64,
+        price: f64,
+        reduce_only: bool,
+        emergency: bool,
+        link_prefix: &str,
+    ) -> Result<()> {
+        if !tr_data::LIVE_MIRROR_ENABLED || !self.bybit.has_read_credentials() {
+            return Ok(());
+        }
+        let order_link_id = format!("BTCMIRROR-{}-{}", link_prefix, chrono::Utc::now().timestamp_millis());
+        let response =
+            self.bybit.place_live_mirror_order(is_buy, qty, price, reduce_only, emergency, &order_link_id).await?;
+        let order_id = response["result"]["orderId"].as_str().unwrap_or("unknown");
+        if let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")) {
+            let _ = cache.store_market_event(
+                "live_order",
+                chrono::Utc::now().timestamp(),
+                &serde_json::json!({
+                    "order_id": order_id,
+                    "order_link_id": order_link_id,
+                    "side": if is_buy { "Buy" } else { "Sell" },
+                    "qty": qty,
+                    "price": price,
+                    "reduce_only": reduce_only,
+                    "emergency": emergency,
+                    "ts": chrono::Utc::now().timestamp()
+                })
+                .to_string(),
+            );
+        }
+        tracing::info!(order_id, order_link_id, "live Bybit order mirrored from paper signal");
+        Ok(())
+    }
+
     /// Reloads portfolio and active symbol strategy from disk.
     pub fn reload_config(&mut self) -> Result<()> {
         let _sys = load_trading_system(&self.config_root)?;
@@ -1726,6 +1763,15 @@ impl PaperTradingBot {
                 if let Some(reason) = exit_reason {
                     let exit_price =
                         if short { current_price * (1.0 + 0.0002) } else { current_price * (1.0 - 0.0002) };
+                    let emergency = reason == "STOP_LOSS" || reason == "TRAILING_STOP";
+                    if let Err(error) =
+                        self.mirror_live_order(short, pos.qty, exit_price, true, emergency, "EXIT").await
+                    {
+                        self.status_message = format!("LIVE EXIT BLOCKED: {error}");
+                        tracing::error!(%error, symbol = %sym, "paper exit was not finalized because the live mirror failed");
+                        self.positions.insert(sym.clone(), pos);
+                        continue;
+                    }
                     let entry_notional = pos.entry_price * pos.qty;
                     let exit_notional = exit_price * pos.qty;
                     let entry_comm = tr_data::calculate_bybit_execution_fee(entry_notional, false);
@@ -1790,7 +1836,7 @@ impl PaperTradingBot {
                     publish_remote_alert(&alert);
 
                     let msg = format!(
-                        "PAPER EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, PnL: ${:+.2} USD, Bybit Fee: ${:.4})",
+                        "PAPER + LIVE MIRROR EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, PnL: ${:+.2} USD, Bybit Fee: ${:.4})",
                         if short { "COVER" } else { "SELL" },
                         sym,
                         pos.qty,
@@ -1922,6 +1968,13 @@ impl PaperTradingBot {
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, true);
                         if sym == tr_data::BYBIT_SYMBOL {
+                            if let Err(error) =
+                                self.mirror_live_order(!short, qty, entry_price, false, false, "ENTRY").await
+                            {
+                                self.status_message = format!("LIVE ENTRY BLOCKED: {error}");
+                                tracing::error!(%error, symbol = %sym, "paper entry was not finalized because the live mirror failed");
+                                continue;
+                            }
                             self.paper_balance = (self.paper_balance - (notional / leverage + fee)).max(0.0);
                             let new_pos = PaperPosition {
                                 symbol: sym.clone(),
@@ -1971,7 +2024,7 @@ impl PaperTradingBot {
                             publish_remote_alert(&alert);
 
                             let msg = format!(
-                                "PAPER EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, Bybit Fee: ${:.4})",
+                                "PAPER + LIVE MIRROR EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, Bybit Fee: ${:.4})",
                                 if short { "SHORT" } else { "BUY" },
                                 sym,
                                 qty,

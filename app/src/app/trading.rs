@@ -1697,7 +1697,7 @@ impl TerminalApp {
 
     /// Settings › Brokerage access line.
     pub(super) fn brokerage_access_note(&self) -> String {
-        "Bybit BTCUSDT USDT perpetual paper mode: WebSocket-first real market data, SQLite persistence, 9x isolated model, and live order placement disabled."
+        "Bybit BTCUSDT USDT perpetual paper-signal mirror: WebSocket-first real market data, SQLite persistence, and 9x isolated live execution."
             .into()
     }
 
@@ -1726,7 +1726,7 @@ impl TerminalApp {
             mode_badge(ui, !demo_mode);
             ui.label(
                 RichText::new(if demo_mode {
-                    "Bybit BTCUSDT Paper Account: simulated 24x7 local paper trading; live orders disabled."
+                    "Bybit BTCUSDT Paper Account: authoritative 24x7 paper trading with approved signals mirrored live."
                 } else {
                     "Live Accounts: your real brokerage accounts."
                 })

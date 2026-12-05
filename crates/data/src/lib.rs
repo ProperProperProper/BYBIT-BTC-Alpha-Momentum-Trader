@@ -57,9 +57,9 @@ use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 #[cfg(not(target_arch = "wasm32"))]
 pub use bybit::{
     BYBIT_CATEGORY, BYBIT_NATIVE_KLINE_INTERVALS_MINUTES, BYBIT_SYMBOL, BybitClient, BybitCredentials,
-    ISOLATED_LEVERAGE, MAKER_FEE_RATE, MAX_CONCURRENT_POSITIONS, PAPER_ONLY, RECV_WINDOW_MS, TAKER_FEE_RATE,
-    TESTING_WINDOW_ONE_MINUTE_BARS, TESTING_WINDOW_SECONDS, calculate_bybit_execution_fee, sign_read_request,
-    validate_symbol,
+    ISOLATED_LEVERAGE, LIVE_MIRROR_ENABLED, MAKER_FEE_RATE, MAX_CONCURRENT_POSITIONS, PAPER_ONLY, RECV_WINDOW_MS,
+    TAKER_FEE_RATE, TESTING_WINDOW_ONE_MINUTE_BARS, TESTING_WINDOW_SECONDS, calculate_bybit_execution_fee,
+    sign_read_request, validate_symbol,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use cache::BarCache;

@@ -1,5 +1,5 @@
-//! Bybit v5 market-data client for the single supported BTCUSDT perpetual.
-//! This module deliberately exposes market data only. Order placement is not implemented.
+//! Bybit v5 client for the single supported BTCUSDT perpetual.
+//! Market data is public; authenticated execution mirrors paper signals only.
 
 use crate::BarCache;
 use anyhow::{Context, Result, bail};
@@ -21,7 +21,8 @@ pub const BYBIT_SYMBOL: &str = "BTCUSDT";
 pub const BYBIT_NATIVE_KLINE_INTERVALS_MINUTES: &[usize] = &[1, 3, 5, 15, 30, 60];
 pub const BYBIT_CATEGORY: &str = "linear";
 pub const BYBIT_API_BASE: &str = "https://api.bybit.com";
-pub const PAPER_ONLY: bool = true;
+pub const PAPER_ONLY: bool = false;
+pub const LIVE_MIRROR_ENABLED: bool = true;
 pub const ISOLATED_LEVERAGE: u8 = 9;
 pub const MAX_CONCURRENT_POSITIONS: usize = 1;
 pub const MAKER_FEE_RATE: f64 = 0.0002;
@@ -145,8 +146,8 @@ impl BybitClient {
         (bid > 0.0 && ask >= bid).then_some((bid, ask))
     }
 
-    /// Authenticated account read only. There is intentionally no authenticated order method
-    /// in this client.
+    /// Authenticated account read. Credentials are also used by the explicit
+    /// paper-signal live mirror below; they are never logged.
     pub async fn fetch_readonly_positions(&self) -> Result<Value> {
         let creds = self
             .creds
@@ -172,6 +173,110 @@ impl BybitClient {
             bail!("Bybit position read rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
         }
         Ok(response)
+    }
+
+    async fn authenticated_post(&self, path: &str, body: Value) -> Result<Value> {
+        let creds = self
+            .creds
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
+        let payload = serde_json::to_string(&body)?;
+        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        let response = self
+            .http
+            .post(format!("{}{}", self.base, path))
+            .header("Content-Type", "application/json")
+            .header("X-BAPI-API-KEY", &creds.api_key)
+            .header("X-BAPI-SIGN", sign_read_request(creds, timestamp, &payload))
+            .header("X-BAPI-SIGN-TYPE", "2")
+            .header("X-BAPI-TIMESTAMP", timestamp.to_string())
+            .header("X-BAPI-RECV-WINDOW", RECV_WINDOW_MS.to_string())
+            .body(payload)
+            .send()
+            .await
+            .with_context(|| format!("Bybit authenticated POST failed: {path}"))?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        if response["retCode"].as_i64() != Some(0) {
+            bail!(
+                "Bybit {path} rejected (code {}): {}",
+                response["retCode"].as_i64().unwrap_or(-1),
+                response["retMsg"].as_str().unwrap_or("unknown error")
+            );
+        }
+        Ok(response)
+    }
+
+    async fn enforce_isolated_9x(&self) -> Result<()> {
+        let margin = serde_json::json!({
+            "category": BYBIT_CATEGORY,
+            "symbol": BYBIT_SYMBOL,
+            "tradeMode": 1,
+            "buyLeverage": ISOLATED_LEVERAGE.to_string(),
+            "sellLeverage": ISOLATED_LEVERAGE.to_string()
+        });
+        // Bybit returns 110026 when the requested margin mode is already set.
+        // That is a successful invariant, not a reason to block the mirror.
+        if let Err(error) = self.authenticated_post("/v5/position/switch-isolated", margin).await
+            && !error.to_string().contains("code 110026")
+        {
+            return Err(error);
+        }
+        self.authenticated_post(
+            "/v5/position/set-leverage",
+            serde_json::json!({
+                "category": BYBIT_CATEGORY,
+                "symbol": BYBIT_SYMBOL,
+                "buyLeverage": ISOLATED_LEVERAGE.to_string(),
+                "sellLeverage": ISOLATED_LEVERAGE.to_string()
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Places the one live order permitted by this project: an exact mirror of
+    /// an already-approved paper signal for BTCUSDT. No strategy decision is
+    /// made here. Entries/exits use post-only BBO limits; hard risk exits use
+    /// an immediate market reduce-only order.
+    pub async fn place_live_mirror_order(
+        &self,
+        is_buy: bool,
+        qty: f64,
+        price: f64,
+        reduce_only: bool,
+        emergency: bool,
+        order_link_id: &str,
+    ) -> Result<Value> {
+        if !LIVE_MIRROR_ENABLED {
+            bail!("live paper-signal mirror is disabled");
+        }
+        validate_symbol(BYBIT_SYMBOL)?;
+        if !qty.is_finite() || qty < 0.001 {
+            bail!("invalid BTCUSDT mirror quantity");
+        }
+        self.enforce_isolated_9x().await?;
+        let mut body = serde_json::json!({
+            "category": BYBIT_CATEGORY,
+            "symbol": BYBIT_SYMBOL,
+            "side": if is_buy { "Buy" } else { "Sell" },
+            "orderType": if emergency { "Market" } else { "Limit" },
+            "qty": format!("{qty:.3}"),
+            "reduceOnly": reduce_only,
+            "positionIdx": 0,
+            "orderLinkId": order_link_id
+        });
+        if emergency {
+            body["timeInForce"] = Value::String("IOC".into());
+        } else {
+            if !price.is_finite() || price <= 0.0 {
+                bail!("invalid BTCUSDT mirror price");
+            }
+            body["price"] = Value::String(format!("{price:.1}"));
+            body["timeInForce"] = Value::String("PostOnly".into());
+        }
+        self.authenticated_post("/v5/order/create", body).await
     }
 
     /// Fetches Bybit v5 linear 1m klines. The API returns newest first; this returns ascending bars.
@@ -438,7 +543,8 @@ mod tests {
     #[test]
     #[allow(clippy::assertions_on_constants)]
     fn hard_rules_are_fixed() {
-        assert!(PAPER_ONLY);
+        assert!(!PAPER_ONLY);
+        assert!(LIVE_MIRROR_ENABLED);
         assert_eq!(BYBIT_SYMBOL, "BTCUSDT");
         assert_eq!(ISOLATED_LEVERAGE, 9);
         assert_eq!(MAX_CONCURRENT_POSITIONS, 1);

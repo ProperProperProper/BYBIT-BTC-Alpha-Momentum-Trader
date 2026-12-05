@@ -21,9 +21,11 @@
 - **Single Concurrent Position:** Maximum **`1`** open position at any time (`MAX_CONCURRENT_POSITIONS = 1`).
 - Never open a new position while any position is already open (or pending fill).
 
-## 5. Execution Hard Rule (Local Paper Trading Only)
-- **Local Paper Fills Only:** All orders (`BUY` and `SELL` on `BTCUSDT` Perpetual `9x` Isolated) must execute **locally** in the paper trading engine (`paper_only = true`).
-- **No Live Exchange Orders:** Never submit real/live orders to Bybit (`POST /v5/order/create`, etc.), even when `BYBIT_API_KEY` and `BYBIT_API_SECRET` are present in the macOS Keychain.
+## 5. Execution Hard Rule (Paper-Signal Live Mirror)
+- **Paper Signal Is the Sole Decision Source:** The local paper engine remains the strategy authority. A live order may be submitted only immediately after the matching paper entry/exit signal passes all existing JEPA, AI, risk, one-position, and sizing gates.
+- **Live BTCUSDT Mirror:** Mirror the paper quantity and side to Bybit `BTCUSDT` linear perpetual only. No independent live strategy, manual UI order, or alternate symbol is permitted.
+- **Fail Closed:** If authenticated live order submission or required isolated-9x setup fails, do not finalize the corresponding paper state transition; persist the failure and retry from the next valid signal/tick.
+- **No Duplicate Exposure:** Reconcile the one-position limit and use `reduceOnly` for exits. Live execution remains disabled when credentials are unavailable.
 
 ## 6. Market Data Hard Rule (Real Data Only — No Synthetic or Fake Data)
 - **Real Bybit Data Only:** All candles (`1m` klines), quotes/BBO, order books, trades, and funding rates for `BTCUSDT` Perpetual must come strictly from **real Bybit market data** (REST/WebSocket + persisted `bars.sqlite3` cache of real bars).

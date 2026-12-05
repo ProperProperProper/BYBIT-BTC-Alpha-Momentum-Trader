@@ -532,7 +532,8 @@ impl TerminalApp {
                     {
                         self.broker.testing = true;
                         self.broker.message = Some((
-                            "Bybit BTCUSDT market feed is configured; live orders remain disabled.".into(),
+                            "Bybit BTCUSDT market feed is configured; live orders mirror approved paper signals."
+                                .into(),
                             false,
                         ));
                     }
@@ -552,7 +553,7 @@ impl TerminalApp {
         section(ui, "Bybit BTCUSDT Market Feed Configuration");
         note(
             ui,
-            "The terminal uses real Bybit BTCUSDT data, persists it locally, and keeps execution in the local paper engine.",
+            "The terminal uses real Bybit BTCUSDT data, persists it locally, and mirrors approved paper execution to Bybit when credentials are available.",
         );
         let field_ro = |ui: &mut egui::Ui, label: &str, value: &str| {
             ui.horizontal(|ui| {

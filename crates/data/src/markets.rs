@@ -69,7 +69,7 @@ impl Markets {
         if tokio::runtime::Handle::try_current().is_ok() {
             qfex.start_mds_stream(load_configured_watchlist());
         }
-        let name = "Bybit BTCUSDT Perpetual (paper-only)".to_string();
+        let name = "Bybit BTCUSDT Perpetual (paper-signal mirror)".to_string();
         let cache_path = {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
             let dir = if cfg!(target_os = "macos") {
