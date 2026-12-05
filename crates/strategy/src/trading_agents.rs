@@ -435,9 +435,17 @@ pub fn trigger_ai_param_seeds_if_stale(
 
 /// Spawns a non-blocking background multi-agent evaluation for `symbol` when no fresh decision
 /// exists within `ttl_secs` and an LLM backend is configured (NVIDIA NIM or explicit `TRADING_AGENT_BASE_URL`).
-pub fn trigger_background_agent_if_stale(dir: &Path, symbol: &str, context: String, ttl_secs: i64) -> bool {
+pub fn trigger_background_agent_if_stale(
+    dir: &Path,
+    symbol: &str,
+    context: String,
+    ttl_secs: i64,
+    short: bool,
+) -> bool {
     let qfex_sym = canonical_symbol(symbol);
-    if latest_agent_decision(dir, &qfex_sym, ttl_secs).is_some() {
+    if latest_agent_decision(dir, &qfex_sym, ttl_secs)
+        .is_some_and(|(stance, _, _)| stance_allows_direction(stance, short))
+    {
         return false;
     }
     let cfg = AgentLlmConfig::default();

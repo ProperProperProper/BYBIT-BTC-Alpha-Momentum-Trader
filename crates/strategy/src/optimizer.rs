@@ -552,10 +552,13 @@ pub fn generate_ranked_proposals_with_history(
     if eval_bars.len() < 10 {
         return pool.into_iter().take(count).collect();
     }
-    let jepa_mask = crate::jepa::evaluate_jepa_causal_mask(&eval_bars);
     let mut scored: Vec<(bool, f64, StrategyParams)> = pool
         .into_iter()
         .map(|cand| {
+            let jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(
+                &eval_bars,
+                matches!(cand.direction, TradeDirection::Short),
+            );
             let res = if !fold_bounds.is_empty() {
                 let mut running_cap = DEFAULT_TESTING_BALANCE;
                 let mut folds = Vec::with_capacity(fold_bounds.len());

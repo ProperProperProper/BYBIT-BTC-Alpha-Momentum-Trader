@@ -223,13 +223,22 @@ impl BybitClient {
     }
 
     pub async fn fetch_trailing_1m_candles(&self) -> Result<Vec<Bar>> {
+        self.fetch_recent_1m_candles(TESTING_WINDOW_ONE_MINUTE_BARS).await
+    }
+
+    /// Fetches a recent 1m window using Bybit's maximum 1,000-row pages.
+    /// Requests larger than 1,000 bars are split into REST pages and merged.
+    pub async fn fetch_recent_1m_candles(&self, requested: usize) -> Result<Vec<Bar>> {
         let end = chrono::Utc::now().timestamp();
-        let start = end - TESTING_WINDOW_SECONDS;
+        let requested = requested.clamp(1, 10_000);
+        let start = end - requested as i64 * 60;
         let mut cursor = start;
-        let mut all = Vec::with_capacity(TESTING_WINDOW_ONE_MINUTE_BARS);
+        let mut all = Vec::with_capacity(requested);
         while cursor < end {
-            let page_end = (cursor + 1_000 * 60 - 60).min(end);
-            let page = self.fetch_1m_candles(BYBIT_SYMBOL, cursor * 1000, page_end * 1000, 1_000).await?;
+            let remaining = ((end - cursor) / 60 + 1).max(1) as usize;
+            let page_limit = remaining.min(1_000);
+            let page_end = (cursor + page_limit as i64 * 60 - 60).min(end);
+            let page = self.fetch_1m_candles(BYBIT_SYMBOL, cursor * 1000, page_end * 1000, page_limit).await?;
             if page.is_empty() {
                 break;
             }

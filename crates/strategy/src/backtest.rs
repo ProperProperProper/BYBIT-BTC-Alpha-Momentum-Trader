@@ -55,7 +55,10 @@ pub fn run_backtest(
     slippage_bps: f64,
     commission: f64,
 ) -> BacktestResult {
-    let jepa_allow = crate::jepa::evaluate_jepa_causal_mask(candles);
+    let jepa_allow = crate::jepa::evaluate_jepa_causal_mask_for_direction(
+        candles,
+        matches!(params.direction, TradeDirection::Short),
+    );
     run_backtest_with_jepa_mask(
         symbol,
         interval,

@@ -266,7 +266,7 @@ impl PaperTradingBot {
         if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
             return self
                 .bybit
-                .fetch_trailing_1m_candles()
+                .fetch_recent_1m_candles(limit)
                 .await
                 .unwrap_or_default()
                 .into_iter()
@@ -1484,7 +1484,22 @@ impl PaperTradingBot {
             let strat_interval = raw_interval;
             let strat_iv_label = format_interval_label(strat_interval);
 
-            let bars_1m = self.fetch_1m_qfex(&sym, 1000).await;
+            // Live signals must have enough persisted 1m history for the
+            // selected aggregate interval and grid lookback. A fresh process
+            // otherwise sees only the REST tail and silently cannot produce
+            // signals for longer intervals (especially 60m).
+            let required_1m_bars =
+                strat_interval.saturating_mul(strat_params.grid_lookback.max(2).saturating_add(2)).max(1_000);
+            // Bybit caps each kline response at 1,000 rows. The client
+            // batches this request when the selected strategy needs more.
+            let bars_1m = self.fetch_1m_qfex(&sym, required_1m_bars.min(10_000)).await;
+            if self.candle_history.get(&sym).is_none_or(|history| history.len() < required_1m_bars)
+                && let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+                && let Ok(persisted) = cache.load(&sym, Timeframe::M1, 10_000)
+                && !persisted.is_empty()
+            {
+                self.merge_candles(&sym, persisted);
+            }
             let accumulated = self.merge_candles(&sym, bars_1m);
             self.persist_all_intervals(&sym, &accumulated, Some(32));
             let bars = aggregate_bars(&accumulated, strat_interval);
@@ -1563,8 +1578,13 @@ impl PaperTradingBot {
                         jepa_conf * 100.0,
                         current_price
                     );
-                    let _ =
-                        crate::trading_agents::trigger_background_agent_if_stale(&self.config_root, &sym, bg_ctx, 900);
+                    let _ = crate::trading_agents::trigger_background_agent_if_stale(
+                        &self.config_root,
+                        &sym,
+                        bg_ctx,
+                        900,
+                        short,
+                    );
                     // Extend only when JEPA and AI support the current direction:
                     // bullish/BUY for longs, bearish/SELL for shorts.
                     let jepa_supports_direction = if short {
@@ -1734,8 +1754,13 @@ impl PaperTradingBot {
                         jepa_dir_str,
                         current_price
                     );
-                    let _ =
-                        crate::trading_agents::trigger_background_agent_if_stale(&self.config_root, &sym, bg_ctx, 900);
+                    let _ = crate::trading_agents::trigger_background_agent_if_stale(
+                        &self.config_root,
+                        &sym,
+                        bg_ctx,
+                        900,
+                        short,
+                    );
                     if !ai_allows_entry {
                         tracing::info!(
                             "Paper entry skipped for {} @ ${:.2}: no fresh direction-matched AI decision (stance={})",
