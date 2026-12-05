@@ -50,6 +50,13 @@ pub fn to_qfex_symbol(symbol: &str) -> String {
             break;
         }
     }
+    // BTCUSDT is the venue-native perpetual symbol, not an equity-style
+    // `-USD` contract.  Normalize all common display/legacy aliases before
+    // the generic equity suffix handling below.
+    let compact: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
+    if matches!(compact.as_str(), "BTC" | "BTCUSD" | "BTCUSDT" | "BTCUSDTUSD" | "BTCUSDCURNCY" | "BTCUSDTCURNCY") {
+        return "BTCUSDT".to_string();
+    }
     let bare = if s.len() >= 3 && (s[..3].eq_ignore_ascii_case("US.") || s[..3].eq_ignore_ascii_case("AU.")) {
         &s[3..]
     } else {
@@ -792,6 +799,10 @@ mod tests {
         assert_eq!(to_qfex_symbol("NVDA"), "NVDA-USD");
         assert_eq!(to_qfex_symbol("AAPL-USD"), "AAPL-USD");
         assert_eq!(to_qfex_symbol("AU.CSL"), "CSL-USD");
+        for alias in ["BTCUSDT", "BTCUSDT-USD", "BTC-USD", "BTCUSD Curncy"] {
+            assert_eq!(to_qfex_symbol(alias), "BTCUSDT");
+            assert_eq!(from_qfex_symbol(alias), "BTCUSDT");
+        }
     }
 
     #[test]

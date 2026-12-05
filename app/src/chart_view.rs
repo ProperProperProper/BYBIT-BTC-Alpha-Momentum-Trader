@@ -1655,6 +1655,13 @@ impl ChartState {
             if let Some(first) = s.split_whitespace().next() {
                 s = first;
             }
+            let compact: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+            if matches!(
+                compact.as_str(),
+                "BTC" | "BTCUSD" | "BTCUSDT" | "BTCUSDTUSD" | "BTCUSDCURNCY" | "BTCUSDTCURNCY"
+            ) {
+                return tr_data::BYBIT_SYMBOL.to_string();
+            }
             s.strip_suffix("-USD").unwrap_or(s).to_uppercase()
         };
 
