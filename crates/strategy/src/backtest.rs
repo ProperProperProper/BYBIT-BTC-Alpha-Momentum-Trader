@@ -1,15 +1,24 @@
 use crate::exits::RiskTracker;
 use crate::grid::evaluate_signals;
 use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade, TradeDirection};
+use chrono::DateTime;
 use tr_core::Bar;
+
+fn parse_trade_timestamp(value: &str) -> i64 {
+    value
+        .parse::<i64>()
+        .ok()
+        .or_else(|| DateTime::parse_from_rfc3339(value).ok().map(|timestamp| timestamp.timestamp()))
+        .unwrap_or(0)
+}
 
 /// Converts simulated trades into visual chart markers for entry and exit points.
 pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
     let mut markers = Vec::new();
     for t in trades {
         let short = t.strategy_snapshot.as_ref().is_some_and(|s| matches!(s.params.direction, TradeDirection::Short));
-        let entry_ts = t.entry_time.parse::<i64>().unwrap_or(0);
-        let exit_ts = t.exit_time.parse::<i64>().unwrap_or(0);
+        let entry_ts = parse_trade_timestamp(&t.entry_time);
+        let exit_ts = parse_trade_timestamp(&t.exit_time);
         if entry_ts > 0 {
             markers.push(StrategyMarker {
                 ts: entry_ts,
@@ -457,6 +466,13 @@ mod tests {
             bars.push(Bar::new(base_ts + (i as i64) * 60, px, px + 0.9, px - 0.5, px + 0.4, 1_000.0));
         }
         bars
+    }
+
+    #[test]
+    fn trade_marker_timestamps_accept_numeric_and_rfc3339_values() {
+        assert_eq!(parse_trade_timestamp("1796000000"), 1_796_000_000);
+        let expected = chrono::DateTime::parse_from_rfc3339("2026-12-05T03:00:00Z").unwrap().timestamp();
+        assert_eq!(parse_trade_timestamp("2026-12-05T03:00:00Z"), expected);
     }
 
     #[test]
