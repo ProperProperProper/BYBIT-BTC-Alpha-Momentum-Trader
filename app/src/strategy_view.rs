@@ -160,6 +160,7 @@ fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<
     );
     let eval_sessions = (bars_1m.len() / 60).max(2);
 
+    let results = tr_strategy::PaperTradingBot::rank_top_six_candidates(results);
     if let Some(winner) = results.first() {
         let baseline_res = run_backtest(
             bybit_sym,
@@ -436,7 +437,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 let top_str: Vec<String> = snap
                     .top_six_candidates
                     .iter()
-                    .map(|r| format!("{} ({} {:.1}% WR / {:+.2}%)", r.symbol, format_interval_label(r.interval), r.win_rate, r.total_return_pct))
+                        .map(|r| format!("{} ({} {:.1}% WR / DD {:.2}% / {:+.2}%)", r.symbol, format_interval_label(r.interval), r.win_rate, r.max_drawdown, r.total_return_pct))
                     .collect();
                 let preview_label = if snap.backtest_cycle_status.contains("AI")
                     || state.bot.status_message.contains("AI history pending")
@@ -693,8 +694,9 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 let intervals: Vec<usize> = tr_strategy::active_intervals_for_ts(chrono::Utc::now().timestamp()).to_vec();
                 let results = run_interval_sweep_with_hourly(&state.symbol, &bars_1m, None, &intervals, &state.active_params, tr_strategy::DEFAULT_TESTING_BALANCE);
                 let eval_sessions = (bars_1m.len() / 60).max(2);
+                let ranked_results = tr_strategy::PaperTradingBot::rank_top_six_candidates(results);
 
-                if let Some(winner) = results.first() {
+                if let Some(winner) = ranked_results.first() {
                     let baseline_res = run_backtest(
                         &state.symbol,
                         state.active_interval,
@@ -707,7 +709,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     );
                     state.promotion_status = Some(evaluate_promotion_gate(winner, &baseline_res, eval_sessions));
                 }
-                state.sweep_results = results;
+                state.sweep_results = ranked_results;
                 state.status_message = format!("{INTERVALS_LABEL} evaluation complete on {} canonical 1m bars for {}", state.loaded_bars_count, state.symbol);
             }
 
@@ -810,7 +812,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 ui.end_row();
 
                 for (idx, r) in state.sweep_results.iter().enumerate() {
-                    let is_winner = idx == 0;
+                    let is_winner = idx == 0 && tr_strategy::is_promotion_eligible(r);
                     let text_color = if is_winner { amber() } else { text() };
                     let intv_str = format_interval_label(r.interval);
                     let star = if is_winner { "★ " } else { "  " };
