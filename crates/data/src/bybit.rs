@@ -355,6 +355,20 @@ impl BybitClient {
         Ok(())
     }
 
+    async fn enforce_one_way_mode(&self) -> Result<()> {
+        if let Err(error) = self
+            .authenticated_post(
+                "/v5/position/switch-mode",
+                serde_json::json!({"category": BYBIT_CATEGORY, "symbol": BYBIT_SYMBOL, "mode": 0}),
+            )
+            .await
+            && !error.to_string().contains("code 110025")
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Places the one live order permitted by this project: an exact mirror of
     /// an already-approved paper signal for BTCUSDT. No strategy decision is
     /// made here. Entries/exits use post-only BBO limits; hard risk exits use
@@ -374,6 +388,9 @@ impl BybitClient {
         validate_symbol(BYBIT_SYMBOL)?;
         if !qty.is_finite() || qty < 0.001 {
             bail!("invalid BTCUSDT mirror quantity");
+        }
+        if !reduce_only {
+            self.enforce_one_way_mode().await?;
         }
         self.enforce_isolated_9x().await?;
         if emergency {

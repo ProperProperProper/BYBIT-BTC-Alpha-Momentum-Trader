@@ -9,13 +9,12 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tr_core::Bar;
 
-/// Returns the only symbol permitted by the Bybit BTC runtime.
-pub fn to_us_ticker(symbol: &str) -> String {
-    let _ = symbol;
+fn canonical_symbol(_symbol: &str) -> String {
     tr_data::BYBIT_SYMBOL.to_string()
 }
 
-fn canonical_symbol(_symbol: &str) -> String {
+/// Compatibility label for persisted agent records; it is always BTCUSDT.
+pub fn to_us_ticker(_symbol: &str) -> String {
     tr_data::BYBIT_SYMBOL.to_string()
 }
 
@@ -87,38 +86,6 @@ pub struct AgentReport {
     pub bear_case: String,
     pub risk_review: String,
     pub decision: String,
-}
-
-/// Fetches recent Yahoo Finance headlines without using Yahoo price/candle data.
-pub fn fetch_yahoo_headlines(ticker: &str, max_items: usize) -> Vec<String> {
-    let Ok(client) =
-        reqwest::blocking::Client::builder().timeout(Duration::from_secs(8)).user_agent("Mozilla/5.0").build()
-    else {
-        return Vec::new();
-    };
-    let url = format!("https://feeds.finance.yahoo.com/rss/2.0/headline?s={ticker}&region=US&lang=en-US");
-    let Ok(resp) = client.get(&url).send() else {
-        return Vec::new();
-    };
-    let Ok(xml) = resp.text() else {
-        return Vec::new();
-    };
-    let mut titles = Vec::new();
-    for chunk in xml.split("<item>").skip(1) {
-        if let Some(start) = chunk.find("<title>") {
-            let rest = &chunk[start + 7..];
-            if let Some(end) = rest.find("</title>") {
-                let title = rest[..end].trim();
-                if !title.is_empty() {
-                    titles.push(title.to_string());
-                    if titles.len() >= max_items {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    titles
 }
 
 fn memory_db(dir: Option<&Path>) -> PathBuf {
@@ -540,23 +507,15 @@ fn chat_completion_with_max_tokens(
         .ok_or_else(|| format!("Missing choices[0].message.content in response: {v}"))
 }
 
-/// Runs the native 4-stage multi-agent analysis pipeline for `symbol` with live market data,
-/// news headlines, and past-decision memory.
-/// Runs the native 4-stage multi-agent analysis pipeline for `symbol`, persisting memory under `memory_dir`.
+/// Runs the native 4-stage multi-agent analysis pipeline for `symbol`, using
+/// only persisted Bybit BTCUSDT context and past-decision memory.
 pub fn run_native_agents_with_dir(
     symbol: &str,
     market_context: &str,
     cfg: &AgentLlmConfig,
     memory_dir: Option<&Path>,
 ) -> Result<AgentReport, String> {
-    let ticker = to_us_ticker(symbol);
     let qfex_sym = canonical_symbol(symbol);
-    let headlines = fetch_yahoo_headlines(&ticker, 5);
-    let news_block = if headlines.is_empty() {
-        "No recent headlines".to_string()
-    } else {
-        headlines.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n")
-    };
     let adapter_path = match memory_dir {
         Some(d) => d.join("local_reasoning_adapter.jsonl"),
         None => PathBuf::from("local_reasoning_adapter.jsonl"),
@@ -564,32 +523,31 @@ pub fn run_native_agents_with_dir(
     let adapter_lessons = load_adapter_lessons(&adapter_path, &qfex_sym, 2);
     let lessons_block = if adapter_lessons.is_empty() { "None".to_string() } else { adapter_lessons };
 
-    // Numerical context is sourced from persisted Bybit BTCUSDT bars; headlines are auxiliary only.
-    let fresh_context = format!("{market_context}\nRecent Headlines:\n{news_block}");
+    let fresh_context = market_context.to_string();
 
     let technical = chat_completion(
         cfg,
         "You are a Bybit BTCUSDT perpetual technical analyst. Evaluate strictly against the active interval and EntryMode/ExitMode in Context. Plain ASCII only.",
-        &format!("Symbol: {qfex_sym} (US: {ticker})\nContext:\n{fresh_context}"),
+        &format!("Symbol: {qfex_sym}\nContext:\n{fresh_context}"),
     )?;
 
     let bull_case = chat_completion(
         cfg,
         "You are a Bullish DRBT-Grid Researcher. Give the strongest 3-bullet case for breakout continuation on the active configured interval. Plain ASCII only (no LaTeX).",
-        &format!("Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{fresh_context}"),
+        &format!("Symbol: {qfex_sym}\nTechnicals:\n{technical}\nContext:\n{fresh_context}"),
     )?;
 
     let bear_case = chat_completion(
         cfg,
         "You are a Bearish DRBT-Grid Researcher. Give the strongest 3-bullet case for a false breakout or stop-loss risk on the active configured interval. Plain ASCII only (no LaTeX).",
-        &format!("Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{fresh_context}"),
+        &format!("Symbol: {qfex_sym}\nTechnicals:\n{technical}\nContext:\n{fresh_context}"),
     )?;
 
     let risk_review = chat_completion(
         cfg,
         "You are a BTCUSDT perpetual risk manager. The local paper account models isolated 9x leverage and Bybit maker/taker fees. Evaluate active SL, TP, and trailing-stop risk.",
         &format!(
-            "Symbol: {qfex_sym} (US: {ticker})\nBull:\n{bull_case}\nBear:\n{bear_case}\nTicker Observations:\n{lessons_block}\nContext:\n{fresh_context}"
+            "Symbol: {qfex_sym}\nBull:\n{bull_case}\nBear:\n{bear_case}\nPersisted BTC observations:\n{lessons_block}\nContext:\n{fresh_context}"
         ),
     )?;
 
@@ -597,7 +555,7 @@ pub fn run_native_agents_with_dir(
         cfg,
         "You are a DRBT-Grid Portfolio Manager. Output BUY, SELL, or HOLD on the first word followed by a 2-sentence plain-ASCII rationale (no LaTeX, no markdown fences) based strictly on the current bars, JEPA state, and active interval.",
         &format!(
-            "Symbol: {qfex_sym} (US: {ticker})\nContext:\n{market_context}\nTechnical:\n{technical}\nBull:\n{bull_case}\nBear:\n{bear_case}\nRisk:\n{risk_review}"
+            "Symbol: {qfex_sym}\nContext:\n{market_context}\nTechnical:\n{technical}\nBull:\n{bull_case}\nBear:\n{bear_case}\nRisk:\n{risk_review}"
         ),
     )?);
 
