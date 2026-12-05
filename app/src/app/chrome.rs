@@ -654,11 +654,11 @@ impl TerminalApp {
                 let (stats_interval, return_pct, win_rate, pf, trades, cum_pnl) =
                     tr_strategy::symbol_promoted_stats(&sec.ticker);
                 let active_strategy = tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &sec.ticker).ok();
-                let interval = if trades > 0 {
+                let interval = tr_strategy::normalize_strategy_interval(if trades > 0 {
                     stats_interval
                 } else {
                     active_strategy.as_ref().map(|cfg| cfg.interval).unwrap_or(1)
-                };
+                });
                 let direction = active_strategy
                     .as_ref()
                     .map(|cfg| match cfg.params.direction {
@@ -667,26 +667,7 @@ impl TerminalApp {
                     })
                     .unwrap_or("UNKNOWN");
 
-                let tf = match interval {
-                    1 => tr_core::Timeframe::M1,
-                    2 => tr_core::Timeframe::M2,
-                    3 => tr_core::Timeframe::M3,
-                    4 => tr_core::Timeframe::M4,
-                    5 => tr_core::Timeframe::M5,
-                    6 => tr_core::Timeframe::M6,
-                    7 => tr_core::Timeframe::M7,
-                    8 => tr_core::Timeframe::M8,
-                    9 => tr_core::Timeframe::M9,
-                    14 => tr_core::Timeframe::M14,
-                    19 => tr_core::Timeframe::M19,
-                    29 => tr_core::Timeframe::M29,
-                    44 => tr_core::Timeframe::M44,
-                    49 => tr_core::Timeframe::M49,
-                    59 => tr_core::Timeframe::M59,
-                    60 => tr_core::Timeframe::H1,
-                    360 => tr_core::Timeframe::H6,
-                    _ => tr_core::Timeframe::M4,
-                };
+                let tf = tr_strategy::strategy_timeframe(interval);
 
                 let row_h = theme::dp(38.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
@@ -700,13 +681,7 @@ impl TerminalApp {
                 let ticker_galley = pt.layout_no_wrap(sec.ticker.clone(), mono(11.5), theme::text());
                 let intv_x = r.left() + 6.0 + ticker_galley.size().x + 6.0;
                 pt.galley(pos2(r.left() + 6.0, r.top() + 6.0), ticker_galley, theme::text());
-                let interval_badge = if interval >= 360 {
-                    "★ Custom Daily".to_string()
-                } else if interval >= 60 {
-                    format!("★ {}h", interval / 60)
-                } else {
-                    format!("★ {interval}m")
-                };
+                let interval_badge = format!("★ {}", tr_strategy::format_interval_label(interval));
                 pt.text(pos2(intv_x, r.top() + 7.0), Align2::LEFT_TOP, &interval_badge, mono(10.0), theme::amber());
                 let direction_x = intv_x + pt.layout_no_wrap(interval_badge.clone(), mono(10.0), theme::amber()).size().x + 8.0;
                 pt.text(pos2(direction_x, r.top() + 7.0), Align2::LEFT_TOP, direction, mono(10.0), theme::up());

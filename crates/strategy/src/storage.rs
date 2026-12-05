@@ -166,7 +166,7 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
             break;
         }
         let record = BacktestStatsRecord {
-            interval: result.interval,
+            interval: crate::optimizer::normalize_strategy_interval(result.interval),
             return_pct: result.total_return_pct,
             win_rate: result.win_rate,
             profit_factor: result.profit_factor,

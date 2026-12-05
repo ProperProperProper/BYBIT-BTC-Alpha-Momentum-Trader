@@ -85,13 +85,7 @@ impl BacktestPaneState {
             ui.label(RichText::new("·").color(muted()));
             let sec = tr_data::security(&self.symbol);
             ui.label(RichText::new(&sec.ticker).font(mono(11.5)).strong().color(text()));
-            let intv_str = if self.interval >= 360 {
-                "Custom Daily".to_string()
-            } else if self.interval >= 60 {
-                format!("{}h", self.interval / 60)
-            } else {
-                format!("{}m", self.interval)
-            };
+            let intv_str = tr_strategy::format_interval_label(self.interval);
             ui.label(RichText::new(format!("★ {}", intv_str)).font(mono(11.0)).color(up()));
             ui.label(RichText::new("·").color(muted()));
             let (_intv, return_pct, _wr, _pf, _trades, cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
