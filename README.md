@@ -13,6 +13,7 @@ The local paper engine is the sole strategy authority. Bybit credentials are use
 - SQLite is authoritative for market data, paper state, strategy evidence, learning memory, and restart recovery; model artifacts are persisted alongside it.
 - 24x7 crypto operation; equity-market hours never change the active interval.
 - Long and short candidates are tested concurrently, each direction receives its own walk-forward out-of-sample validation, and direction-run evidence is persisted independently.
+- The latest completed research cycle is the authoritative direction/interval selection; a newly promoted strategy is applied automatically when the paper account is flat.
 - Signals use completed candles only; unfinished candles cannot create or repaint signals.
 - Optimizer candidates and paper strategies include trailing-stop parameters.
 - Short exits use bearish JEPA/SELL confirmation when extending a profitable position; bullish logic is reserved for long exits.
@@ -48,6 +49,7 @@ Important stores:
 | learning.sqlite3 | Persistent agent memory, decisions, and incremental JEPA weights |
 | strategies/US-BTCUSDT/ai_opti_seeds.json | Bounded AI parameter seeds used for warm starts |
 | strategies/US-BTCUSDT/ | Active BTCUSDT paper strategy |
+| reference/pybit/ | Local clone of Bybit's official `bybit-exchange/pybit` v5 reference SDK |
 
 ## Backtesting and optimization
 
@@ -61,7 +63,7 @@ Paper charts and backtest/winning-strategy charts are separate, but an open back
 
 ## JEPA and AI
 
-JEPA trains incrementally from persisted BTCUSDT bars and supplies causal regime information to optimization and paper entry gates. Its learned weights, agent memory, and decisions are persisted in learning.sqlite3. The optional native agent pipeline can use an OpenAI-compatible local gateway or NVIDIA NIM for bounded parameter seeds and decision context.
+JEPA trains incrementally from persisted BTCUSDT bars and supplies causal regime information to optimization and paper entry gates. Its learned weights, agent memory, and decisions are persisted in learning.sqlite3. The direction-matched causal AI decision gate is mandatory in paper trading, backtesting, and optimization; the optional native agent pipeline only adds bounded parameter seeds and decision context through an OpenAI-compatible local gateway or NVIDIA NIM.
 
 AI and JEPA cannot override hard stop-loss or trailing-stop exits. No model can change the BTCUSDT-only instrument rule or create an order without a matching paper signal.
 
@@ -75,9 +77,10 @@ Run tests and checks:
 
     cargo test --workspace
     cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
     git diff --check
 
-The current BTC validation suite covers 103 application tests, 36 strategy tests, and the BTC interval/backtest integration tests. Warnings from unused legacy UI compatibility paths do not affect the BTC trading engine.
+The current BTC validation suite covers 103 application tests, 38 passing strategy tests, and 3 ignored legacy multi-symbol strategy tests, plus the BTC interval/backtest integration tests. Warnings from unused legacy UI compatibility paths do not affect the BTC trading engine.
 
 Build and deploy:
 
