@@ -243,6 +243,12 @@ pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) ->
 /// Uses an incremental $O(N)$ pass over `candles` updating $W$ only from strictly past transitions
 /// up to candle `k` before scoring `candles[k]`.
 pub fn evaluate_jepa_causal_mask(candles: &[Bar]) -> Vec<bool> {
+    evaluate_jepa_causal_mask_for_direction(candles, false)
+}
+
+/// Computes the same causal JEPA entry mask for a specific direction.
+/// Longs require a bullish forecast; shorts require a bearish forecast.
+pub fn evaluate_jepa_causal_mask_for_direction(candles: &[Bar], short: bool) -> Vec<bool> {
     let mut allow = vec![true; candles.len()];
     if candles.len() < 6 {
         return allow;
@@ -301,7 +307,7 @@ pub fn evaluate_jepa_causal_mask(candles: &[Bar]) -> Vec<bool> {
                 // Exact live-entry parity: bullish score, non-collapsed state,
                 // and the same minimum confidence threshold used by the paper bot.
                 let confidence = (1.0 / (1.0 + last_surprise * 4.0)).clamp(0.05, 0.99);
-                allow[k] = next_pred_0 > 0.002 && confidence >= 0.50;
+                allow[k] = if short { next_pred_0 < -0.002 } else { next_pred_0 > 0.002 } && confidence >= 0.50;
             }
         }
     }

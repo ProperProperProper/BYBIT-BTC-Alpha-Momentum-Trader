@@ -148,6 +148,11 @@ pub fn run_backtest_range_with_jepa_mask(
     let mut candle_cursor = 0usize;
     let mut last_in_window_sig: Option<&crate::model::StrategySignal> = None;
     let is_short = matches!(params.direction, TradeDirection::Short);
+    let directional_jepa_mask = if is_short && symbol.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
+        Some(crate::jepa::evaluate_jepa_causal_mask_for_direction(candles, true))
+    } else {
+        None
+    };
 
     for sig in &signals {
         while candle_cursor < candles.len() && candles[candle_cursor].ts < sig.bar_time {
@@ -164,8 +169,9 @@ pub fn run_backtest_range_with_jepa_mask(
             break;
         }
         last_in_window_sig = Some(sig);
+        let jepa_mask = directional_jepa_mask.as_deref().unwrap_or(jepa_allow_entry);
         let jepa_allowed = if candle_cursor < candles.len() && candles[candle_cursor].ts == sig.bar_time {
-            jepa_allow_entry.get(candle_cursor).copied().unwrap_or(true)
+            jepa_mask.get(candle_cursor).copied().unwrap_or(true)
         } else {
             true
         };
