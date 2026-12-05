@@ -1431,12 +1431,13 @@ impl PaperTradingBot {
 
     /// Ranks eligible results by qualification, then PnL, then lower drawdown, keeping the top 6.
     pub fn rank_top_six_candidates(mut results: Vec<BacktestResult>) -> Vec<BacktestResult> {
+        // The dashboard's winner list must never present an unqualified result
+        // as a candidate winner. Raw results remain in SQLite for audit.
+        results.retain(is_promotion_eligible);
         results.sort_by(|a, b| {
-            let a_qual = is_promotion_eligible(a);
-            let b_qual = is_promotion_eligible(b);
-            b_qual
-                .cmp(&a_qual)
-                .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal))
+            b.total_return_pct
+                .partial_cmp(&a.total_return_pct)
+                .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.max_drawdown.partial_cmp(&b.max_drawdown).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
         });
@@ -1561,12 +1562,14 @@ impl PaperTradingBot {
         }
 
         let mut ranked = results.clone();
+        // Only strategies below the hard 15% drawdown limit, with positive PnL
+        // and the required win-rate/trade evidence, can be winners. Among those
+        // eligible results the highest PnL is the winner.
+        ranked.retain(is_promotion_eligible);
         ranked.sort_by(|a, b| {
-            let a_qual = is_promotion_eligible(a);
-            let b_qual = is_promotion_eligible(b);
-            b_qual
-                .cmp(&a_qual)
-                .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal))
+            b.total_return_pct
+                .partial_cmp(&a.total_return_pct)
+                .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.max_drawdown.partial_cmp(&b.max_drawdown).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
         });
@@ -2889,5 +2892,33 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn winner_is_highest_pnl_only_inside_strict_drawdown_gate() {
+        let result = |pnl, drawdown| BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 5,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: pnl,
+            win_rate: 100.0,
+            profit_factor: 10.0,
+            max_drawdown: drawdown,
+            total_trades: 1,
+            sharpe: 1.0,
+            ending_equity: 100.0 + pnl,
+        };
+
+        let ranked = PaperTradingBot::rank_top_six_candidates(vec![
+            result(100.0, 15.01), // Higher PnL, but not a winner.
+            result(25.0, 14.99),
+            result(10.0, 1.0),
+            result(30.0, 15.0), // The boundary is excluded.
+        ]);
+
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].total_return_pct, 25.0);
+        assert!(ranked.iter().all(|candidate| candidate.max_drawdown < 15.0));
     }
 }
