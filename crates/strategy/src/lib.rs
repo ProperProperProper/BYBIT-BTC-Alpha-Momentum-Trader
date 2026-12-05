@@ -16,7 +16,8 @@ pub mod storage;
 pub mod trading_agents;
 
 pub use backtest::{
-    run_backtest, run_backtest_range_with_jepa_mask, run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_mask,
+    run_backtest, run_backtest_range_with_jepa_and_ai_mask, run_backtest_range_with_jepa_mask,
+    run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_and_ai_mask, run_backtest_with_jepa_mask,
     stitch_walk_forward_results, trades_to_markers,
 };
 pub use bot::{

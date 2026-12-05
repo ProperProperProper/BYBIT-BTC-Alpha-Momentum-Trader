@@ -86,7 +86,7 @@ pub fn run_backtest_with_jepa_mask(
     commission: f64,
     jepa_allow_entry: &[bool],
 ) -> BacktestResult {
-    run_backtest_windowed_with_jepa_mask(
+    run_backtest_with_jepa_and_ai_mask(
         symbol,
         interval,
         candles,
@@ -96,6 +96,35 @@ pub fn run_backtest_with_jepa_mask(
         slippage_bps,
         commission,
         jepa_allow_entry,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_backtest_with_jepa_and_ai_mask(
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    params: &StrategyParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    jepa_allow_entry: &[bool],
+    ai_allow_entry: &[bool],
+) -> BacktestResult {
+    run_backtest_range_with_jepa_and_ai_mask(
+        symbol,
+        interval,
+        candles,
+        params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        jepa_allow_entry,
+        ai_allow_entry,
+        None,
         None,
     )
 }
@@ -143,6 +172,40 @@ pub fn run_backtest_range_with_jepa_mask(
     slippage_bps: f64,
     commission: f64,
     jepa_allow_entry: &[bool],
+    oos_start_ts: Option<i64>,
+    oos_end_ts: Option<i64>,
+) -> BacktestResult {
+    run_backtest_range_with_jepa_and_ai_mask(
+        symbol,
+        interval,
+        candles,
+        params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        jepa_allow_entry,
+        &[],
+        oos_start_ts,
+        oos_end_ts,
+    )
+}
+
+/// Same replay with a persisted, causal AI decision mask. An empty AI mask is
+/// retained for low-level research callers; the bot's optimization path always
+/// supplies a real persisted-agent mask.
+#[allow(clippy::too_many_arguments)]
+pub fn run_backtest_range_with_jepa_and_ai_mask(
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    params: &StrategyParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    jepa_allow_entry: &[bool],
+    ai_allow_entry: &[bool],
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
@@ -305,7 +368,9 @@ pub fn run_backtest_range_with_jepa_mask(
 
         // The current signal is only eligible for the next candle.  Do not
         // queue an entry after a same-pass risk/strategy exit.
-        if position_qty == 0.0 && !exit_occurred && sig.long_signal && jepa_allowed {
+        let ai_allowed = ai_allow_entry.is_empty()
+            || (candle_cursor < candles.len() && ai_allow_entry.get(candle_cursor).copied().unwrap_or(false));
+        if position_qty == 0.0 && !exit_occurred && sig.long_signal && jepa_allowed && ai_allowed {
             pending_entry_grid = Some(sig.grid.clone());
         }
         if position_qty > 0.0 && !exit_occurred && sig.exit_signal {

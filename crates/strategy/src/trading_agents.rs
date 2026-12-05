@@ -162,6 +162,47 @@ pub fn latest_agent_decision(dir: &Path, symbol: &str, max_age_secs: i64) -> Opt
     Some((parse_agent_stance(&latest.decision), sanitize_plain_text(&latest.decision), ts))
 }
 
+/// Builds a causal AI stance mask for historical evaluation.  A decision is
+/// eligible only after it was persisted and only for the configured freshness
+/// window, so optimization cannot use a future or stale agent decision.
+pub fn causal_ai_mask(dir: &Path, symbol: &str, bars: &[Bar], short: bool, max_age_secs: i64) -> Vec<bool> {
+    let target = canonical_symbol(symbol);
+    let Ok(conn) = rusqlite::Connection::open(memory_db(Some(dir))) else { return vec![false; bars.len()] };
+    let Ok(mut stmt) =
+        conn.prepare("SELECT timestamp, decision FROM agent_memory WHERE ticker = ?1 ORDER BY timestamp ASC, id ASC")
+    else {
+        return vec![false; bars.len()];
+    };
+    let decisions: Vec<(i64, AgentStance)> = stmt
+        .query_map([target], |row| {
+            let timestamp: String = row.get(0)?;
+            let decision: String = row.get(1)?;
+            Ok((
+                chrono::DateTime::parse_from_rfc3339(&timestamp).map(|v| v.timestamp()).unwrap_or(0),
+                parse_agent_stance(&decision),
+            ))
+        })
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|(ts, _)| *ts > 0)
+        .collect();
+    let mut cursor = 0usize;
+    let mut latest: Option<(i64, AgentStance)> = None;
+    bars.iter()
+        .map(|bar| {
+            while cursor < decisions.len() && decisions[cursor].0 <= bar.ts {
+                latest = Some(decisions[cursor]);
+                cursor += 1;
+            }
+            latest.is_some_and(|(ts, stance)| {
+                bar.ts.saturating_sub(ts) <= max_age_secs && stance_allows_direction(stance, short)
+            })
+        })
+        .collect()
+}
+
 static AGENT_INFLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static SEED_INFLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 

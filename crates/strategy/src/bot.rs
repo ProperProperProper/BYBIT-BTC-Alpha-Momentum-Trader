@@ -1,5 +1,5 @@
 use crate::backtest::{
-    run_backtest, run_backtest_range_with_jepa_mask, run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_mask,
+    run_backtest_range_with_jepa_and_ai_mask, run_backtest_with_jepa_and_ai_mask, run_backtest_with_jepa_mask,
     stitch_walk_forward_results,
 };
 use crate::exits::RiskTracker;
@@ -34,13 +34,24 @@ fn best_in_sample_candidate(
     interval: usize,
     train_bars: &[Bar],
     train_mask: &[bool],
+    train_ai_mask: &[bool],
     capital: f64,
     candidates: Vec<StrategyParams>,
 ) -> Option<(StrategyParams, bool, f64)> {
     let mut best: Option<(StrategyParams, bool, f64)> = None;
     for cand in candidates {
-        let tr_res =
-            run_backtest_with_jepa_mask(symbol, interval, train_bars, &cand, capital, 0.95, 2.0, 0.0, train_mask);
+        let tr_res = run_backtest_with_jepa_and_ai_mask(
+            symbol,
+            interval,
+            train_bars,
+            &cand,
+            capital,
+            0.95,
+            2.0,
+            0.0,
+            train_mask,
+            train_ai_mask,
+        );
         if tr_res.total_trades < MIN_PROMOTION_TRADES {
             continue;
         }
@@ -586,7 +597,28 @@ impl PaperTradingBot {
         let iv = normalize_strategy_interval(self.active_interval);
         let agg = resolve_interval_bars(bars, None, iv);
         let eval_bars = if agg.len() < 10 { bars } else { &agg };
-        run_backtest(symbol, iv, eval_bars, params, capital, 0.95, 2.0, 0.0)
+        let ai_mask = crate::trading_agents::causal_ai_mask(
+            &self.config_root,
+            symbol,
+            eval_bars,
+            matches!(params.direction, crate::model::TradeDirection::Short),
+            3600,
+        );
+        run_backtest_with_jepa_and_ai_mask(
+            symbol,
+            iv,
+            eval_bars,
+            params,
+            capital,
+            0.95,
+            2.0,
+            0.0,
+            &crate::jepa::evaluate_jepa_causal_mask_for_direction(
+                eval_bars,
+                matches!(params.direction, crate::model::TradeDirection::Short),
+            ),
+            &ai_mask,
+        )
     }
 
     fn compute_wf_bounds_ts(eval_bars: &[Bar]) -> Vec<Option<i64>> {
@@ -640,7 +672,14 @@ impl PaperTradingBot {
             baseline_eval_bars,
             matches!(best_params.direction, crate::model::TradeDirection::Short),
         );
-        let mut best_result = run_backtest_windowed_with_jepa_mask(
+        let baseline_ai_mask = crate::trading_agents::causal_ai_mask(
+            &self.config_root,
+            symbol,
+            baseline_eval_bars,
+            matches!(best_params.direction, crate::model::TradeDirection::Short),
+            3600,
+        );
+        let mut best_result = run_backtest_range_with_jepa_and_ai_mask(
             symbol,
             best_interval,
             baseline_eval_bars,
@@ -650,7 +689,9 @@ impl PaperTradingBot {
             2.0,
             0.0,
             &baseline_mask,
+            &baseline_ai_mask,
             initial_cutoff_ts,
+            None,
         );
 
         let count = candidate_count.clamp(16, 100_000);
@@ -701,6 +742,10 @@ impl PaperTradingBot {
             let iv_wf_bounds = Self::compute_wf_bounds_ts(&eval_bars);
             let eval_long_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&eval_bars, false);
             let eval_short_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&eval_bars, true);
+            let eval_long_ai_mask =
+                crate::trading_agents::causal_ai_mask(&self.config_root, symbol, &eval_bars, false, 3600);
+            let eval_short_ai_mask =
+                crate::trading_agents::causal_ai_mask(&self.config_root, symbol, &eval_bars, true, 3600);
 
             // Recompute the longest-interval JEPA forecast so regime bias reflects its structure cleanly.
             let interval_candidates;
@@ -758,7 +803,15 @@ impl PaperTradingBot {
                         .collect();
                     let (long_best, short_best) = std::thread::scope(|scope| {
                         let long = scope.spawn(|| {
-                            best_in_sample_candidate(symbol, iv, train_bars, train_long_mask, capital, long_candidates)
+                            best_in_sample_candidate(
+                                symbol,
+                                iv,
+                                train_bars,
+                                train_long_mask,
+                                &eval_long_ai_mask[..train_count],
+                                capital,
+                                long_candidates,
+                            )
                         });
                         let short = scope.spawn(|| {
                             best_in_sample_candidate(
@@ -766,6 +819,7 @@ impl PaperTradingBot {
                                 iv,
                                 train_bars,
                                 train_short_mask,
+                                &eval_short_ai_mask[..train_count],
                                 capital,
                                 short_candidates,
                             )
@@ -801,7 +855,7 @@ impl PaperTradingBot {
                     } else {
                         &eval_long_jepa_mask
                     };
-                    let fold_oos = run_backtest_range_with_jepa_mask(
+                    let fold_oos = run_backtest_range_with_jepa_and_ai_mask(
                         symbol,
                         iv,
                         &eval_bars,
@@ -811,6 +865,11 @@ impl PaperTradingBot {
                         2.0,
                         0.0,
                         fold_mask,
+                        if matches!(fold_winner.direction, crate::model::TradeDirection::Short) {
+                            &eval_short_ai_mask
+                        } else {
+                            &eval_long_ai_mask
+                        },
                         Some(start_ts),
                         end_ts,
                     );
@@ -825,7 +884,7 @@ impl PaperTradingBot {
                         (short_best, &mut short_running_cap, &mut short_fold_results),
                     ] {
                         if let Some((params, _, _)) = best {
-                            let oos = run_backtest_range_with_jepa_mask(
+                            let oos = run_backtest_range_with_jepa_and_ai_mask(
                                 symbol,
                                 iv,
                                 &eval_bars,
@@ -838,6 +897,11 @@ impl PaperTradingBot {
                                     &eval_short_jepa_mask
                                 } else {
                                     &eval_long_jepa_mask
+                                },
+                                if matches!(params.direction, crate::model::TradeDirection::Short) {
+                                    &eval_short_ai_mask
+                                } else {
+                                    &eval_long_ai_mask
                                 },
                                 Some(start_ts),
                                 end_ts,

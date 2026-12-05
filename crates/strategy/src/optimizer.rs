@@ -1,6 +1,4 @@
-use crate::backtest::{
-    run_backtest, run_backtest_range_with_jepa_mask, run_backtest_windowed_with_jepa_mask, stitch_walk_forward_results,
-};
+use crate::backtest::{run_backtest, run_backtest_range_with_jepa_and_ai_mask, stitch_walk_forward_results};
 use crate::jepa::JepaForecast;
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams, TradeDirection,
@@ -628,13 +626,24 @@ pub fn generate_ranked_proposals_with_history(
                 &eval_bars,
                 matches!(cand.direction, TradeDirection::Short),
             );
+            let ai_mask = data_dir
+                .map(|dir| {
+                    crate::trading_agents::causal_ai_mask(
+                        dir,
+                        symbol,
+                        &eval_bars,
+                        matches!(cand.direction, TradeDirection::Short),
+                        3600,
+                    )
+                })
+                .unwrap_or_default();
             let res = if !fold_bounds.is_empty() {
                 let mut running_cap = DEFAULT_TESTING_BALANCE;
                 let mut folds = Vec::with_capacity(fold_bounds.len());
                 for &(start_idx, end_idx_opt) in &fold_bounds {
                     let start_ts = eval_bars[start_idx].ts;
                     let end_ts = end_idx_opt.map(|ei| eval_bars[ei].ts);
-                    let f = run_backtest_range_with_jepa_mask(
+                    let f = run_backtest_range_with_jepa_and_ai_mask(
                         symbol,
                         iv,
                         &eval_bars,
@@ -644,6 +653,7 @@ pub fn generate_ranked_proposals_with_history(
                         2.0,
                         0.0,
                         &jepa_mask,
+                        &ai_mask,
                         Some(start_ts),
                         end_ts,
                     );
@@ -652,7 +662,7 @@ pub fn generate_ranked_proposals_with_history(
                 }
                 stitch_walk_forward_results(symbol, iv, &cand, DEFAULT_TESTING_BALANCE, &folds)
             } else {
-                run_backtest_windowed_with_jepa_mask(
+                run_backtest_range_with_jepa_and_ai_mask(
                     symbol,
                     iv,
                     &eval_bars,
@@ -662,6 +672,8 @@ pub fn generate_ranked_proposals_with_history(
                     2.0,
                     0.0,
                     &jepa_mask,
+                    &ai_mask,
+                    None,
                     None,
                 )
             };

@@ -648,45 +648,70 @@ impl BybitClient {
         cache_path: impl AsRef<std::path::Path>,
         tx: mpsc::Sender<BybitWsEvent>,
     ) -> Result<()> {
-        let mut cache = BarCache::open(cache_path)?;
-        let mut feed = mpsc::channel(256);
-        let reader = self.clone();
-        tokio::spawn(async move {
-            let _ = reader.run_public_websocket(feed.0).await;
-        });
-        while let Some(event) = feed.1.recv().await {
-            match &event {
-                BybitWsEvent::Kline(bar) => {
-                    cache.store_bybit_btc_1m(&[*bar])?;
-                    cache.store_market_event("kline", bar.ts, &serde_json::to_string(bar)?)?;
+        let cache_path = cache_path.as_ref().to_path_buf();
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            let mut cache = match BarCache::open(&cache_path) {
+                Ok(cache) => cache,
+                Err(error) => {
+                    tracing::warn!(%error, "Bybit live-feed cache unavailable; retrying");
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    continue;
                 }
-                BybitWsEvent::Bbo { bid, ask, ts, funding } => {
-                    cache.store_market_event(
-                        "bbo",
-                        *ts / 1000,
-                        &serde_json::json!({"bid": bid, "ask": ask, "ts": ts}).to_string(),
-                    )?;
-                    if let Some(rate) = funding {
-                        cache.store_market_event(
-                            "funding",
+            };
+            let (feed_tx, mut feed_rx) = mpsc::channel(256);
+            let reader = self.clone();
+            let reader_task = tokio::spawn(async move {
+                let _ = reader.run_public_websocket(feed_tx).await;
+            });
+            let mut storage_failed = false;
+            while let Some(event) = feed_rx.recv().await {
+                let persisted = match &event {
+                    BybitWsEvent::Kline(bar) => cache
+                        .store_bybit_btc_1m(&[*bar])
+                        .and_then(|_| serde_json::to_string(bar).map_err(Into::into))
+                        .and_then(|payload| cache.store_market_event("kline", bar.ts, &payload)),
+                    BybitWsEvent::Bbo { bid, ask, ts, funding } => {
+                        let result = cache.store_market_event(
+                            "bbo",
                             *ts / 1000,
-                            &serde_json::json!({"rate": rate, "ts": ts}).to_string(),
-                        )?;
+                            &serde_json::json!({"bid": bid, "ask": ask, "ts": ts}).to_string(),
+                        );
+                        result.and_then(|_| {
+                            funding.map_or(Ok(()), |rate| {
+                                cache.store_market_event(
+                                    "funding",
+                                    *ts / 1000,
+                                    &serde_json::json!({"rate": rate, "ts": ts}).to_string(),
+                                )
+                            })
+                        })
                     }
-                }
-                BybitWsEvent::Funding { rate, ts } => {
-                    cache.store_market_event(
+                    BybitWsEvent::Funding { rate, ts } => cache.store_market_event(
                         "funding",
                         *ts / 1000,
                         &serde_json::json!({"rate": rate, "ts": ts}).to_string(),
-                    )?;
+                    ),
+                };
+                if let Err(error) = persisted {
+                    tracing::warn!(%error, "Bybit live-feed persistence failed; restarting feed");
+                    storage_failed = true;
+                    break;
                 }
+                if tx.send(event).await.is_err() {
+                    reader_task.abort();
+                    return Ok(());
+                }
+                backoff = Duration::from_secs(1);
             }
-            if tx.send(event).await.is_err() {
-                break;
+            reader_task.abort();
+            if !storage_failed {
+                tracing::warn!("Bybit live-feed consumer ended; reconnecting");
             }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(30));
         }
-        Ok(())
     }
 }
 
