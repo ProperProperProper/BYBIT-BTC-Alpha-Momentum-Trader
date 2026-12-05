@@ -255,6 +255,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         let mut exit_occurred = false;
         if position_qty > 0.0 {
             let mut exit_reason = None;
+            let mut hard_exit_price = None;
 
             // Check the adverse side first when a candle touches both risk
             // levels: long stops are hit on the low before a high target;
@@ -264,6 +265,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                 for price in intrabar_path {
                     if let Some(r) = tracker.evaluate_intrabar_exit(price) {
                         exit_reason = Some(r);
+                        hard_exit_price = Some(tracker.executable_exit_price(r, price));
                         break;
                     }
                 }
@@ -278,9 +280,12 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
 
             if let Some(reason) = exit_reason {
                 // A queued strategy exit executes at the next candle/open;
-                // hard intrabar risk exits retain the conservative close fill.
-                let base_exit =
-                    if execute_exit_signal && reason.starts_with("OPEN_CROSSED") { execution_open } else { sig.close };
+                // hard intrabar risk exits fill at their causal trigger level.
+                let base_exit = if execute_exit_signal && reason.starts_with("OPEN_CROSSED") {
+                    execution_open
+                } else {
+                    hard_exit_price.unwrap_or(sig.close)
+                };
                 let exit_p = if is_short { base_exit * (1.0 + slip) } else { base_exit * (1.0 - slip) };
                 let entry_notional = entry_price * position_qty;
                 let exit_notional = exit_p * position_qty;
@@ -634,26 +639,26 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             }
         }
 
-        let mut hard_exit: Option<String> = None;
+        let mut hard_exit: Option<(String, f64)> = None;
         if let Some(open) = position.as_mut() {
             let short = matches!(open.direction, TradeDirection::Short);
             let mut tracker = RiskTracker::new(symbol.to_string(), open.entry_price, open.qty, open.params.clone());
             tracker.peak_price = open.peak_price;
             for price in if short { [candle.high, candle.low] } else { [candle.low, candle.high] } {
                 if let Some(reason) = tracker.evaluate_intrabar_exit(price) {
-                    hard_exit = Some(reason.to_string());
+                    hard_exit = Some((reason.to_string(), tracker.executable_exit_price(reason, price)));
                     break;
                 }
             }
             open.peak_price = tracker.peak_price;
         }
-        if let Some(reason) = hard_exit
+        if let Some((reason, trigger_price)) = hard_exit
             && let Some(open) = position.take()
         {
             let exit_price = if matches!(open.direction, TradeDirection::Short) {
-                candle.close * (1.0 + slip)
+                trigger_price * (1.0 + slip)
             } else {
-                candle.close * (1.0 - slip)
+                trigger_price * (1.0 - slip)
             };
             let entry_notional = open.entry_price * open.qty;
             let exit_notional = exit_price * open.qty;

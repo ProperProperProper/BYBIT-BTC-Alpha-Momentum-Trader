@@ -140,6 +140,32 @@ impl RiskTracker {
             self.entry_price * (1.0 + Self::PROFIT_LOCK_BUFFER_PCT)
         }
     }
+
+    /// Returns the executable underlying price for an intrabar risk trigger.
+    /// The candle may continue past the trigger before it closes; using the
+    /// close would introduce a directionally wrong fill, especially for
+    /// shorts that touched profit and then rebounded.
+    pub fn executable_exit_price(&self, reason: &str, trigger_price: f64) -> f64 {
+        match reason {
+            "STOP_LOSS" => {
+                if matches!(self.params.direction, crate::model::TradeDirection::Short) {
+                    self.entry_price * (1.0 + self.params.stop_loss_pct)
+                } else {
+                    self.entry_price * (1.0 - self.params.stop_loss_pct)
+                }
+            }
+            "TAKE_PROFIT" => {
+                if matches!(self.params.direction, crate::model::TradeDirection::Short) {
+                    self.entry_price * (1.0 - self.params.take_profit_pct)
+                } else {
+                    self.entry_price * (1.0 + self.params.take_profit_pct)
+                }
+            }
+            "PROFIT_LOCK" => self.profit_lock_price(),
+            "TRAILING_STOP" => self.trailing_stop_price().unwrap_or(trigger_price),
+            _ => trigger_price,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -198,5 +224,12 @@ mod tests {
         assert!(tracker.profit_lock_armed());
         assert!((tracker.profit_lock_price() - 100.15).abs() < 1e-9);
         assert_eq!(tracker.evaluate_intrabar_exit(100.15), Some("PROFIT_LOCK"));
+    }
+
+    #[test]
+    fn intrabar_exit_fill_uses_trigger_not_later_candle_close() {
+        let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, short_params());
+        assert_eq!(tracker.evaluate_intrabar_exit(94.0), Some("TAKE_PROFIT"));
+        assert_eq!(tracker.executable_exit_price("TAKE_PROFIT", 94.0), 95.0);
     }
 }
