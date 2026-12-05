@@ -654,6 +654,13 @@ impl TerminalApp {
                 if trades == 0 {
                     continue;
                 }
+                let direction = tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &sec.ticker)
+                    .ok()
+                    .map(|cfg| match cfg.params.direction {
+                        tr_strategy::TradeDirection::Long => "LONG",
+                        tr_strategy::TradeDirection::Short => "SHORT",
+                    })
+                    .unwrap_or("UNKNOWN");
 
                 let tf = match interval {
                     1 => tr_core::Timeframe::M1,
@@ -696,6 +703,8 @@ impl TerminalApp {
                     format!("★ {interval}m")
                 };
                 pt.text(pos2(intv_x, r.top() + 7.0), Align2::LEFT_TOP, &interval_badge, mono(10.0), theme::amber());
+                let direction_x = intv_x + pt.layout_no_wrap(interval_badge.clone(), mono(10.0), theme::amber()).size().x + 8.0;
+                pt.text(pos2(direction_x, r.top() + 7.0), Align2::LEFT_TOP, direction, mono(10.0), theme::up());
 
                 let pnl_col = if cum_pnl >= 0.0 { theme::up() } else { theme::down() };
                 let pnl_signed = if cum_pnl >= 0.0 {
@@ -719,8 +728,8 @@ impl TerminalApp {
                     out.push(SidebarCmd::Action(Action::ShowStratChart(key.clone(), tf)));
                 }
                 resp.on_hover_text(format!(
-                    "{} Backtest Result (★ {}m):\n• Cumulative Net PnL: {} USD\n• Total Return: {:+.2}%\n• Ending Equity: ${:.2} USD (Starting Balance: $100.00 USD)\n• Win Rate: {:.1}% ({} trades)\n• Profit Factor: {:.2}\nClick to view Backtest chart with Buy/Sell markers",
-                    sec.ticker, interval, pnl_signed, return_pct, tr_strategy::DEFAULT_TESTING_BALANCE + cum_pnl, win_rate, trades, pf
+                    "{} Backtest Result (★ {}m · {}):\n• Cumulative Net PnL: {} USD\n• Total Return: {:+.2}%\n• Ending Equity: ${:.2} USD (Starting Balance: $100.00 USD)\n• Win Rate: {:.1}% ({} trades)\n• Profit Factor: {:.2}\nClick to view Backtest chart with Buy/Sell markers",
+                    sec.ticker, interval, direction, pnl_signed, return_pct, tr_strategy::DEFAULT_TESTING_BALANCE + cum_pnl, win_rate, trades, pf
                 ));
             }
             }

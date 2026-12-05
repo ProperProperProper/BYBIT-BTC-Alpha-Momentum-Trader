@@ -1537,12 +1537,15 @@ impl ChartState {
             let off = 6.0 + full_r;
 
             let is_exit = m.pnl_pct.is_some();
-            let marker_col = if is_exit {
-                if m.pnl_pct.unwrap_or(0.0) >= 0.0 { theme::up() } else { theme::down() }
-            } else if m.is_buy {
-                theme::up()
-            } else {
-                theme::down()
+            // Marker colours encode both direction and lifecycle.  A buy is a
+            // long entry or short exit; a sell is a short entry or long exit.
+            // P&L remains in the exit label, while colour makes side/action
+            // immediately distinguishable on the chart.
+            let marker_col = match (is_exit, m.is_buy) {
+                (false, true) => theme::up(),    // long entry
+                (true, false) => theme::cyan(),  // long exit
+                (false, false) => theme::down(), // short entry
+                (true, true) => theme::amber(),  // short exit / cover
             };
             let (y, col, letter) = if m.is_buy {
                 (rect.top() + s.y_of(bar.low) as f32 + off, marker_col, "B")
@@ -1567,7 +1570,10 @@ impl ChartState {
                 p.galley(badge_rect.center() - galley.size() * 0.5, galley, Color32::WHITE);
             } else {
                 let pnl = m.pnl_pct.expect("exit markers carry realized PnL");
-                let pnl_col = if pnl >= 0.0 { theme::up() } else { theme::down() };
+                let pnl_col = match m.is_buy {
+                    true => theme::amber(), // short exit / cover
+                    false => theme::cyan(), // long exit
+                };
                 let text_label = format!("${:.2} {:+.1}%", m.price, pnl);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y - full_r - 3.0 - galley.size().y * 0.5);
@@ -1886,8 +1892,13 @@ fn strat_hover_card(ui: &Ui, at: Pos2, m: &tr_strategy::StrategyMarker) {
         .map(|d| d.format("%Y-%m-%d %H:%M ET").to_string())
         .or_else(|| chrono::DateTime::from_timestamp(m.ts, 0).map(|d| d.format("%Y-%m-%d").to_string()))
         .unwrap_or_else(|| m.ts.to_string());
-    let title = if m.is_buy { "AI STRATEGY ENTRY (PROMOTED)" } else { "AI STRATEGY EXIT" };
-    let title_col = if m.is_buy { theme::up() } else { theme::amber() };
+    let is_exit = m.pnl_pct.is_some();
+    let (title, title_col) = match (is_exit, m.is_buy) {
+        (false, true) => ("LONG ENTRY (PROMOTED)", theme::up()),
+        (true, false) => ("LONG EXIT (PROMOTED)", theme::cyan()),
+        (false, false) => ("SHORT ENTRY (PROMOTED)", theme::down()),
+        (true, true) => ("SHORT EXIT / COVER (PROMOTED)", theme::amber()),
+    };
     let mut lines = vec![
         (title.to_string(), title_col),
         (m.label.clone(), theme::text()),

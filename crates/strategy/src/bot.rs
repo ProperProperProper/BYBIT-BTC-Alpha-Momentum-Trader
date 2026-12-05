@@ -1473,6 +1473,11 @@ impl PaperTradingBot {
             return;
         }
 
+        // Do not let any pane present the previous cycle as if it were current.
+        // The complete research evidence remains in SQLite; this file is only
+        // the current-cycle dashboard summary.
+        let _ = crate::storage::clear_backtest_stats(&self.config_root, tr_data::BYBIT_SYMBOL);
+
         let mut research_bot = self.clone();
         if force {
             research_bot.last_backtest_completed_ts = None;

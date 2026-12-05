@@ -199,6 +199,22 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
     Ok(())
 }
 
+/// Removes the UI's current-cycle summary before a new research run starts.
+/// Detailed interval/candidate evidence remains in SQLite for auditability.
+pub fn clear_backtest_stats(root: &Path, symbol: &str) -> Result<()> {
+    let slug = symbol_slug(symbol);
+    let path = root.join("strategies").join(slug).join("backtest_stats.json");
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    if let Ok(mut guard) = STATS_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+        guard.insert((root.to_path_buf(), symbol_slug(symbol)), (Instant::now(), None));
+    }
+    Ok(())
+}
+
 pub fn load_backtest_stats(root: &Path, symbol: &str) -> Option<BacktestStatsRecord> {
     let slug = symbol_slug(symbol);
     let path = root.join("strategies").join(slug).join("backtest_stats.json");
