@@ -1532,6 +1532,12 @@ impl PaperTradingBot {
                 if let Some(r) = risk_tracker.evaluate_intrabar_exit(current_price) {
                     exit_reason = Some(r);
                 }
+                // Persist the ratchet after evaluating this quote. The live
+                // loop recreates the tracker on every tick, so both long and
+                // short trailing peaks must be copied back to the position.
+                pos.peak_price = risk_tracker.peak_price;
+                pos.trailing_armed = risk_tracker.is_trailing_armed();
+                pos.trailing_stop_price = risk_tracker.trailing_stop_price();
 
                 // Close an old-direction position before taking a newly
                 // selected opposite-direction signal. The next 1-second
@@ -1600,6 +1606,11 @@ impl PaperTradingBot {
                         pos.trailing_armed = true;
                         pos.peak_price =
                             if short { pos.peak_price.min(current_price) } else { pos.peak_price.max(current_price) };
+                        pos.trailing_stop_price = Some(if short {
+                            pos.peak_price * (1.0 + position_params.trailing_stop_pct)
+                        } else {
+                            pos.peak_price * (1.0 - position_params.trailing_stop_pct)
+                        });
                         self.status_message = format!(
                             "HOLD {} ({}): JEPA={} ({:.0}%) extending profit take (trailing armed)",
                             sym,
