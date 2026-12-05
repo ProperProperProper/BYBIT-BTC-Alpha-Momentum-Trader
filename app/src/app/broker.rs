@@ -532,7 +532,7 @@ impl TerminalApp {
                     {
                         self.broker.testing = true;
                         self.broker.message = Some((
-                            "Bybit BTCUSDT market feed is configured; live orders mirror approved paper signals."
+                            "Bybit BTCUSDT market feed is configured; authenticated access is read-only and trading is local paper only."
                                 .into(),
                             false,
                         ));

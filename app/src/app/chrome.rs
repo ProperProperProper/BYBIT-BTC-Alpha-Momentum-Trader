@@ -121,7 +121,7 @@ impl TerminalApp {
         p.rect_filled(badge, 10.0, fill);
         p.galley(badge.center() - badge_text.size() / 2.0, badge_text, Color32::WHITE);
         let tip = if live_mode {
-            "LIVE: UI order placement is disabled; bot live orders only mirror approved paper signals."
+            "PAPER: live order placement is hard-disabled; Bybit credentials are read-only for account verification."
         } else {
             "PAPER SIGNAL MIRROR: Bybit BTCUSDT perpetual (approved paper signals may be mirrored live)."
         };
