@@ -174,6 +174,8 @@ pub struct PaperTradingBot {
     /// Accumulated 1-minute candle history per symbol (seeded with 1,000 candles, appending new ones).
     pub candle_history: HashMap<String, Vec<Bar>>,
     last_saved_1m_sig: HashMap<String, (i64, u64, u64, u64, u64, u64)>,
+    /// In-memory throttle so persistent JEPA training runs once per new closed candle.
+    last_jepa_bar_ts: HashMap<String, i64>,
     /// Unix timestamp (seconds) when the last backtest/optimization completed (re-runs every 60 min after completion).
     pub last_backtest_completed_ts: Option<i64>,
     pub last_session_open: Option<bool>,
@@ -222,6 +224,7 @@ impl PaperTradingBot {
             last_alerted_bar_time: HashMap::new(),
             candle_history: HashMap::new(),
             last_saved_1m_sig: HashMap::new(),
+            last_jepa_bar_ts: HashMap::new(),
             last_backtest_completed_ts: None,
             last_session_open: None,
             last_discovery_ts: None,
@@ -1510,6 +1513,14 @@ impl PaperTradingBot {
             // supplied to the backtester; the still-forming bucket can never create
             // a paper-only signal or repaint an entry/exit.
             let signal_bars = if bars.len() > 1 { &bars[..bars.len() - 1] } else { &bars[..] };
+            if let Some(last_closed) = signal_bars.last()
+                && self.last_jepa_bar_ts.get(&sym).copied() != Some(last_closed.ts)
+            {
+                // Train incrementally from the completed, persisted BTC
+                // sequence even when no entry or exit signal is present.
+                let _ = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
+                self.last_jepa_bar_ts.insert(sym.clone(), last_closed.ts);
+            }
             let signals = evaluate_signals(signal_bars, &strat_params);
             let latest_signal = signals.last();
 
