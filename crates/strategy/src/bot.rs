@@ -1839,11 +1839,7 @@ impl PaperTradingBot {
                         pos.trailing_armed = true;
                         pos.peak_price =
                             if short { pos.peak_price.min(current_price) } else { pos.peak_price.max(current_price) };
-                        pos.trailing_stop_price = Some(if short {
-                            pos.peak_price * (1.0 + position_params.trailing_stop_pct)
-                        } else {
-                            pos.peak_price * (1.0 - position_params.trailing_stop_pct)
-                        });
+                        pos.trailing_stop_price = risk_tracker.trailing_stop_price();
                         self.status_message = format!(
                             "HOLD {} ({}): JEPA={} ({:.0}%) extending profit take (trailing armed)",
                             sym,
