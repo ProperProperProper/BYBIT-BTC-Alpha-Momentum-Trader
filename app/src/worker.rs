@@ -827,11 +827,33 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         let position_price =
                             |p: &tr_strategy::model::PaperPosition| live_price.unwrap_or(p.entry_price);
                         let pos_val: f64 = snap.positions.values().map(|p| p.qty * position_price(p)).sum();
+                        let margin: f64 = snap
+                            .positions
+                            .values()
+                            .filter(|p| p.strategy_snapshot.is_some())
+                            .map(|p| p.qty * p.entry_price / tr_data::ISOLATED_LEVERAGE as f64)
+                            .sum();
+                        let unrealised: f64 = snap
+                            .positions
+                            .values()
+                            .map(|p| {
+                                let delta = position_price(p) - p.entry_price;
+                                if p.strategy_snapshot.as_ref().is_some_and(|s| {
+                                    matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
+                                }) {
+                                    -p.qty * delta
+                                } else {
+                                    p.qty * delta
+                                }
+                            })
+                            .sum();
+                        let has_perp = snap.positions.values().any(|p| p.strategy_snapshot.is_some());
+                        let account_cash = if has_perp { snap.paper_balance + margin } else { snap.paper_balance };
                         let funds = tr_data::PaperFunds {
                             acc_id: "bybit-btc-paper-01".to_string(),
                             trd_env: 0,
-                            total_assets: snap.paper_balance + pos_val,
-                            cash: snap.paper_balance,
+                            total_assets: if has_perp { account_cash + unrealised } else { account_cash + pos_val },
+                            cash: account_cash,
                             power: snap.paper_balance,
                             market_val: pos_val,
                             currency: "USD".to_string(),
