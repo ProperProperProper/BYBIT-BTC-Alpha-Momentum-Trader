@@ -1140,16 +1140,14 @@ impl PaperTradingBot {
         results
     }
 
-    /// Scheduler 3: Backtest/optimization cycle every 15 minutes after completion
-    /// (`08:30–16:00 ET` Mon–Fri) and every 60 minutes outside open session hours.
-    /// - On session transitions (`08:30 ET` -> any best interval; `16:00 ET` -> `44m` best candidates),
-    ///   replaces non-open-position symbols with the new regime's best qualifying candidates while
-    ///   preserving all open-position symbols and their existing interval/params.
-    /// - Within the same session, updates better params/intervals for existing non-open-position
-    ///   symbols and additively promotes new symbols that beat existing profits up to 40.
+    /// Scheduler 3: BTCUSDT backtest/optimization cycle every 15 minutes after completion.
+    /// Bybit perpetuals trade continuously, so no NYSE session transition, overnight interval,
+    /// or out-of-hours symbol-selection policy is applied.
     pub async fn run_backtest_scheduler(&mut self, force: bool) -> Result<()> {
         let now_ts = chrono::Utc::now().timestamp();
-        let in_session = crate::optimizer::is_open_session_or_preopen(now_ts);
+        // BTCUSDT perpetuals are 24/7. Keep this true so legacy equity-session branches
+        // cannot change the active universe or strategy cadence for the BTC bot.
+        let in_session = true;
         let interval_secs = 900;
 
         let existing_active: Vec<String> = load_trading_system(&self.config_root)
@@ -1165,19 +1163,8 @@ impl PaperTradingBot {
             })
             .unwrap_or_default();
 
-        let offhours_has_stale_intervals = !in_session
-            && existing_active.iter().any(|sym| {
-                if self.has_open_position(sym) {
-                    return false;
-                }
-                let strat_iv = load_symbol_strategy(&self.config_root, sym).map(|s| s.interval).unwrap_or(44);
-                let stats_iv = crate::model::symbol_promoted_stats(sym).0;
-                strat_iv != 44 || (stats_iv != 0 && stats_iv != 44)
-            });
-        let offhours_has_multiple_flat =
-            !in_session && existing_active.iter().filter(|s| !self.has_open_position(s)).count() > 1;
         let session_changed = self.last_session_open.is_some_and(|prev| prev != in_session);
-        let needs_session_switch = session_changed || offhours_has_stale_intervals || offhours_has_multiple_flat;
+        let needs_session_switch = session_changed;
 
         let due = force
             || needs_session_switch
@@ -1205,7 +1192,6 @@ impl PaperTradingBot {
 
         let mut results = Vec::new();
         let mut best_by_sym: HashMap<String, (StrategyParams, BacktestResult)> = HashMap::new();
-        let mut vol_by_sym: HashMap<String, f64> = HashMap::new();
         for sym in &universe {
             let mut bars_1m = self.candle_history.get(sym).cloned().unwrap_or_default();
             if bars_1m.is_empty()
@@ -1222,10 +1208,6 @@ impl PaperTradingBot {
             if bars_1m.is_empty() {
                 continue;
             }
-            let recent_vol_n = bars_1m.len().clamp(1, 44 * 20);
-            let avg_vol =
-                bars_1m.iter().rev().take(recent_vol_n).map(|b| b.volume.max(0.0)).sum::<f64>() / recent_vol_n as f64;
-            vol_by_sym.insert(tr_data::to_qfex_symbol(sym), avg_vol);
             let prev_interval = self.active_interval;
             let prev_params = self.active_params.clone();
             if let Ok((params, res)) = self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 100_000 })
@@ -1270,149 +1252,83 @@ impl PaperTradingBot {
         ranked.sort_by(|a, b| {
             let a_qual = a.total_trades >= MIN_PROMOTION_TRADES && a.win_rate >= 80.0 && a.total_return_pct > 0.0;
             let b_qual = b.total_trades >= MIN_PROMOTION_TRADES && b.win_rate >= 80.0 && b.total_return_pct > 0.0;
-            if !in_session {
-                let a_vol = vol_by_sym.get(&tr_data::to_qfex_symbol(&a.symbol)).copied().unwrap_or(0.0);
-                let b_vol = vol_by_sym.get(&tr_data::to_qfex_symbol(&b.symbol)).copied().unwrap_or(0.0);
-                let a_score = Self::out_of_hours_score(a, a_vol);
-                let b_score = Self::out_of_hours_score(b, b_vol);
-                b_qual.cmp(&a_qual).then_with(|| b_score.total_cmp(&a_score))
-            } else {
-                b_qual
-                    .cmp(&a_qual)
-                    .then_with(|| {
-                        b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                    .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
-            }
+            b_qual
+                .cmp(&a_qual)
+                .then_with(|| b.total_return_pct.partial_cmp(&a.total_return_pct).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| b.win_rate.partial_cmp(&a.win_rate).unwrap_or(std::cmp::Ordering::Equal))
         });
 
-        // Update trading_system.json:
-        // - Out-of-hours (!in_session): trade ONLY the single best symbol (highest PnL + winrate + volume),
-        //   changing only if beaten by a stronger candidate (while preserving any open positions).
-        // - Pre-open/open (07:30–18:00 ET): on session transition switch non-open slots to best candidates
-        //   across all intervals; within session update non-open params and additively promote up to 40.
+        // Update trading_system.json using the BTC-only full-universe path. The old
+        // out-of-hours single-symbol branch is intentionally unreachable for this project.
         if let Ok(mut sys) = load_trading_system(&self.config_root) {
-            let mut active: Vec<String>;
-            if !in_session {
-                active = existing_active.iter().filter(|s| self.has_open_position(s)).cloned().collect();
-                let cur_flat = existing_active.iter().find(|s| !self.has_open_position(s)).cloned();
-                let cur_score = cur_flat
-                    .as_ref()
-                    .and_then(|s| {
-                        best_by_sym
-                            .get(s)
-                            .map(|(_, r)| Self::out_of_hours_score(r, vol_by_sym.get(s).copied().unwrap_or(0.0)))
-                    })
-                    .unwrap_or(0.0);
-                let best_cand = ranked
-                    .iter()
-                    .find(|r| r.total_trades >= MIN_PROMOTION_TRADES && r.win_rate >= 80.0 && r.total_return_pct > 0.0);
-                let chosen = match (cur_flat, best_cand) {
-                    (Some(cur), Some(best)) => {
-                        let best_sym = tr_data::to_qfex_symbol(&best.symbol);
-                        let best_score =
-                            Self::out_of_hours_score(best, vol_by_sym.get(&best_sym).copied().unwrap_or(0.0));
-                        if best_sym != cur && best_score > cur_score { best_sym } else { cur }
-                    }
-                    (None, Some(best)) => tr_data::to_qfex_symbol(&best.symbol),
-                    (Some(cur), None) => cur,
-                    (None, None) => String::new(),
-                };
-                if !chosen.is_empty() {
-                    if !active.contains(&chosen) {
-                        active.push(chosen.clone());
-                    }
-                    if let Some((params, res)) = best_by_sym.get(&chosen)
-                        && !self.has_open_position(&chosen)
-                    {
-                        let cfg = SymbolPaperConfig {
-                            symbol: chosen.clone(),
-                            interval: res.interval,
-                            mode: "PAPER".to_string(),
-                            params: params.clone(),
-                            run_id: format!(
-                                "{}-OOH-{}",
-                                chosen.replace('.', "-"),
-                                chrono::Utc::now().format("%Y%m%d-%H%M%S")
-                            ),
-                            updated_at: chrono::Utc::now().to_rfc3339(),
-                        };
-                        let _ = save_symbol_strategy(&self.config_root, &cfg);
-                        self.active_symbol = chosen.clone();
-                        self.active_interval = res.interval;
-                        self.active_params = params.clone();
-                    }
-                }
+            let mut active = if needs_session_switch {
+                existing_active.iter().filter(|s| self.has_open_position(s)).cloned().collect()
             } else {
-                active = if needs_session_switch {
-                    existing_active.iter().filter(|s| self.has_open_position(s)).cloned().collect()
+                existing_active.clone()
+            };
+            let sym_profit = |s: &str| -> f64 {
+                if let Some((_, r)) = best_by_sym.get(s) {
+                    r.total_return_pct
                 } else {
-                    existing_active.clone()
-                };
-                let sym_profit = |s: &str| -> f64 {
-                    if let Some((_, r)) = best_by_sym.get(s) {
-                        r.total_return_pct
-                    } else {
-                        crate::model::symbol_promoted_stats(s).1
-                    }
-                };
-                let min_existing_profit = if active.is_empty() || needs_session_switch {
-                    0.0
+                    crate::model::symbol_promoted_stats(s).1
+                }
+            };
+            let min_existing_profit = if active.is_empty() || needs_session_switch {
+                0.0
+            } else {
+                active.iter().map(|s| sym_profit(s)).fold(f64::INFINITY, f64::min)
+            };
+
+            let mut switched_count = 0usize;
+            for res in &ranked {
+                let norm = tr_data::to_qfex_symbol(&res.symbol);
+                let qualifies =
+                    res.total_trades >= MIN_PROMOTION_TRADES && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
+                if !qualifies || active.contains(&norm) {
+                    continue;
+                }
+                if needs_session_switch && switched_count >= 6 && active.len() >= 6 {
+                    break;
+                }
+                let beats_existing =
+                    active.is_empty() || needs_session_switch || res.total_return_pct > min_existing_profit;
+                if !beats_existing {
+                    continue;
+                }
+                if active.len() < Self::MAX_WATCHLIST_SYMBOLS {
+                    active.push(norm.clone());
+                    switched_count += 1;
+                } else if let Some((weak_idx, _)) = active
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !self.has_open_position(s))
+                    .min_by(|(_, a), (_, b)| sym_profit(a).total_cmp(&sym_profit(b)))
+                    && sym_profit(&active[weak_idx]) < res.total_return_pct
+                {
+                    active[weak_idx] = norm.clone();
+                    switched_count += 1;
                 } else {
-                    active.iter().map(|s| sym_profit(s)).fold(f64::INFINITY, f64::min)
-                };
-
-                let mut switched_count = 0usize;
-                for res in &ranked {
-                    let norm = tr_data::to_qfex_symbol(&res.symbol);
-                    let qualifies =
-                        res.total_trades >= MIN_PROMOTION_TRADES && res.win_rate >= 80.0 && res.total_return_pct > 0.0;
-                    if !qualifies || active.contains(&norm) {
-                        continue;
-                    }
-                    if needs_session_switch && switched_count >= 6 && active.len() >= 6 {
-                        break;
-                    }
-                    let beats_existing =
-                        active.is_empty() || needs_session_switch || res.total_return_pct > min_existing_profit;
-                    if !beats_existing {
-                        continue;
-                    }
-                    if active.len() < Self::MAX_WATCHLIST_SYMBOLS {
-                        active.push(norm.clone());
-                        switched_count += 1;
-                    } else if let Some((weak_idx, _)) = active
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| !self.has_open_position(s))
-                        .min_by(|(_, a), (_, b)| sym_profit(a).total_cmp(&sym_profit(b)))
-                        && sym_profit(&active[weak_idx]) < res.total_return_pct
-                    {
-                        active[weak_idx] = norm.clone();
-                        switched_count += 1;
-                    } else {
-                        continue;
-                    }
-                    if let Some((params, _)) = best_by_sym.get(&norm) {
-                        let cfg = SymbolPaperConfig {
-                            symbol: norm.clone(),
-                            interval: res.interval,
-                            mode: "PAPER".to_string(),
-                            params: params.clone(),
-                            run_id: format!(
-                                "{}-PROMOTE-{}",
-                                norm.replace('.', "-"),
-                                chrono::Utc::now().format("%Y%m%d-%H%M%S")
-                            ),
-                            updated_at: chrono::Utc::now().to_rfc3339(),
-                        };
-                        let _ = save_symbol_strategy(&self.config_root, &cfg);
-                    }
+                    continue;
                 }
-
-                if needs_session_switch && active.is_empty() && !existing_active.is_empty() {
-                    active = existing_active;
+                if let Some((params, _)) = best_by_sym.get(&norm) {
+                    let cfg = SymbolPaperConfig {
+                        symbol: norm.clone(),
+                        interval: res.interval,
+                        mode: "PAPER".to_string(),
+                        params: params.clone(),
+                        run_id: format!(
+                            "{}-PROMOTE-{}",
+                            norm.replace('.', "-"),
+                            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+                        ),
+                        updated_at: chrono::Utc::now().to_rfc3339(),
+                    };
+                    let _ = save_symbol_strategy(&self.config_root, &cfg);
                 }
+            }
+
+            if needs_session_switch && active.is_empty() && !existing_active.is_empty() {
+                active = existing_active;
             }
             self.ensure_open_positions_in_list(&mut active);
             active.truncate(Self::MAX_WATCHLIST_SYMBOLS);
@@ -1450,17 +1366,6 @@ impl PaperTradingBot {
         self.backtest_cycle_status = format!("Completed ({} watchlist)", self.top_six_candidates.len());
         let _ = self.persist_state();
         Ok(())
-    }
-
-    fn out_of_hours_score(res: &BacktestResult, avg_vol: f64) -> f64 {
-        if res.total_trades < MIN_PROMOTION_TRADES
-            || res.win_rate < 80.0
-            || res.total_return_pct <= 0.0
-            || avg_vol <= 0.0
-        {
-            return 0.0;
-        }
-        res.total_return_pct * (res.win_rate / 100.0) * (1.0 + avg_vol).ln().max(0.1)
     }
 
     fn ensure_open_positions_in_list(&self, list: &mut Vec<String>) {

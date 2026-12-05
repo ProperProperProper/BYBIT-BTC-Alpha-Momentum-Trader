@@ -5,7 +5,6 @@ use crate::jepa::JepaForecast;
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams, TradeDirection,
 };
-use chrono::{Datelike, Timelike};
 use rand::Rng;
 use std::collections::HashSet;
 use tr_core::{Bar, Timeframe};
@@ -72,23 +71,7 @@ pub const STRATEGY_INTERVALS: [usize; 60] = [
     32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
 ];
 
-/// Returns `true` starting 2 hours before NYSE session open (07:30 ET) through 2 hours after
-/// session close (18:00 ET), Monday–Friday.
-pub fn is_open_session_or_preopen(ts: i64) -> bool {
-    let Some(et) = crate::grid::utc_to_us_eastern(ts) else {
-        return false;
-    };
-    let wd = et.weekday();
-    if wd == chrono::Weekday::Sat || wd == chrono::Weekday::Sun {
-        return false;
-    }
-    let mins = et.hour() * 60 + et.minute();
-    (7 * 60 + 30..18 * 60).contains(&mins)
-}
-
-/// Returns the allowed optimization/live intervals for `ts`:
-/// - `07:30–18:00 ET` (Mon–Fri): full `STRATEGY_INTERVALS` (`4m..6h`)
-/// - Outside those hours: `[44]` (`44m` only)
+/// Returns the full allowed optimization/live interval set for the BTCUSDT perpetual.
 pub fn active_intervals_for_ts(ts: i64) -> &'static [usize] {
     let _ = ts;
     &STRATEGY_INTERVALS
