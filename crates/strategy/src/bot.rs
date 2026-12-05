@@ -1827,9 +1827,10 @@ impl PaperTradingBot {
                 pos.trailing_stop_price = risk_tracker.trailing_stop_price();
 
                 // Close an old-direction position before taking a newly
-                // selected opposite-direction signal. The next 1-second
-                // paper tick can then enter the new direction without
-                // allowing a long/short overlap.
+                // selected opposite-direction signal. The entry block below
+                // is allowed to run only after this position has been removed;
+                // when live mirroring is enabled, mirror_live_order returns
+                // only after Bybit confirms the full reduce-only fill.
                 if exit_reason.is_none()
                     && let Some(sig) = if short { latest_long_signal } else { latest_short_signal }
                     && sig.long_signal
@@ -1997,9 +1998,9 @@ impl PaperTradingBot {
             }
 
             // B. Handle Flat Position Entry. This is deliberately a separate
-            // check rather than an `else`: a direction reversal closes the old
-            // paper position above and can submit the opposite paper order in
-            // this same quote tick.
+            // check rather than an `else`: a direction reversal can submit the
+            // opposite paper order in this same quote tick, but only after the
+            // old position has been confirmed closed locally/at Bybit.
             if !self.positions.contains_key(&sym) {
                 // HARD RULES:
                 // 1. Only ONE position open per symbol.

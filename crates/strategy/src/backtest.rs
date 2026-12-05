@@ -508,6 +508,28 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
 
     let long_signals = evaluate_signals(candles, long_params);
     let short_signals = evaluate_signals(candles, short_params);
+    // `evaluate_signals` omits warm-up bars, so its vector index is not a
+    // source-candle index. Build a timestamp-aligned event stream once; this
+    // also permits different long/short lookbacks without pairing unrelated
+    // candles.
+    let mut events = Vec::new();
+    let mut long_cursor = 0usize;
+    let mut short_cursor = 0usize;
+    for (source_idx, candle) in candles.iter().enumerate() {
+        while long_cursor < long_signals.len() && long_signals[long_cursor].bar_time < candle.ts {
+            long_cursor += 1;
+        }
+        while short_cursor < short_signals.len() && short_signals[short_cursor].bar_time < candle.ts {
+            short_cursor += 1;
+        }
+        let long_sig = (long_cursor < long_signals.len() && long_signals[long_cursor].bar_time == candle.ts)
+            .then(|| &long_signals[long_cursor]);
+        let short_sig = (short_cursor < short_signals.len() && short_signals[short_cursor].bar_time == candle.ts)
+            .then(|| &short_signals[short_cursor]);
+        if long_sig.is_some() || short_sig.is_some() {
+            events.push((source_idx, candle, long_sig, short_sig));
+        }
+    }
     let slip = slippage_bps / 10000.0;
     let leverage = tr_data::ISOLATED_LEVERAGE as f64;
     let mut cash = capital;
@@ -519,21 +541,20 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
     let mut max_drawdown: f64 = 0.0;
     let mut last_in_window_sig: Option<&crate::model::StrategySignal> = None;
 
-    for (idx, long_sig) in long_signals.iter().enumerate() {
-        let Some(short_sig) = short_signals.get(idx) else { continue };
+    for (idx, candle, long_sig, short_sig) in events {
+        let signal_ts = long_sig.or(short_sig).map(|sig| sig.bar_time).unwrap_or(candle.ts);
         if let Some(cutoff) = oos_start_ts
-            && long_sig.bar_time < cutoff
+            && signal_ts < cutoff
         {
             continue;
         }
         if let Some(end_ts) = oos_end_ts
-            && long_sig.bar_time >= end_ts
+            && signal_ts >= end_ts
         {
             break;
         }
-        let candle = &candles[idx];
         let execution_open = candle.open;
-        last_in_window_sig = Some(long_sig);
+        last_in_window_sig = long_sig.or(short_sig);
 
         // A queued close and opposite entry are both filled at this candle's
         // open, matching the paper engine's same-tick reversal behavior.
@@ -563,6 +584,12 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             let net = gross - entry_fee - exit_fee;
             cash += entry_notional / leverage + gross - exit_fee;
             let margin = entry_notional / leverage;
+            let entry_grid = open.entry_grid.clone();
+            let exit_grid = if matches!(open.direction, TradeDirection::Short) {
+                short_sig.or(long_sig).map(|sig| sig.grid.clone()).unwrap_or_else(|| entry_grid.clone())
+            } else {
+                long_sig.or(short_sig).map(|sig| sig.grid.clone()).unwrap_or_else(|| entry_grid.clone())
+            };
             trades.push(Trade {
                 entry_time: open.entry_time,
                 exit_time: candle.ts.to_string(),
@@ -578,12 +605,8 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
                     symbol: symbol.to_string(),
                     interval,
                     params: open.params,
-                    entry_grid: open.entry_grid,
-                    exit_grid: Some(if matches!(open.direction, TradeDirection::Short) {
-                        short_sig.grid.clone()
-                    } else {
-                        long_sig.grid.clone()
-                    }),
+                    entry_grid,
+                    exit_grid: Some(exit_grid),
                 }),
             });
         }
@@ -658,6 +681,8 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             let net = gross - entry_fee - exit_fee;
             cash += entry_notional / leverage + gross - exit_fee;
             let margin = entry_notional / leverage;
+            let entry_grid = open.entry_grid.clone();
+            let exit_grid = long_sig.or(short_sig).map(|sig| sig.grid.clone()).unwrap_or_else(|| entry_grid.clone());
             trades.push(Trade {
                 entry_time: open.entry_time,
                 exit_time: candle.ts.to_string(),
@@ -673,17 +698,17 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
                     symbol: symbol.to_string(),
                     interval,
                     params: open.params,
-                    entry_grid: open.entry_grid,
-                    exit_grid: Some(long_sig.grid.clone()),
+                    entry_grid,
+                    exit_grid: Some(exit_grid),
                 }),
             });
             pending_entry = None;
         }
 
-        let long_allowed = long_sig.long_signal
+        let long_allowed = long_sig.is_some_and(|sig| sig.long_signal)
             && long_jepa_mask.get(idx).copied().unwrap_or(long_jepa_mask.is_empty())
             && long_ai_mask.get(idx).copied().unwrap_or(long_ai_mask.is_empty());
-        let short_allowed = short_sig.long_signal
+        let short_allowed = short_sig.is_some_and(|sig| sig.long_signal)
             && short_jepa_mask.get(idx).copied().unwrap_or(short_jepa_mask.is_empty())
             && short_ai_mask.get(idx).copied().unwrap_or(short_ai_mask.is_empty());
         if let Some(open) = position.as_ref() {
@@ -694,11 +719,21 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
                     if open_short { "DIRECTION_REVERSAL_TO_LONG" } else { "DIRECTION_REVERSAL_TO_SHORT" }.to_string(),
                 );
                 pending_entry = Some(if open_short {
-                    (TradeDirection::Long, long_sig.grid.clone(), long_params.clone())
+                    (
+                        TradeDirection::Long,
+                        long_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.entry_grid.clone()),
+                        long_params.clone(),
+                    )
                 } else {
-                    (TradeDirection::Short, short_sig.grid.clone(), short_params.clone())
+                    (
+                        TradeDirection::Short,
+                        short_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.entry_grid.clone()),
+                        short_params.clone(),
+                    )
                 });
-            } else if (open_short && short_sig.exit_signal) || (!open_short && long_sig.exit_signal) {
+            } else if (open_short && short_sig.is_some_and(|sig| sig.exit_signal))
+                || (!open_short && long_sig.is_some_and(|sig| sig.exit_signal))
+            {
                 pending_exit =
                     Some(if open_short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" }.to_string());
             }
@@ -706,9 +741,11 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             // If both sides qualify on the same completed candle, choose long
             // deterministically; the next opposite signal can reverse it.
             if long_allowed {
-                pending_entry = Some((TradeDirection::Long, long_sig.grid.clone(), long_params.clone()));
-            } else if short_allowed {
-                pending_entry = Some((TradeDirection::Short, short_sig.grid.clone(), short_params.clone()));
+                if let Some(sig) = long_sig {
+                    pending_entry = Some((TradeDirection::Long, sig.grid.clone(), long_params.clone()));
+                }
+            } else if short_allowed && let Some(sig) = short_sig {
+                pending_entry = Some((TradeDirection::Short, sig.grid.clone(), short_params.clone()));
             }
         }
 
