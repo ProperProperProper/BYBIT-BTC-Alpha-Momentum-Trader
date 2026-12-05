@@ -18,7 +18,7 @@ pub mod trading_agents;
 pub use backtest::{
     run_backtest, run_backtest_range_with_jepa_and_ai_mask, run_backtest_range_with_jepa_mask,
     run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_and_ai_mask, run_backtest_with_jepa_mask,
-    stitch_walk_forward_results, trades_to_markers,
+    run_combined_backtest_range_with_jepa_and_ai_masks, stitch_walk_forward_results, trades_to_markers,
 };
 pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,

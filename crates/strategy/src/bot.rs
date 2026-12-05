@@ -1,6 +1,6 @@
 use crate::backtest::{
     run_backtest_range_with_jepa_and_ai_mask, run_backtest_with_jepa_and_ai_mask, run_backtest_with_jepa_mask,
-    stitch_walk_forward_results,
+    run_combined_backtest_range_with_jepa_and_ai_masks, stitch_walk_forward_results,
 };
 use crate::exits::RiskTracker;
 use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
@@ -857,24 +857,49 @@ impl PaperTradingBot {
                     } else {
                         &eval_long_jepa_mask
                     };
-                    let fold_oos = run_backtest_range_with_jepa_and_ai_mask(
-                        symbol,
-                        iv,
-                        &eval_bars,
-                        fold_winner,
-                        running_cap,
-                        0.95,
-                        2.0,
-                        0.0,
-                        fold_mask,
-                        if matches!(fold_winner.direction, crate::model::TradeDirection::Short) {
-                            &eval_short_ai_mask
-                        } else {
-                            &eval_long_ai_mask
-                        },
-                        Some(start_ts),
-                        end_ts,
-                    );
+                    let fold_oos = match (long_best.as_ref(), short_best.as_ref()) {
+                        (Some((long_params, _, _)), Some((short_params, _, _))) => {
+                            // The interval winner is validated as one account with
+                            // two directional parameter sets. This includes the
+                            // close-then-reverse transition instead of adding
+                            // independent long and short returns together.
+                            run_combined_backtest_range_with_jepa_and_ai_masks(
+                                symbol,
+                                iv,
+                                &eval_bars,
+                                long_params,
+                                short_params,
+                                running_cap,
+                                0.95,
+                                2.0,
+                                0.0,
+                                &eval_long_jepa_mask,
+                                &eval_short_jepa_mask,
+                                &eval_long_ai_mask,
+                                &eval_short_ai_mask,
+                                Some(start_ts),
+                                end_ts,
+                            )
+                        }
+                        _ => run_backtest_range_with_jepa_and_ai_mask(
+                            symbol,
+                            iv,
+                            &eval_bars,
+                            fold_winner,
+                            running_cap,
+                            0.95,
+                            2.0,
+                            0.0,
+                            fold_mask,
+                            if matches!(fold_winner.direction, crate::model::TradeDirection::Short) {
+                                &eval_short_ai_mask
+                            } else {
+                                &eval_long_ai_mask
+                            },
+                            Some(start_ts),
+                            end_ts,
+                        ),
+                    };
                     running_cap = fold_oos.ending_equity.max(0.01);
                     latest_fold_params = fold_winner.clone();
                     fold_results.push(fold_oos);

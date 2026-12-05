@@ -219,7 +219,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
     let mut trades = Vec::new();
     let slip = slippage_bps / 10000.0;
     let mut peak_equity = capital;
-    let mut max_drawdown = 0.0;
+    let mut max_drawdown: f64 = 0.0;
     let mut candle_cursor = 0usize;
     let mut last_in_window_sig: Option<&crate::model::StrategySignal> = None;
     // Signals are known only after their candle closes.  Queue them for the
@@ -470,6 +470,341 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         total_trades,
         sharpe,
         ending_equity,
+    }
+}
+
+/// Replays one combined long/short strategy.  The two parameter sets are
+/// independent, but the account has exactly one position: an opposite signal
+/// queues a close at the next candle open and an entry in the new direction at
+/// that same open.  This is the research equivalent of the paper reversal path.
+#[allow(clippy::too_many_arguments)]
+pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    long_params: &StrategyParams,
+    short_params: &StrategyParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    long_jepa_mask: &[bool],
+    short_jepa_mask: &[bool],
+    long_ai_mask: &[bool],
+    short_ai_mask: &[bool],
+    oos_start_ts: Option<i64>,
+    oos_end_ts: Option<i64>,
+) -> BacktestResult {
+    #[derive(Clone)]
+    struct OpenPosition {
+        direction: TradeDirection,
+        qty: f64,
+        entry_price: f64,
+        entry_time: String,
+        entry_grid: crate::model::GridLevels,
+        params: StrategyParams,
+        peak_price: f64,
+    }
+
+    let long_signals = evaluate_signals(candles, long_params);
+    let short_signals = evaluate_signals(candles, short_params);
+    let slip = slippage_bps / 10000.0;
+    let leverage = tr_data::ISOLATED_LEVERAGE as f64;
+    let mut cash = capital;
+    let mut position: Option<OpenPosition> = None;
+    let mut pending_exit: Option<String> = None;
+    let mut pending_entry: Option<(TradeDirection, crate::model::GridLevels, StrategyParams)> = None;
+    let mut trades = Vec::new();
+    let mut peak_equity = capital;
+    let mut max_drawdown: f64 = 0.0;
+    let mut last_in_window_sig: Option<&crate::model::StrategySignal> = None;
+
+    for (idx, long_sig) in long_signals.iter().enumerate() {
+        let Some(short_sig) = short_signals.get(idx) else { continue };
+        if let Some(cutoff) = oos_start_ts
+            && long_sig.bar_time < cutoff
+        {
+            continue;
+        }
+        if let Some(end_ts) = oos_end_ts
+            && long_sig.bar_time >= end_ts
+        {
+            break;
+        }
+        let candle = &candles[idx];
+        let execution_open = candle.open;
+        last_in_window_sig = Some(long_sig);
+
+        // A queued close and opposite entry are both filled at this candle's
+        // open, matching the paper engine's same-tick reversal behavior.
+        if let Some(reason) = pending_exit.take()
+            && let Some(open) = position.take()
+        {
+            let exit_price = match open.direction {
+                TradeDirection::Long => execution_open * (1.0 - slip),
+                TradeDirection::Short => execution_open * (1.0 + slip),
+            };
+            let entry_notional = open.entry_price * open.qty;
+            let exit_notional = exit_price * open.qty;
+            let entry_fee = if commission > 0.0 {
+                commission
+            } else {
+                tr_data::calculate_bybit_execution_fee(entry_notional, false)
+            };
+            let exit_fee = if commission > 0.0 {
+                commission
+            } else {
+                tr_data::calculate_bybit_execution_fee(exit_notional, false)
+            };
+            let gross = match open.direction {
+                TradeDirection::Long => (exit_price - open.entry_price) * open.qty,
+                TradeDirection::Short => (open.entry_price - exit_price) * open.qty,
+            };
+            let net = gross - entry_fee - exit_fee;
+            cash += entry_notional / leverage + gross - exit_fee;
+            let margin = entry_notional / leverage;
+            trades.push(Trade {
+                entry_time: open.entry_time,
+                exit_time: candle.ts.to_string(),
+                entry_price: open.entry_price,
+                exit_price,
+                qty: open.qty,
+                gross_pnl: gross,
+                costs: entry_fee + exit_fee,
+                net_pnl: net,
+                return_pct: if margin > 0.0 { net / margin * 100.0 } else { 0.0 },
+                reason,
+                strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
+                    symbol: symbol.to_string(),
+                    interval,
+                    params: open.params,
+                    entry_grid: open.entry_grid,
+                    exit_grid: Some(if matches!(open.direction, TradeDirection::Short) {
+                        short_sig.grid.clone()
+                    } else {
+                        long_sig.grid.clone()
+                    }),
+                }),
+            });
+        }
+
+        if position.is_none()
+            && let Some((direction, grid, params)) = pending_entry.take()
+        {
+            let fill_price = if matches!(direction, TradeDirection::Short) {
+                execution_open * (1.0 + slip)
+            } else {
+                execution_open * (1.0 - slip)
+            };
+            let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::TAKER_FEE_RATE };
+            let unit_cost = fill_price * (1.0 / leverage + fee_rate);
+            let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
+            let qty = if unit_cost > 0.0 { ((spend / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
+            if qty >= 0.001 {
+                let notional = qty * fill_price;
+                let fee =
+                    if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(notional, false) };
+                cash -= notional / leverage + fee;
+                position = Some(OpenPosition {
+                    direction,
+                    qty,
+                    entry_price: fill_price,
+                    entry_time: candle.ts.to_string(),
+                    entry_grid: grid,
+                    params,
+                    peak_price: fill_price,
+                });
+            }
+        }
+
+        let mut hard_exit: Option<String> = None;
+        if let Some(open) = position.as_mut() {
+            let short = matches!(open.direction, TradeDirection::Short);
+            let mut tracker = RiskTracker::new(symbol.to_string(), open.entry_price, open.qty, open.params.clone());
+            tracker.peak_price = open.peak_price;
+            for price in if short { [candle.high, candle.low] } else { [candle.low, candle.high] } {
+                if let Some(reason) = tracker.evaluate_intrabar_exit(price) {
+                    hard_exit = Some(reason.to_string());
+                    break;
+                }
+            }
+            open.peak_price = tracker.peak_price;
+        }
+        if let Some(reason) = hard_exit
+            && let Some(open) = position.take()
+        {
+            let exit_price = if matches!(open.direction, TradeDirection::Short) {
+                candle.close * (1.0 + slip)
+            } else {
+                candle.close * (1.0 - slip)
+            };
+            let entry_notional = open.entry_price * open.qty;
+            let exit_notional = exit_price * open.qty;
+            let entry_fee = if commission > 0.0 {
+                commission
+            } else {
+                tr_data::calculate_bybit_execution_fee(entry_notional, false)
+            };
+            let exit_fee = if commission > 0.0 {
+                commission
+            } else {
+                tr_data::calculate_bybit_execution_fee(exit_notional, false)
+            };
+            let gross = if matches!(open.direction, TradeDirection::Short) {
+                (open.entry_price - exit_price) * open.qty
+            } else {
+                (exit_price - open.entry_price) * open.qty
+            };
+            let net = gross - entry_fee - exit_fee;
+            cash += entry_notional / leverage + gross - exit_fee;
+            let margin = entry_notional / leverage;
+            trades.push(Trade {
+                entry_time: open.entry_time,
+                exit_time: candle.ts.to_string(),
+                entry_price: open.entry_price,
+                exit_price,
+                qty: open.qty,
+                gross_pnl: gross,
+                costs: entry_fee + exit_fee,
+                net_pnl: net,
+                return_pct: if margin > 0.0 { net / margin * 100.0 } else { 0.0 },
+                reason,
+                strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
+                    symbol: symbol.to_string(),
+                    interval,
+                    params: open.params,
+                    entry_grid: open.entry_grid,
+                    exit_grid: Some(long_sig.grid.clone()),
+                }),
+            });
+            pending_entry = None;
+        }
+
+        let long_allowed = long_sig.long_signal
+            && long_jepa_mask.get(idx).copied().unwrap_or(long_jepa_mask.is_empty())
+            && long_ai_mask.get(idx).copied().unwrap_or(long_ai_mask.is_empty());
+        let short_allowed = short_sig.long_signal
+            && short_jepa_mask.get(idx).copied().unwrap_or(short_jepa_mask.is_empty())
+            && short_ai_mask.get(idx).copied().unwrap_or(short_ai_mask.is_empty());
+        if let Some(open) = position.as_ref() {
+            let open_short = matches!(open.direction, TradeDirection::Short);
+            let opposite = if open_short { long_allowed } else { short_allowed };
+            if opposite {
+                pending_exit = Some(
+                    if open_short { "DIRECTION_REVERSAL_TO_LONG" } else { "DIRECTION_REVERSAL_TO_SHORT" }.to_string(),
+                );
+                pending_entry = Some(if open_short {
+                    (TradeDirection::Long, long_sig.grid.clone(), long_params.clone())
+                } else {
+                    (TradeDirection::Short, short_sig.grid.clone(), short_params.clone())
+                });
+            } else if (open_short && short_sig.exit_signal) || (!open_short && long_sig.exit_signal) {
+                pending_exit =
+                    Some(if open_short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" }.to_string());
+            }
+        } else if pending_entry.is_none() {
+            // If both sides qualify on the same completed candle, choose long
+            // deterministically; the next opposite signal can reverse it.
+            if long_allowed {
+                pending_entry = Some((TradeDirection::Long, long_sig.grid.clone(), long_params.clone()));
+            } else if short_allowed {
+                pending_entry = Some((TradeDirection::Short, short_sig.grid.clone(), short_params.clone()));
+            }
+        }
+
+        let (unrealized, margin) = position.as_ref().map_or((0.0, 0.0), |open| {
+            let pnl = if matches!(open.direction, TradeDirection::Short) {
+                (open.entry_price - candle.close) * open.qty
+            } else {
+                (candle.close - open.entry_price) * open.qty
+            };
+            (pnl, open.entry_price * open.qty / leverage)
+        });
+        let equity = cash + margin + unrealized;
+        peak_equity = peak_equity.max(equity);
+        if peak_equity > 0.0 {
+            max_drawdown = max_drawdown.max((peak_equity - equity) / peak_equity);
+        }
+    }
+
+    if let Some(open) = position.take()
+        && let Some(last) = last_in_window_sig
+    {
+        let exit_price = if matches!(open.direction, TradeDirection::Short) {
+            last.close * (1.0 + slip)
+        } else {
+            last.close * (1.0 - slip)
+        };
+        let entry_notional = open.entry_price * open.qty;
+        let exit_notional = exit_price * open.qty;
+        let entry_fee =
+            if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(entry_notional, false) };
+        let exit_fee =
+            if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(exit_notional, false) };
+        let gross = if matches!(open.direction, TradeDirection::Short) {
+            (open.entry_price - exit_price) * open.qty
+        } else {
+            (exit_price - open.entry_price) * open.qty
+        };
+        let net = gross - entry_fee - exit_fee;
+        cash += entry_notional / leverage + gross - exit_fee;
+        let margin = entry_notional / leverage;
+        trades.push(Trade {
+            entry_time: open.entry_time,
+            exit_time: last.bar_time.to_string(),
+            entry_price: open.entry_price,
+            exit_price,
+            qty: open.qty,
+            gross_pnl: gross,
+            costs: entry_fee + exit_fee,
+            net_pnl: net,
+            return_pct: if margin > 0.0 { net / margin * 100.0 } else { 0.0 },
+            reason: "END_OF_DATA".to_string(),
+            strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
+                symbol: symbol.to_string(),
+                interval,
+                params: open.params,
+                entry_grid: open.entry_grid,
+                exit_grid: Some(last.grid.clone()),
+            }),
+        });
+    }
+
+    let total_trades = trades.len();
+    let wins = trades.iter().filter(|trade| trade.net_pnl > 0.0).count();
+    let gross_profit: f64 = trades.iter().filter(|trade| trade.net_pnl > 0.0).map(|trade| trade.net_pnl).sum();
+    let gross_loss: f64 = trades.iter().filter(|trade| trade.net_pnl < 0.0).map(|trade| trade.net_pnl.abs()).sum();
+    let win_rate = if total_trades > 0 { wins as f64 / total_trades as f64 * 100.0 } else { 0.0 };
+    let profit_factor = if gross_loss > 0.0 {
+        gross_profit / gross_loss
+    } else if gross_profit > 0.0 {
+        99.9
+    } else {
+        0.0
+    };
+    let returns: Vec<f64> = trades.iter().map(|trade| trade.return_pct).collect();
+    let mean = if returns.is_empty() { 0.0 } else { returns.iter().sum::<f64>() / returns.len() as f64 };
+    let variance = if returns.len() > 1 {
+        returns.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / (returns.len() - 1) as f64
+    } else {
+        0.0
+    };
+    let sharpe = if variance > 0.0 { mean / variance.sqrt() * (252.0_f64).sqrt() } else { 0.0 };
+    let ending_equity = cash;
+    BacktestResult {
+        symbol: symbol.to_string(),
+        interval,
+        // The result is a combined strategy; params is retained for backwards
+        // compatibility and is never used to reconstruct either side.
+        params: long_params.clone(),
+        total_return_pct: if capital > 0.0 { (ending_equity - capital) / capital * 100.0 } else { 0.0 },
+        win_rate,
+        profit_factor,
+        max_drawdown: max_drawdown * 100.0,
+        total_trades,
+        sharpe,
+        ending_equity,
+        trades,
     }
 }
 

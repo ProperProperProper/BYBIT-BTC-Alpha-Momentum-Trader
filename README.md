@@ -57,11 +57,11 @@ The DRBT-Grid engine evaluates causal completed candles with direction-specific 
 
 Risk exits use the same shared `RiskTracker` in backtesting and paper execution. In addition to the selected per-interval stop, target, and trailing parameters, it protects a small net-positive move after fees and applies an adaptive direction-aware trail; once a profit lock is active, JEPA/AI may not defer that protection. Exit values are selected together with each interval's grid and entry parameters from the rolling data, because exit-only results on weak or sparse samples are not promoted.
 
-The optimizer evaluates up to 100,000 randomized, deduplicated parameter combinations per sweep, balanced between long and short directions. Long and short candidate groups run concurrently, and each direction is independently validated on every walk-forward fold. Each interval records durable direction-run evidence, including candidate counts, even when a direction does not qualify for promotion.
+The optimizer evaluates up to 100,000 randomized, deduplicated parameter combinations per sweep, balanced between long and short directions. Long and short candidate groups run concurrently, then the selected long and short winners are replayed together as one account on each walk-forward OOS fold. That combined replay allows only one position, charges both sides' costs, closes a long before reversing short (or vice versa) at the next candle/open, and uses direction-matched JEPA/AI masks. Each interval records durable direction-run evidence, including candidate counts, even when a direction does not qualify for promotion.
 
 Optimization starts automatically with the app and repeats 15 minutes after the previous cycle completes. Open paper positions are never replaced by a newly optimized strategy.
 
-Paper charts and backtest/winning-strategy charts are separate, but an open backtest pane follows the currently promoted interval and reloads its markers after promotion. Backtest markers remain snapshot-based between promotions.
+Paper charts and backtest/winning-strategy charts are separate, but an open backtest pane follows the currently promoted interval and reloads combined long/short markers after promotion. Backtest markers remain snapshot-based between promotions and use the same one-position reversal model as the optimizer.
 
 ## JEPA and AI
 

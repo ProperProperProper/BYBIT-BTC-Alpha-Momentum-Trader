@@ -1483,21 +1483,33 @@ impl ChartState {
             self.backtest_markers_loaded = true;
             return;
         };
-        let Some(params) = (total_trades > 0)
-            .then(|| {
-                tr_strategy::load_promoted_params_for_direction(
-                    &data_root,
-                    tr_data::BYBIT_SYMBOL,
-                    chart_interval,
-                    active_strategy.params.direction,
-                )
-            })
-            .flatten()
-        else {
+        if total_trades == 0 {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
-        };
+        }
+        let long_params = tr_strategy::load_promoted_params_for_direction(
+            &data_root,
+            tr_data::BYBIT_SYMBOL,
+            chart_interval,
+            tr_strategy::TradeDirection::Long,
+        )
+        .unwrap_or_else(|| {
+            let mut params = active_strategy.params.clone();
+            params.direction = tr_strategy::TradeDirection::Long;
+            params
+        });
+        let short_params = tr_strategy::load_promoted_params_for_direction(
+            &data_root,
+            tr_data::BYBIT_SYMBOL,
+            chart_interval,
+            tr_strategy::TradeDirection::Short,
+        )
+        .unwrap_or_else(|| {
+            let mut params = active_strategy.params.clone();
+            params.direction = tr_strategy::TradeDirection::Short;
+            params
+        });
         let interval = chart_interval;
 
         let agg_bars = if self.tf == tr_core::Timeframe::M1 && interval > 1 {
@@ -1506,15 +1518,28 @@ impl ChartState {
             self.bars.to_vec()
         };
 
-        let res = tr_strategy::run_backtest(
+        let long_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&agg_bars, false);
+        let short_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&agg_bars, true);
+        let long_ai =
+            tr_strategy::trading_agents::causal_ai_mask(&data_root, tr_data::BYBIT_SYMBOL, &agg_bars, false, 3600);
+        let short_ai =
+            tr_strategy::trading_agents::causal_ai_mask(&data_root, tr_data::BYBIT_SYMBOL, &agg_bars, true, 3600);
+        let res = tr_strategy::run_combined_backtest_range_with_jepa_and_ai_masks(
             tr_data::BYBIT_SYMBOL,
             interval,
             &agg_bars,
-            &params,
+            &long_params,
+            &short_params,
             tr_strategy::DEFAULT_TESTING_BALANCE,
             0.95,
             2.0,
             0.0,
+            &long_jepa,
+            &short_jepa,
+            &long_ai,
+            &short_ai,
+            None,
+            None,
         );
 
         self.strategy_markers = tr_strategy::trades_to_markers(&res.trades);
