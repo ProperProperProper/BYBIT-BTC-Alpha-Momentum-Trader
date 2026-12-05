@@ -73,40 +73,6 @@ fn best_in_sample_candidate(
     best
 }
 
-/// Runs a display-only long/short preview when no causal AI direction exists
-/// yet. JEPA and real persisted candles are still applied, but the result is
-/// explicitly kept out of executable evidence and promotion until the AI gate
-/// supplies BUY/SELL history.
-fn provisional_preview_candidates(
-    symbol: &str,
-    bars_1m: &[Bar],
-    capital: f64,
-    candidates: &[StrategyParams],
-) -> Vec<BacktestResult> {
-    let mut results = Vec::new();
-    for &interval in STRATEGY_INTERVALS.iter() {
-        let candles = resolve_interval_bars(bars_1m, None, interval);
-        if candles.len() < 10 {
-            continue;
-        }
-        let long_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&candles, false);
-        let short_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&candles, true);
-        for params in candidates {
-            let mask =
-                if matches!(params.direction, crate::model::TradeDirection::Short) { &short_mask } else { &long_mask };
-            let result = run_backtest_with_jepa_mask(symbol, interval, &candles, params, capital, 0.95, 2.0, 0.0, mask);
-            if result.total_trades > 0 {
-                results.push(result);
-            }
-        }
-    }
-    results.sort_by(|a, b| {
-        b.total_return_pct.total_cmp(&a.total_return_pct).then_with(|| a.max_drawdown.total_cmp(&b.max_drawdown))
-    });
-    results.truncate(6);
-    results
-}
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct PersistedPaperState {
     #[serde(default = "default_state_version")]
@@ -786,49 +752,6 @@ impl PaperTradingBot {
                 crate::trading_agents::causal_ai_mask(&self.config_root, symbol, &eval_bars, false, 3600);
             let eval_short_ai_mask =
                 crate::trading_agents::causal_ai_mask(&self.config_root, symbol, &eval_bars, true, 3600);
-
-            // A fresh install has no historical AI decisions yet.  Treating that
-            // empty history as a completed zero-trade optimization is misleading:
-            // it creates evidence rows that look like tested strategies and can
-            // make the UI appear stuck.  Start the persisted agent refresh and
-            // leave this cycle pending until at least one causal, direction-matched
-            // decision exists in the 48-hour evaluation window.  The AI gate stays
-            // mandatory; this is a bootstrap barrier, not an AI bypass.
-            if !cfg!(test)
-                && !eval_long_ai_mask.iter().any(|allowed| *allowed)
-                && !eval_short_ai_mask.iter().any(|allowed| *allowed)
-            {
-                let context = eval_bars
-                    .iter()
-                    .rev()
-                    .take(16)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .map(|bar| {
-                        format!(
-                            "ts={} O={:.2} H={:.2} L={:.2} C={:.2} V={:.2}",
-                            bar.ts, bar.open, bar.high, bar.low, bar.close, bar.volume
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                let _ = crate::trading_agents::trigger_background_agent_if_stale(
-                    &self.config_root,
-                    symbol,
-                    format!("Active interval: {}m\nRecent completed BTCUSDT candles: {}", iv, context),
-                    900,
-                    jepa_opt.as_ref().is_some_and(|forecast| forecast.direction == "BEARISH"),
-                );
-                let preview = provisional_preview_candidates(symbol, bars, capital, &base_candidates);
-                let _ = crate::storage::save_pending_strategy_preview(&self.config_root, symbol, &preview);
-                self.top_six_candidates = preview;
-                self.status_message = format!(
-                    "AI history pending for {}: long/short provisional PnL preview stored; promotion waits for a causal BUY/SELL decision",
-                    symbol
-                );
-                bail!("AI decision history pending for {}; provisional long/short preview stored", symbol);
-            }
 
             // Recompute the longest-interval JEPA forecast so regime bias reflects its structure cleanly.
             let interval_candidates;
@@ -1837,7 +1760,6 @@ impl PaperTradingBot {
             // active across the full 24x7 paper-trading loop; equity-market session clocks
             // must never alter crypto strategy cadence.
             let strat_interval = raw_interval;
-            let strat_iv_label = format_interval_label(strat_interval);
             let active_short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
             let long_params = crate::storage::load_promoted_params_for_direction(
                 &self.config_root,
@@ -2069,82 +1991,21 @@ impl PaperTradingBot {
                     continue;
                 }
 
-                let has_long_signal = latest_long_signal.is_some_and(|sig| sig.long_signal);
-                let has_short_signal = latest_short_signal.is_some_and(|sig| sig.long_signal);
-                // Refresh AI independently of candidate filtering. If the
-                // cached stance is missing, stale, or points the wrong way,
-                // filtering first would make this call unreachable and could
-                // permanently deadlock entries and reversals.
-                if has_long_signal || has_short_signal {
-                    let jepa = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
-                    let requested_short = if has_short_signal && !has_long_signal {
-                        true
-                    } else if has_long_signal && !has_short_signal {
-                        false
-                    } else {
-                        active_short
-                    };
-                    let _ = crate::trading_agents::trigger_background_agent_if_stale(
-                        &self.config_root,
-                        &sym,
-                        format!(
-                            "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signals: LONG={} SHORT={} | JEPA: {} | LastPx: {:.2}",
-                            sym,
-                            strat_iv_label,
-                            has_long_signal,
-                            has_short_signal,
-                            jepa.as_ref().map(|forecast| forecast.direction).unwrap_or("NEUTRAL"),
-                            current_price
-                        ),
-                        900,
-                        requested_short,
-                    );
-                }
-                let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
-                let ai_prefers_short = cached_agent
-                    .as_ref()
-                    .is_some_and(|(stance, _, _)| matches!(stance, crate::trading_agents::AgentStance::Sell));
-                // Evaluate both directions on every completed candle.  If both
-                // fire, the persisted direction-matched AI stance decides; the
-                // promoted active direction is only the deterministic tie-break.
-                let ordered_candidates = if ai_prefers_short || active_short {
+                // Evaluate both directions on every completed candle. If both
+                // fire, the promoted active direction is the deterministic
+                // tie-break; no AI stance is consulted.
+                let ordered_candidates = if active_short {
                     [(&short_params, latest_short_signal), (&long_params, latest_long_signal)]
                 } else {
                     [(&long_params, latest_long_signal), (&short_params, latest_short_signal)]
                 };
                 let (entry_params, entry_signal) = ordered_candidates
                     .into_iter()
-                    .find(|(params, signal)| {
-                        signal.is_some_and(|sig| {
-                            sig.long_signal
-                                && cached_agent.as_ref().is_some_and(|(stance, _, _)| {
-                                    crate::trading_agents::stance_allows_direction(
-                                        *stance,
-                                        matches!(params.direction, crate::model::TradeDirection::Short),
-                                    )
-                                })
-                        })
-                    })
+                    .find(|(_, signal)| signal.is_some_and(|sig| sig.long_signal))
                     .unwrap_or((&long_params, None));
                 let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);
                 let already_traded_bar = bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&bar_time);
                 let short = matches!(entry_params.direction, crate::model::TradeDirection::Short);
-                let ai_allows_entry = cached_agent
-                    .as_ref()
-                    .map(|(stance, _, _)| crate::trading_agents::stance_allows_direction(*stance, short))
-                    // The AI gate is mandatory. A missing or stale decision must
-                    // block the entry until the background agent has produced a
-                    // fresh persisted stance.
-                    .unwrap_or(false);
-                let ai_stance_str = cached_agent
-                    .as_ref()
-                    .map(|(stance, _, _)| match stance {
-                        crate::trading_agents::AgentStance::Buy => "BUY",
-                        crate::trading_agents::AgentStance::Hold => "HOLD",
-                        crate::trading_agents::AgentStance::Sell => "SELL",
-                    })
-                    .unwrap_or("N/A");
-
                 if !self.has_any_open_position()
                     && !already_traded_bar
                     && let Some(sig) = entry_signal
@@ -2160,49 +2021,9 @@ impl PaperTradingBot {
                         );
                         continue;
                     }
-                    // Signal-only JEPA & AI triggering: only evaluate when a BUY signal actually occurs.
-                    // Entry decisions must use only completed candles. The active
-                    // candle is reserved for quotes/fills and cannot influence JEPA.
-                    let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
-                    let jepa_allows_entry = jepa_forecast.as_ref().is_some_and(|j| {
-                        (short && j.direction == "BEARISH" || !short && j.direction == "BULLISH")
-                            && j.confidence >= 0.50
-                    });
-                    let jepa_dir_str = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
-                    let bg_ctx = format!(
-                        "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: {} ({:?}) | JEPA: {} | LastPx: {:.2}",
-                        sym,
-                        strat_iv_label,
-                        if short { "SHORT" } else { "LONG" },
-                        sig.entry_mode,
-                        jepa_dir_str,
-                        current_price
-                    );
-                    let _ = crate::trading_agents::trigger_background_agent_if_stale(
-                        &self.config_root,
-                        &sym,
-                        bg_ctx,
-                        900,
-                        short,
-                    );
-                    if !ai_allows_entry {
-                        tracing::info!(
-                            "Paper entry skipped for {} @ ${:.2}: no fresh direction-matched AI decision (stance={})",
-                            sym,
-                            current_price,
-                            ai_stance_str
-                        );
-                        continue;
-                    }
-                    if !jepa_allows_entry {
-                        tracing::info!(
-                            "Paper entry skipped for {} @ ${:.2}: JEPA={} blocked entry",
-                            sym,
-                            current_price,
-                            jepa_dir_str
-                        );
-                        continue;
-                    }
+                    // Direction comes only from the unified long/short signal.
+                    // JEPA and AI telemetry remain persisted for research, but
+                    // cannot turn a valid signal into HOLD or directional advice.
                     let entry_price = if sym == tr_data::BYBIT_SYMBOL {
                         let Some((bid, ask)) = self.bybit.best_bid_ask().await else {
                             self.status_message = "ENTRY BLOCKED: Bybit BBO is stale or unavailable".to_string();
@@ -2272,13 +2093,7 @@ impl PaperTradingBot {
                                 qty,
                                 pnl_aud: None,
                                 return_pct: None,
-                                reason: format!(
-                                    "{}{} [JEPA:{} | AI:{}]",
-                                    if short { "SHORT_" } else { "" },
-                                    sig.entry_mode,
-                                    jepa_dir_str,
-                                    ai_stance_str
-                                ),
+                                reason: format!("{}{}", if short { "SHORT_" } else { "" }, sig.entry_mode),
                             };
                             self.record_alert(alert.clone());
 

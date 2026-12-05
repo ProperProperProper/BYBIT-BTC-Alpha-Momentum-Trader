@@ -368,43 +368,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             });
         });
 
-        if let Some(res) = &state.agent_report {
-            ui.add_space(dp(4.0));
-            ui.group(|ui| {
-                match res {
-                    Ok(r) => {
-                        ui.label(RichText::new(format!("🤖 AI AGENTS ({})", r.ticker)).font(mono(10.5)).strong().color(amber()));
-                        ui.label(RichText::new(format!("Decision: {}", r.decision)).font(mono(10.5)).color(up()));
-                        ui.collapsing("Details (Technical / Bull / Bear / Risk)", |ui| {
-                            ui.label(RichText::new(format!("Technical: {}", r.technical)).font(mono(9.5)).color(text()));
-                            ui.label(RichText::new(format!("Bull: {}", r.bull_case)).font(mono(9.5)).color(up()));
-                            ui.label(RichText::new(format!("Bear: {}", r.bear_case)).font(mono(9.5)).color(down()));
-                            ui.label(RichText::new(format!("Risk: {}", r.risk_review)).font(mono(9.5)).color(amber()));
-                        });
-                    }
-                    Err(err) => {
-                        ui.label(RichText::new(format!("🤖 AI AGENTS ERROR: {err}")).font(mono(10.0)).color(down()));
-                    }
-                }
-            });
-        } else if let Some((stance, decision, ts)) =
-            tr_strategy::trading_agents::latest_agent_decision(&crate::worker::data_dir(), &state.symbol, 3600)
-        {
-            ui.add_space(dp(4.0));
-            ui.group(|ui| {
-                let col = match stance {
-                    tr_strategy::trading_agents::AgentStance::Buy => up(),
-                    tr_strategy::trading_agents::AgentStance::Sell => down(),
-                    tr_strategy::trading_agents::AgentStance::Hold => amber(),
-                };
-                let age_min = ((chrono::Utc::now().timestamp() - ts).max(0)) / 60;
-                ui.label(
-                    RichText::new(format!("🤖 AI AGENTS CACHED ({} · {}m ago): {}", state.symbol, age_min, decision))
-                        .font(mono(10.0))
-                        .color(col),
-                );
-            });
-        }
+        // AI/JEPA telemetry is persisted for research, but directional prose is
+        // intentionally not rendered as trading advice in the unified strategy UI.
 
         ui.add_space(dp(4.0));
         ui.group(|ui| {
