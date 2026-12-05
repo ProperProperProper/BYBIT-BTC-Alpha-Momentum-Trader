@@ -1536,11 +1536,18 @@ impl ChartState {
             let x = rect.left() + v.x_center(i) as f32;
             let off = 6.0 + full_r;
 
-            let (y, col, letter) = if m.is_buy {
-                (rect.top() + s.y_of(bar.low) as f32 + off, theme::up(), "B")
+            let is_exit = m.pnl_pct.is_some();
+            let marker_col = if is_exit {
+                if m.pnl_pct.unwrap_or(0.0) >= 0.0 { theme::up() } else { theme::down() }
+            } else if m.is_buy {
+                theme::up()
             } else {
-                let exit_col = if m.pnl_pct.unwrap_or(0.0) >= 0.0 { theme::amber() } else { theme::down() };
-                (rect.top() + s.y_of(bar.high) as f32 - off, exit_col, "S")
+                theme::down()
+            };
+            let (y, col, letter) = if m.is_buy {
+                (rect.top() + s.y_of(bar.low) as f32 + off, marker_col, "B")
+            } else {
+                (rect.top() + s.y_of(bar.high) as f32 - off, marker_col, "S")
             };
 
             let c = Pos2::new(x, y);
@@ -1548,8 +1555,10 @@ impl ChartState {
             p.circle_stroke(c, full_r, Stroke::new(1.0, Color32::WHITE));
             p.text(c, Align2::CENTER_CENTER, letter, mono(full_r * 1.3), Color32::WHITE);
 
-            // Directly show entry price for Buy, and exit price + PnL % for Sell on the backtest chart
-            if m.is_buy {
+            // Entries show price only; exits show realized PnL.  This must use
+            // pnl_pct presence rather than buy/sell side because short entries
+            // are sells and short exits are buys.
+            if !is_exit {
                 let text_label = format!("${:.2}", m.price);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y + full_r + 3.0 + galley.size().y * 0.5);
@@ -1557,7 +1566,7 @@ impl ChartState {
                 p.rect_filled(badge_rect, 3.0, theme::up());
                 p.galley(badge_rect.center() - galley.size() * 0.5, galley, Color32::WHITE);
             } else {
-                let pnl = m.pnl_pct.unwrap_or(0.0);
+                let pnl = m.pnl_pct.expect("exit markers carry realized PnL");
                 let pnl_col = if pnl >= 0.0 { theme::up() } else { theme::down() };
                 let text_label = format!("${:.2} {:+.1}%", m.price, pnl);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
