@@ -2011,6 +2011,37 @@ impl PaperTradingBot {
                     continue;
                 }
 
+                let has_long_signal = latest_long_signal.is_some_and(|sig| sig.long_signal);
+                let has_short_signal = latest_short_signal.is_some_and(|sig| sig.long_signal);
+                // Refresh AI independently of candidate filtering. If the
+                // cached stance is missing, stale, or points the wrong way,
+                // filtering first would make this call unreachable and could
+                // permanently deadlock entries and reversals.
+                if has_long_signal || has_short_signal {
+                    let jepa = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
+                    let requested_short = if has_short_signal && !has_long_signal {
+                        true
+                    } else if has_long_signal && !has_short_signal {
+                        false
+                    } else {
+                        active_short
+                    };
+                    let _ = crate::trading_agents::trigger_background_agent_if_stale(
+                        &self.config_root,
+                        &sym,
+                        format!(
+                            "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signals: LONG={} SHORT={} | JEPA: {} | LastPx: {:.2}",
+                            sym,
+                            strat_iv_label,
+                            has_long_signal,
+                            has_short_signal,
+                            jepa.as_ref().map(|forecast| forecast.direction).unwrap_or("NEUTRAL"),
+                            current_price
+                        ),
+                        900,
+                        requested_short,
+                    );
+                }
                 let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
                 let ai_prefers_short = cached_agent
                     .as_ref()
