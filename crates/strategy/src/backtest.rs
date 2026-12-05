@@ -180,12 +180,16 @@ pub fn run_backtest_range_with_jepa_mask(
         if position_qty > 0.0 {
             let mut exit_reason = None;
 
-            // Check intrabar risk exits (using high/low of bar)
+            // Check the adverse side first when a candle touches both risk
+            // levels: long stops are hit on the low before a high target;
+            // short stops are hit on the high before a low target.
             if let Some(tracker) = risk_tracker.as_mut() {
-                if let Some(r) = tracker.evaluate_intrabar_exit(sig.high) {
-                    exit_reason = Some(r);
-                } else if let Some(r) = tracker.evaluate_intrabar_exit(sig.low) {
-                    exit_reason = Some(r);
+                let intrabar_path = if is_short { [sig.high, sig.low] } else { [sig.low, sig.high] };
+                for price in intrabar_path {
+                    if let Some(r) = tracker.evaluate_intrabar_exit(price) {
+                        exit_reason = Some(r);
+                        break;
+                    }
                 }
             }
 
@@ -253,9 +257,9 @@ pub fn run_backtest_range_with_jepa_mask(
 
         // 2. If flat and an entry signal + causal JEPA confirms on this candle, buy on candle close
         if position_qty == 0.0 && !exit_occurred && sig.long_signal && jepa_allowed {
-            // Match paper execution: long entries use the ask and short
-            // entries use the sell-side ask quote.
-            let fill_p = sig.close * (1.0 + slip);
+            // Match the paper maker-side quote: long buys use the bid and
+            // short sells use the ask.
+            let fill_p = if is_short { sig.close * (1.0 + slip) } else { sig.close * (1.0 - slip) };
             let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::TAKER_FEE_RATE };
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);
