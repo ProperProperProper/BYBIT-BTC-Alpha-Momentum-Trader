@@ -141,6 +141,50 @@ pub fn load_promoted_params(root: &Path, _symbol: &str, interval: usize) -> Opti
     None
 }
 
+/// Loads the newest promotion-qualified strategy for one exact direction and
+/// interval. Long and short winners are intentionally independent so paper
+/// execution can evaluate both sides before choosing or reversing exposure.
+pub fn load_promoted_params_for_direction(
+    root: &Path,
+    symbol: &str,
+    interval: usize,
+    direction: crate::model::TradeDirection,
+) -> Option<StrategyParams> {
+    let conn = open_param_db(root).ok()?;
+    // Research still uses the full rolling 48-hour window, but paper execution
+    // must follow a fresh regime winner. Never activate a promotion older than
+    // 24 hours, even if it remains in the persistent research history.
+    const ACTIVE_WINNER_MAX_AGE_SECONDS: i64 = 24 * 60 * 60;
+    let cutoff = chrono::Utc::now().timestamp() - ACTIVE_WINNER_MAX_AGE_SECONDS;
+    let mut stmt = conn
+        .prepare(
+            "SELECT params_json, result_json FROM winning_strategies
+             WHERE symbol = ?1 AND direction = ?2 AND created_at >= ?3
+             ORDER BY created_at DESC, rank ASC",
+        )
+        .ok()?;
+    let wanted_direction = format!("{direction:?}");
+    let requested_interval = crate::optimizer::normalize_strategy_interval(interval);
+    let rows = stmt
+        .query_map(params![symbol, wanted_direction, cutoff], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()?;
+    for row in rows.flatten() {
+        let (params_json, result_json) = row;
+        let Ok(result) = serde_json::from_str::<BacktestResult>(&result_json) else { continue };
+        if !crate::optimizer::is_promotion_eligible(&result)
+            || crate::optimizer::normalize_strategy_interval(result.interval) != requested_interval
+        {
+            continue;
+        }
+        if let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json) {
+            return Some(params);
+        }
+    }
+    None
+}
+
 /// Loads the best currently persisted, promotion-qualified BTCUSDT result.
 /// The JSON summary is only a cache; SQLite is authoritative and survives a
 /// research-cycle reset of `backtest_stats.json`.

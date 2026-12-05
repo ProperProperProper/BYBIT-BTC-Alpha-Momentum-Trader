@@ -1698,13 +1698,37 @@ impl PaperTradingBot {
             // must never alter crypto strategy cadence.
             let strat_interval = raw_interval;
             let strat_iv_label = format_interval_label(strat_interval);
+            let active_short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
+            let long_params = crate::storage::load_promoted_params_for_direction(
+                &self.config_root,
+                &sym,
+                strat_interval,
+                crate::model::TradeDirection::Long,
+            )
+            .unwrap_or_else(|| {
+                let mut p = strat_params.clone();
+                p.direction = crate::model::TradeDirection::Long;
+                p
+            });
+            let short_params = crate::storage::load_promoted_params_for_direction(
+                &self.config_root,
+                &sym,
+                strat_interval,
+                crate::model::TradeDirection::Short,
+            )
+            .unwrap_or_else(|| {
+                let mut p = strat_params.clone();
+                p.direction = crate::model::TradeDirection::Short;
+                p
+            });
 
             // Live signals must have enough persisted 1m history for the
             // selected aggregate interval and grid lookback. A fresh process
             // otherwise sees only the REST tail and silently cannot produce
             // signals for the selected interval.
-            let required_1m_bars =
-                strat_interval.saturating_mul(strat_params.grid_lookback.max(2).saturating_add(2)).max(1_000);
+            let required_1m_bars = strat_interval
+                .saturating_mul(long_params.grid_lookback.max(short_params.grid_lookback).max(2).saturating_add(2))
+                .max(1_000);
             // Bybit caps each kline response at 1,000 rows. The client
             // batches this request when the selected strategy needs more.
             let bars_1m = self.fetch_1m_qfex(&sym, required_1m_bars.min(10_000)).await;
@@ -1733,8 +1757,14 @@ impl PaperTradingBot {
                 let _ = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
                 self.last_jepa_bar_ts.insert(sym.clone(), last_closed.ts);
             }
-            let signals = evaluate_signals(signal_bars, &strat_params);
-            let latest_signal = signals.last();
+            // Both directions are evaluated on the same completed candles. The
+            // active promoted direction is preferred when both fire, but an
+            // otherwise-flat account can enter the opposite direction too.
+            let long_signals = evaluate_signals(signal_bars, &long_params);
+            let short_signals = evaluate_signals(signal_bars, &short_params);
+            let latest_long_signal = long_signals.last();
+            let latest_short_signal = short_signals.last();
+            let latest_signal = if active_short { latest_short_signal } else { latest_long_signal };
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
@@ -1752,7 +1782,6 @@ impl PaperTradingBot {
                 };
                 let mut risk_tracker = RiskTracker::new(sym.clone(), pos.entry_price, pos.qty, position_params.clone());
                 let short = matches!(position_params.direction, crate::model::TradeDirection::Short);
-                let strategy_short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
                 risk_tracker.peak_price =
                     if short { pos.peak_price.min(current_price) } else { pos.peak_price.max(current_price) };
                 pos.peak_price = risk_tracker.peak_price;
@@ -1777,12 +1806,11 @@ impl PaperTradingBot {
                 // paper tick can then enter the new direction without
                 // allowing a long/short overlap.
                 if exit_reason.is_none()
-                    && short != strategy_short
-                    && let Some(sig) = latest_signal
+                    && let Some(sig) = if short { latest_long_signal } else { latest_short_signal }
                     && sig.long_signal
                 {
                     exit_reason =
-                        Some(if strategy_short { "DIRECTION_REVERSAL_TO_SHORT" } else { "DIRECTION_REVERSAL_TO_LONG" });
+                        Some(if short { "DIRECTION_REVERSAL_TO_LONG" } else { "DIRECTION_REVERSAL_TO_SHORT" });
                 }
 
                 // Check candle open cross downward
@@ -1952,10 +1980,35 @@ impl PaperTradingBot {
                     continue;
                 }
 
-                let bar_time = latest_signal.map(|s| s.bar_time).unwrap_or(0);
-                let already_traded_bar = bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&bar_time);
                 let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
-                let short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
+                let ai_prefers_short = cached_agent
+                    .as_ref()
+                    .is_some_and(|(stance, _, _)| matches!(stance, crate::trading_agents::AgentStance::Sell));
+                // Evaluate both directions on every completed candle.  If both
+                // fire, the persisted direction-matched AI stance decides; the
+                // promoted active direction is only the deterministic tie-break.
+                let ordered_candidates = if ai_prefers_short || active_short {
+                    [(&short_params, latest_short_signal), (&long_params, latest_long_signal)]
+                } else {
+                    [(&long_params, latest_long_signal), (&short_params, latest_short_signal)]
+                };
+                let (entry_params, entry_signal) = ordered_candidates
+                    .into_iter()
+                    .find(|(params, signal)| {
+                        signal.is_some_and(|sig| {
+                            sig.long_signal
+                                && cached_agent.as_ref().is_some_and(|(stance, _, _)| {
+                                    crate::trading_agents::stance_allows_direction(
+                                        *stance,
+                                        matches!(params.direction, crate::model::TradeDirection::Short),
+                                    )
+                                })
+                        })
+                    })
+                    .unwrap_or((&long_params, None));
+                let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);
+                let already_traded_bar = bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&bar_time);
+                let short = matches!(entry_params.direction, crate::model::TradeDirection::Short);
                 let ai_allows_entry = cached_agent
                     .as_ref()
                     .map(|(stance, _, _)| crate::trading_agents::stance_allows_direction(*stance, short))
@@ -1974,7 +2027,7 @@ impl PaperTradingBot {
 
                 if !self.has_any_open_position()
                     && !already_traded_bar
-                    && let Some(sig) = latest_signal
+                    && let Some(sig) = entry_signal
                     && sig.long_signal
                 {
                     const MIN_ORDER_CASH_USD: f64 = 5.0;
@@ -2078,7 +2131,7 @@ impl PaperTradingBot {
                                 strategy_snapshot: Some(TradeStrategySnapshot {
                                     symbol: sym.clone(),
                                     interval: strat_interval,
-                                    params: strat_params.clone(),
+                                    params: entry_params.clone(),
                                     entry_grid: sig.grid.clone(),
                                     exit_grid: None,
                                 }),

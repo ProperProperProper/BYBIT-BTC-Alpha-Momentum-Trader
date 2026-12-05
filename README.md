@@ -53,7 +53,7 @@ Important stores:
 
 ## Backtesting and optimization
 
-The DRBT-Grid engine evaluates causal completed candles with direction-specific long/short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, JEPA causal masks, and walk-forward validation over the trailing 48 hours (2,880 persisted 1m candles). A paper winner must have 80–100% win rate, positive PnL, and strictly less than 15% maximum drawdown; among eligible results, higher PnL wins and lower drawdown breaks ties.
+The DRBT-Grid engine evaluates causal completed candles with direction-specific long/short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, JEPA causal masks, and walk-forward validation over the trailing 48 hours (2,880 persisted 1m candles). A paper winner must have 80–100% win rate, positive PnL, and strictly less than 15% maximum drawdown; among eligible results, higher PnL wins and lower drawdown breaks ties. Paper execution activates only a direction-specific winner created within the latest 24 hours, so an old winner cannot survive a regime change while research history remains auditable.
 
 Risk exits use the same shared `RiskTracker` in backtesting and paper execution. In addition to the selected per-interval stop, target, and trailing parameters, it protects a small net-positive move after fees and applies an adaptive direction-aware trail; once a profit lock is active, JEPA/AI may not defer that protection. Exit values are selected together with each interval's grid and entry parameters from the rolling data, because exit-only results on weak or sparse samples are not promoted.
 
