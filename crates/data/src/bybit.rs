@@ -142,8 +142,9 @@ impl BybitClient {
     }
 
     pub async fn best_bid_ask(&self) -> Option<(f64, f64)> {
-        let (_, bid, ask) = (*self.latest_bbo.read().await)?;
-        (bid > 0.0 && ask >= bid).then_some((bid, ask))
+        let (ts, bid, ask) = (*self.latest_bbo.read().await)?;
+        let age = chrono::Utc::now().timestamp_millis() - ts;
+        ((0..=5_000).contains(&age) && bid > 0.0 && ask >= bid).then_some((bid, ask))
     }
 
     /// Authenticated account read. Credentials are also used by the explicit
@@ -290,11 +291,11 @@ impl BybitClient {
         .map(|_| ())
     }
 
-    async fn wait_for_live_order_fill(&self, order_id: &str, qty: f64) -> Result<()> {
+    async fn wait_for_live_order_fill(&self, order_id: &str, qty: f64) -> Result<bool> {
         for _ in 0..10 {
             if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await? {
                 if status == "Filled" && filled_qty + 1e-9 >= qty {
-                    return Ok(());
+                    return Ok(true);
                 }
                 if matches!(status.as_str(), "Cancelled" | "Rejected" | "Deactivated") {
                     bail!("Bybit mirror order {order_id} ended with status {status}");
@@ -307,9 +308,9 @@ impl BybitClient {
             && status == "Filled"
             && filled_qty + 1e-9 >= qty
         {
-            return Ok(());
+            return Ok(true);
         }
-        bail!("Bybit mirror order {order_id} did not fill within the bounded wait window")
+        Ok(false)
     }
 
     async fn enforce_isolated_9x(&self) -> Result<()> {
@@ -361,32 +362,58 @@ impl BybitClient {
             bail!("invalid BTCUSDT mirror quantity");
         }
         self.enforce_isolated_9x().await?;
-        let mut body = serde_json::json!({
-            "category": BYBIT_CATEGORY,
-            "symbol": BYBIT_SYMBOL,
-            "side": if is_buy { "Buy" } else { "Sell" },
-            "orderType": if emergency { "Market" } else { "Limit" },
-            "qty": format!("{qty:.3}"),
-            "reduceOnly": reduce_only,
-            "positionIdx": 0,
-            "orderLinkId": order_link_id
-        });
         if emergency {
-            body["timeInForce"] = Value::String("IOC".into());
-        } else {
-            if !price.is_finite() || price <= 0.0 {
-                bail!("invalid BTCUSDT mirror price");
+            let body = serde_json::json!({
+                "category": BYBIT_CATEGORY,
+                "symbol": BYBIT_SYMBOL,
+                "side": if is_buy { "Buy" } else { "Sell" },
+                "orderType": "Market",
+                "qty": format!("{qty:.3}"),
+                "reduceOnly": reduce_only,
+                "positionIdx": 0,
+                "orderLinkId": order_link_id
+            });
+            let response = self.authenticated_post("/v5/order/create", body).await?;
+            let order_id = response["result"]["orderId"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Bybit accepted mirror request without an order ID"))?;
+            if !self.wait_for_live_order_fill(order_id, qty).await? {
+                bail!("Bybit market mirror order {order_id} did not fill within the bounded wait window");
             }
-            body["price"] = Value::String(format!("{price:.1}"));
-            body["timeInForce"] = Value::String("PostOnly".into());
+            return Ok(response);
         }
-        let response = self.authenticated_post("/v5/order/create", body).await?;
-        let order_id = response["result"]["orderId"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("Bybit accepted mirror request without an order ID"))?;
-        self.wait_for_live_order_fill(order_id, qty).await?;
-        Ok(response)
+        if !price.is_finite() || price <= 0.0 {
+            bail!("invalid BTCUSDT mirror price");
+        }
+        for attempt in 0..4 {
+            let (bid, ask) = self
+                .best_bid_ask()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("Bybit BBO is stale or unavailable for maker order"))?;
+            let maker_price = if is_buy { bid } else { ask };
+            let body = serde_json::json!({
+                "category": BYBIT_CATEGORY,
+                "symbol": BYBIT_SYMBOL,
+                "side": if is_buy { "Buy" } else { "Sell" },
+                "orderType": "Limit",
+                "qty": format!("{qty:.3}"),
+                "price": format!("{maker_price:.1}"),
+                "timeInForce": "PostOnly",
+                "reduceOnly": reduce_only,
+                "positionIdx": 0,
+                "orderLinkId": format!("{order_link_id}-{attempt}")
+            });
+            let response = self.authenticated_post("/v5/order/create", body).await?;
+            let order_id = response["result"]["orderId"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Bybit accepted mirror request without an order ID"))?;
+            if self.wait_for_live_order_fill(order_id, qty).await? {
+                return Ok(response);
+            }
+        }
+        bail!("Bybit Post-Only mirror order was not filled after bounded BBO repricing")
     }
 
     /// Fetches Bybit v5 linear 1m klines. The API returns newest first; this returns ascending bars.
