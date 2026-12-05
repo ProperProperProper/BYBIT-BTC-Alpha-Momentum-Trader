@@ -183,14 +183,16 @@ pub fn run_backtest_range_with_jepa_mask(
             }
 
             // Note: Positions are NOT closed at end of session (ride overnight/swing trades).
-            // Check strategy close signal (open crossing grid down)
-            if exit_reason.is_none() && sig.close_signal {
-                exit_reason = Some("OPEN_CROSSED_GRID_DOWN");
+            // Longs exit on the configured downward grid trigger; shorts exit on the
+            // opposite-direction upward trigger. Using close_signal for both directions
+            // would make a short close on its own entry condition.
+            if exit_reason.is_none() && if is_short { sig.reverse_signal } else { sig.close_signal } {
+                exit_reason = Some(if is_short { "LONG_SIGNAL_REVERSAL" } else { "OPEN_CROSSED_GRID_DOWN" });
             }
 
             if let Some(reason) = exit_reason {
                 // Sell on candle close when there is an exit trigger
-                let exit_p = sig.close * (1.0 - slip);
+                let exit_p = if is_short { sig.close * (1.0 + slip) } else { sig.close * (1.0 - slip) };
                 let entry_notional = entry_price * position_qty;
                 let exit_notional = exit_p * position_qty;
                 let entry_comm = if commission > 0.0 {
@@ -281,7 +283,7 @@ pub fn run_backtest_range_with_jepa_mask(
     if position_qty > 0.0
         && let Some(last_sig) = last_in_window_sig
     {
-        let exit_p = last_sig.close * (1.0 - slip);
+        let exit_p = if is_short { last_sig.close * (1.0 + slip) } else { last_sig.close * (1.0 - slip) };
         let entry_notional = entry_price * position_qty;
         let exit_notional = exit_p * position_qty;
         let entry_comm =
