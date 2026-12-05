@@ -29,6 +29,8 @@ struct OptimizationRuntime {
     completed: AtomicU64,
     /// Unix timestamp of the last completed cycle, shared with the worker clone.
     completed_at_ts: AtomicU64,
+    /// Unix timestamp of the last attempted cycle, including a pending AI bootstrap.
+    attempted_at_ts: AtomicU64,
 }
 
 fn best_in_sample_candidate(
@@ -1473,37 +1475,42 @@ impl PaperTradingBot {
             }
             let prev_interval = self.active_interval;
             let prev_params = self.active_params.clone();
-            if let Ok((params, res)) = self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 100_000 })
-                && res.total_trades > 0
-            {
-                let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &res);
-                let _ = crate::storage::save_winning_strategy(&self.config_root, sym, &res, 0, "interval_winner");
-                // Update params/interval for symbols already in the list ONLY if they have no open position.
-                let norm_sym = tr_data::to_qfex_symbol(sym);
-                if existing_active.contains(&norm_sym)
-                    && !self.has_open_position(&norm_sym)
-                    && res.total_return_pct > 0.0
-                {
-                    let cfg = SymbolPaperConfig {
-                        symbol: norm_sym.clone(),
-                        interval: res.interval,
-                        mode: "PAPER".to_string(),
-                        params: params.clone(),
-                        run_id: format!(
-                            "{}-SWEEP-{}",
-                            norm_sym.replace('.', "-"),
-                            chrono::Utc::now().format("%Y%m%d-%H%M%S")
-                        ),
-                        updated_at: chrono::Utc::now().to_rfc3339(),
-                    };
-                    let _ = save_symbol_strategy(&self.config_root, &cfg);
-                    if norm_sym == tr_data::to_qfex_symbol(&self.active_symbol) {
-                        self.active_interval = res.interval;
-                        self.active_params = params.clone();
+            match self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 100_000 }) {
+                Ok((params, res)) if res.total_trades > 0 => {
+                    let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &res);
+                    let _ = crate::storage::save_winning_strategy(&self.config_root, sym, &res, 0, "interval_winner");
+                    // Update params/interval for symbols already in the list ONLY if they have no open position.
+                    let norm_sym = tr_data::to_qfex_symbol(sym);
+                    if existing_active.contains(&norm_sym)
+                        && !self.has_open_position(&norm_sym)
+                        && res.total_return_pct > 0.0
+                    {
+                        let cfg = SymbolPaperConfig {
+                            symbol: norm_sym.clone(),
+                            interval: res.interval,
+                            mode: "PAPER".to_string(),
+                            params: params.clone(),
+                            run_id: format!(
+                                "{}-SWEEP-{}",
+                                norm_sym.replace('.', "-"),
+                                chrono::Utc::now().format("%Y%m%d-%H%M%S")
+                            ),
+                            updated_at: chrono::Utc::now().to_rfc3339(),
+                        };
+                        let _ = save_symbol_strategy(&self.config_root, &cfg);
+                        if norm_sym == tr_data::to_qfex_symbol(&self.active_symbol) {
+                            self.active_interval = res.interval;
+                            self.active_params = params.clone();
+                        }
                     }
+                    best_by_sym.insert(norm_sym, (params, res.clone()));
+                    results.push(res);
                 }
-                best_by_sym.insert(norm_sym, (params, res.clone()));
-                results.push(res);
+                Ok(_) => {}
+                Err(error) => {
+                    self.backtest_cycle_status = format!("Pending: {error}");
+                    bail!("BTCUSDT research cycle pending: {error}");
+                }
             }
             if sym != &tr_data::to_qfex_symbol(&self.active_symbol) && !self.has_open_position(sym) {
                 self.active_interval = prev_interval;
@@ -1648,11 +1655,13 @@ impl PaperTradingBot {
     pub fn start_backtest_scheduler(&mut self, force: bool) {
         let now_ts = chrono::Utc::now().timestamp();
         let shared_completed_at = self.optimization_runtime.completed_at_ts.load(Ordering::Acquire);
+        let shared_attempted_at = self.optimization_runtime.attempted_at_ts.load(Ordering::Acquire);
         let last_completed_ts = self.last_backtest_completed_ts.unwrap_or_default().max(shared_completed_at as i64);
+        let last_attempted_ts = shared_attempted_at.max(last_completed_ts as u64) as i64;
         let due = force
             || self.pending_full_universe_test
             || (self.last_backtest_completed_ts.is_none() && shared_completed_at == 0)
-            || now_ts - last_completed_ts >= 900
+            || now_ts - last_attempted_ts >= 900
             || self.last_session_open.is_some_and(|open| !open);
         if !due
             || self
@@ -1675,6 +1684,7 @@ impl PaperTradingBot {
             research_bot.pending_full_universe_test = true;
         }
         let runtime = Arc::clone(&self.optimization_runtime);
+        runtime.attempted_at_ts.store(now_ts as u64, Ordering::Release);
         self.pending_full_universe_test = false;
         let _ = std::thread::Builder::new().name("bybit-btc-research".into()).spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -1685,12 +1695,18 @@ impl PaperTradingBot {
                     return;
                 }
             };
-            if let Err(e) = rt.block_on(research_bot.run_backtest_scheduler(force)) {
-                tracing::warn!("BTC background research cycle failed: {e:#}");
+            let cycle_succeeded = match rt.block_on(research_bot.run_backtest_scheduler(force)) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!("BTC background research cycle failed: {e:#}");
+                    false
+                }
+            };
+            if cycle_succeeded {
+                runtime.completed_at_ts.store(chrono::Utc::now().timestamp() as u64, Ordering::Release);
+                runtime.completed.fetch_add(1, Ordering::AcqRel);
             }
-            runtime.completed_at_ts.store(chrono::Utc::now().timestamp() as u64, Ordering::Release);
             runtime.inflight.store(false, Ordering::Release);
-            runtime.completed.fetch_add(1, Ordering::AcqRel);
         });
     }
 
