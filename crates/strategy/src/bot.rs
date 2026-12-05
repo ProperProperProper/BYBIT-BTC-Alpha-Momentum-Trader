@@ -1720,7 +1720,7 @@ impl PaperTradingBot {
                         if short {
                             *stance == crate::trading_agents::AgentStance::Sell
                         } else {
-                            *stance != crate::trading_agents::AgentStance::Sell
+                            *stance == crate::trading_agents::AgentStance::Buy
                         }
                     })
                     .unwrap_or(true);
@@ -1750,7 +1750,9 @@ impl PaperTradingBot {
                         continue;
                     }
                     // Signal-only JEPA & AI triggering: only evaluate when a BUY signal actually occurs.
-                    let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym);
+                    // Entry decisions must use only completed candles. The active
+                    // candle is reserved for quotes/fills and cannot influence JEPA.
+                    let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
                     let jepa_allows_entry = jepa_forecast.as_ref().is_some_and(|j| {
                         (short && j.direction == "BEARISH" || !short && j.direction == "BULLISH")
                             && j.confidence >= 0.50
