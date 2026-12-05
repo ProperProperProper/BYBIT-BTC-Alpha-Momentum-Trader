@@ -110,21 +110,29 @@ pub fn load_promoted_params(root: &Path, symbol: &str, interval: usize) -> Optio
     let conn = open_param_db(root).ok()?;
     let mut stmt = conn
         .prepare(
-            "SELECT params_json, result_json FROM winning_strategies
-             WHERE symbol = ?1 AND interval = ?2 ORDER BY created_at DESC, rank ASC",
+            "SELECT created_at, params_json, result_json FROM winning_strategies
+             WHERE symbol = ?1 ORDER BY created_at DESC, rank ASC",
         )
         .ok()?;
     let rows = stmt
-        .query_map(params![tr_data::to_qfex_symbol(symbol), interval as i64], |row| {
-            let params_json: String = row.get(0)?;
-            let result_json: String = row.get(1)?;
-            Ok((params_json, result_json))
+        .query_map(params![tr_data::to_qfex_symbol(symbol)], |row| {
+            let created_at: i64 = row.get(0)?;
+            let params_json: String = row.get(1)?;
+            let result_json: String = row.get(2)?;
+            Ok((created_at, params_json, result_json))
         })
         .ok()?;
+    let mut latest_batch: Option<i64> = None;
     for row in rows.flatten() {
-        let Ok(result) = serde_json::from_str::<BacktestResult>(&row.1) else { continue };
-        if crate::optimizer::is_promotion_eligible(&result)
-            && let Ok(params) = serde_json::from_str::<StrategyParams>(&row.0)
+        let (created_at, params_json, result_json) = row;
+        let Ok(result) = serde_json::from_str::<BacktestResult>(&result_json) else { continue };
+        if !crate::optimizer::is_promotion_eligible(&result) {
+            continue;
+        }
+        latest_batch.get_or_insert(created_at);
+        if Some(created_at) == latest_batch
+            && result.interval == interval
+            && let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json)
         {
             return Some(params);
         }
@@ -139,16 +147,25 @@ pub fn load_promoted_stats(root: &Path, symbol: &str) -> Option<BacktestStatsRec
     let conn = open_param_db(root).ok()?;
     let mut stmt = conn
         .prepare(
-            "SELECT result_json FROM winning_strategies
+            "SELECT created_at, result_json FROM winning_strategies
              WHERE symbol = ?1 ORDER BY created_at DESC, rank ASC",
         )
         .ok()?;
-    let rows = stmt.query_map(params![tr_data::to_qfex_symbol(symbol)], |row| row.get::<_, String>(0)).ok()?;
+    let rows = stmt
+        .query_map(params![tr_data::to_qfex_symbol(symbol)], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()?;
     let mut best: Option<BacktestStatsRecord> = None;
-    for raw in rows.flatten() {
+    let mut latest_batch: Option<i64> = None;
+    for (created_at, raw) in rows.flatten() {
         let Ok(result) = serde_json::from_str::<BacktestResult>(&raw) else { continue };
         if !crate::optimizer::is_promotion_eligible(&result) {
             continue;
+        }
+        latest_batch.get_or_insert(created_at);
+        if Some(created_at) != latest_batch {
+            break;
         }
         let record = BacktestStatsRecord {
             interval: result.interval,

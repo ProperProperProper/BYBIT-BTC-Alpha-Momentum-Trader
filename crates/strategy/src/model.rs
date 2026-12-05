@@ -342,9 +342,7 @@ pub fn symbol_promoted_stats(_ticker: &str) -> (usize, f64, f64, f64, usize, f64
         .map(std::path::PathBuf::from)
         .map(|home| home.join("Library/Application Support/bybit-btc-trader"))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    if let Some(stats) = crate::storage::load_promoted_stats(&root, tr_data::BYBIT_SYMBOL)
-        .or_else(|| crate::storage::load_backtest_stats_cached(&root, tr_data::BYBIT_SYMBOL))
-    {
+    if let Some(stats) = crate::storage::load_promoted_stats(&root, tr_data::BYBIT_SYMBOL) {
         return (
             stats.interval,
             stats.return_pct,
