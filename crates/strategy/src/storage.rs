@@ -106,7 +106,7 @@ pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, ra
 
 /// Loads a persisted, promotion-qualified strategy for an exact interval.
 /// Research/config defaults are deliberately not valid backtest-chart inputs.
-pub fn load_promoted_params(root: &Path, symbol: &str, interval: usize) -> Option<StrategyParams> {
+pub fn load_promoted_params(root: &Path, _symbol: &str, interval: usize) -> Option<StrategyParams> {
     let conn = open_param_db(root).ok()?;
     let mut stmt = conn
         .prepare(
@@ -115,7 +115,7 @@ pub fn load_promoted_params(root: &Path, symbol: &str, interval: usize) -> Optio
         )
         .ok()?;
     let rows = stmt
-        .query_map(params![tr_data::to_qfex_symbol(symbol)], |row| {
+        .query_map(params![tr_data::BYBIT_SYMBOL], |row| {
             let created_at: i64 = row.get(0)?;
             let params_json: String = row.get(1)?;
             let result_json: String = row.get(2)?;
@@ -143,7 +143,7 @@ pub fn load_promoted_params(root: &Path, symbol: &str, interval: usize) -> Optio
 /// Loads the best currently persisted, promotion-qualified BTCUSDT result.
 /// The JSON summary is only a cache; SQLite is authoritative and survives a
 /// research-cycle reset of `backtest_stats.json`.
-pub fn load_promoted_stats(root: &Path, symbol: &str) -> Option<BacktestStatsRecord> {
+pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRecord> {
     let conn = open_param_db(root).ok()?;
     let mut stmt = conn
         .prepare(
@@ -152,9 +152,7 @@ pub fn load_promoted_stats(root: &Path, symbol: &str) -> Option<BacktestStatsRec
         )
         .ok()?;
     let rows = stmt
-        .query_map(params![tr_data::to_qfex_symbol(symbol)], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })
+        .query_map(params![tr_data::BYBIT_SYMBOL], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
         .ok()?;
     let mut best: Option<BacktestStatsRecord> = None;
     let mut latest_batch: Option<i64> = None;
