@@ -404,10 +404,25 @@ pub fn generate_jepa_informed_candidates(
     let mut rng = rand::rng();
     let mut out = Vec::with_capacity(count);
     let mut seen = HashSet::with_capacity(count);
-    for seed in ai_seeds.iter().take(count) {
-        let key = serde_json::to_string(seed).unwrap_or_default();
-        if seen.insert(key) {
-            out.push(seed.clone());
+    let target_long = count.div_ceil(2);
+    let target_short = count / 2;
+    let mut long_count = 0usize;
+    let mut short_count = 0usize;
+
+    // Warm starts must not consume the whole pool with one direction. Take
+    // each direction independently, then fill any remaining quota randomly.
+    for direction in [TradeDirection::Long, TradeDirection::Short] {
+        let target = if matches!(direction, TradeDirection::Long) { target_long } else { target_short };
+        for seed in ai_seeds.iter().filter(|seed| seed.direction == direction).take(target) {
+            let key = serde_json::to_string(seed).unwrap_or_default();
+            if seen.insert(key) {
+                out.push(seed.clone());
+                if matches!(direction, TradeDirection::Long) {
+                    long_count += 1;
+                } else {
+                    short_count += 1;
+                }
+            }
         }
     }
     let high_surprise = jepa.is_some_and(|j| j.regime_surprise > j.surprise_p90.max(0.08));
@@ -470,8 +485,17 @@ pub fn generate_jepa_informed_candidates(
         let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
         let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
 
+        let direction = if long_count < target_long {
+            TradeDirection::Long
+        } else if short_count < target_short {
+            TradeDirection::Short
+        } else if long_count <= short_count {
+            TradeDirection::Long
+        } else {
+            TradeDirection::Short
+        };
         let candidate = StrategyParams {
-            direction: if out.len() % 2 == 0 { TradeDirection::Long } else { TradeDirection::Short },
+            direction,
             grid_lookback,
             grid_intervals: rng.random_range(2..=20),
             entry_mode: entry_modes[rng.random_range(0..entry_modes.len())],
@@ -485,6 +509,11 @@ pub fn generate_jepa_informed_candidates(
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
             out.push(candidate);
+            if matches!(direction, TradeDirection::Long) {
+                long_count += 1;
+            } else {
+                short_count += 1;
+            }
         }
     }
     out
@@ -661,6 +690,17 @@ mod tests {
         assert!(candidates.iter().any(|c| c.trailing_stop_pct > 0.04 && c.trailing_stop_pct <= 0.10));
         assert!(candidates.iter().any(|c| c.min_rel_volume <= 0.25));
         assert!(candidates.iter().any(|c| c.min_rel_volume >= 1.25));
+    }
+
+    #[test]
+    fn ai_warm_starts_cannot_starve_short_candidates() {
+        let base = StrategyParams::default();
+        let long_seeds = (0..16)
+            .map(|i| StrategyParams { grid_lookback: 5 + i, direction: TradeDirection::Long, ..base.clone() })
+            .collect::<Vec<_>>();
+        let candidates = generate_jepa_informed_candidates(16, &base, None, &long_seeds);
+        assert_eq!(candidates.iter().filter(|p| p.direction == TradeDirection::Long).count(), 8);
+        assert_eq!(candidates.iter().filter(|p| p.direction == TradeDirection::Short).count(), 8);
     }
 
     #[test]

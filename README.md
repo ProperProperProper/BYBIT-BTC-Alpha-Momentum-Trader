@@ -45,7 +45,6 @@ Important stores:
 |---|---|
 | bars.sqlite3 | Candles, quotes/BBO, funding/events, optimizer evidence, winning strategies, direction audit rows |
 | state.sqlite3 | Paper balance, positions, trades, alerts, active strategy, scheduler state |
-| learning.sqlite3 | Persistent agent memory and decisions |
 | learning.sqlite3 | Persistent agent memory, decisions, and incremental JEPA weights |
 | strategies/US-BTCUSDT/ai_opti_seeds.json | Bounded AI parameter seeds used for warm starts |
 | strategies/US-BTCUSDT/ | Active BTCUSDT paper strategy |

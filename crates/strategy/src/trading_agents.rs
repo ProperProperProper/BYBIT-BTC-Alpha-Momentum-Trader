@@ -189,7 +189,7 @@ pub fn latest_agent_decision(dir: &Path, symbol: &str, max_age_secs: i64) -> Opt
     let latest = past.into_iter().next()?;
     let ts = chrono::DateTime::parse_from_rfc3339(&latest.timestamp).ok()?.timestamp();
     let age = chrono::Utc::now().timestamp() - ts;
-    if age > max_age_secs {
+    if age < 0 || age > max_age_secs {
         return None;
     }
     Some((parse_agent_stance(&latest.decision), sanitize_plain_text(&latest.decision), ts))
@@ -239,7 +239,7 @@ pub fn load_cached_ai_param_seeds(dir: &Path, symbol: &str, max_age_secs: i64) -
         return Vec::new();
     };
     let age = chrono::Utc::now().timestamp() - parsed.timestamp;
-    if age > max_age_secs {
+    if age < 0 || age > max_age_secs {
         return Vec::new();
     }
     let balanced = balanced_direction_seeds(parsed.params.clone());
@@ -770,6 +770,23 @@ mod tests {
         let lessons = load_adapter_lessons(&adapter, tr_data::BYBIT_SYMBOL, 4);
         assert!(lessons.contains("UpperHalfCross"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_dated_agent_decisions_are_not_fresh() {
+        let dir = std::env::temp_dir().join(format!("agent_future_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let future = (chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339();
+        save_agent_memory(
+            Some(&dir),
+            AgentMemoryEntry {
+                ticker: tr_data::BYBIT_SYMBOL.to_string(),
+                timestamp: future,
+                decision: "SELL Future decision".to_string(),
+            },
+        );
+        assert!(latest_agent_decision(&dir, tr_data::BYBIT_SYMBOL, 3600).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

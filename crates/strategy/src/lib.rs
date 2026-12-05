@@ -148,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn test_backtest_entry_at_candle_close() {
+    fn test_backtest_entry_waits_for_next_candle_open() {
         let bars = make_test_bars(120);
         let params = StrategyParams {
             grid_lookback: 20,
@@ -162,8 +162,10 @@ mod tests {
         if let Some(first_trade) = res.trades.first() {
             let entry_ts = first_trade.entry_time.parse::<i64>().unwrap();
             let entry_idx = bars.iter().position(|b| b.ts == entry_ts).unwrap();
-            assert!(signals[entry_idx].long_signal, "Bar must have confirmed the long signal");
-            assert!((first_trade.entry_price - bars[entry_idx].close).abs() < 1e-6);
+            assert!(entry_idx > 0, "Entry must occur after the signal candle");
+            let signal_idx = entry_idx - 1;
+            assert!(signals.iter().any(|s| s.bar_time == bars[signal_idx].ts && s.long_signal));
+            assert!((first_trade.entry_price - bars[entry_idx].open).abs() < 1e-6);
         }
     }
 

@@ -1593,6 +1593,16 @@ impl PaperTradingBot {
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
                 let position_params =
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
+                // An open position owns the immutable strategy snapshot from
+                // entry.  Do not let a later optimizer promotion change its
+                // grid direction or exit mode underneath it.
+                let position_signals =
+                    (position_params != strat_params).then(|| evaluate_signals(signal_bars, &position_params));
+                let position_latest_signal = if position_params == strat_params {
+                    latest_signal
+                } else {
+                    position_signals.as_deref().and_then(|signals| signals.last())
+                };
                 let mut risk_tracker = RiskTracker::new(sym.clone(), pos.entry_price, pos.qty, position_params.clone());
                 let short = matches!(position_params.direction, crate::model::TradeDirection::Short);
                 let strategy_short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
@@ -1630,7 +1640,7 @@ impl PaperTradingBot {
 
                 // Check candle open cross downward
                 if exit_reason.is_none()
-                    && let Some(sig) = latest_signal
+                    && let Some(sig) = position_latest_signal
                     && sig.exit_signal
                 {
                     exit_reason = Some(if short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" });
@@ -1727,7 +1737,7 @@ impl PaperTradingBot {
                         return_pct,
                         reason: reason.to_string(),
                         strategy_snapshot: pos.strategy_snapshot.clone().map(|mut snapshot| {
-                            snapshot.exit_grid = latest_signal.map(|signal| signal.grid.clone());
+                            snapshot.exit_grid = position_latest_signal.map(|signal| signal.grid.clone());
                             snapshot
                         }),
                     };

@@ -159,6 +159,11 @@ pub fn run_backtest_range_with_jepa_mask(
     let mut max_drawdown = 0.0;
     let mut candle_cursor = 0usize;
     let mut last_in_window_sig: Option<&crate::model::StrategySignal> = None;
+    // Signals are known only after their candle closes.  Queue them for the
+    // next candle so the simulator matches paper execution on the next live
+    // quote/open instead of filling on the signal candle's close.
+    let mut pending_exit_signal = false;
+    let mut pending_entry_grid: Option<crate::model::GridLevels> = None;
     let is_short = matches!(params.direction, TradeDirection::Short);
     let directional_jepa_mask = if is_short && symbol.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
         Some(crate::jepa::evaluate_jepa_causal_mask_for_direction(candles, true))
@@ -183,10 +188,15 @@ pub fn run_backtest_range_with_jepa_mask(
         last_in_window_sig = Some(sig);
         let jepa_mask = directional_jepa_mask.as_deref().unwrap_or(jepa_allow_entry);
         let jepa_allowed = if candle_cursor < candles.len() && candles[candle_cursor].ts == sig.bar_time {
-            jepa_mask.get(candle_cursor).copied().unwrap_or(true)
+            // A missing/misaligned mask is a failed mandatory gate.  Silently
+            // allowing it would make backtests diverge from live paper entry.
+            jepa_mask.get(candle_cursor).copied().unwrap_or(false)
         } else {
-            true
+            false
         };
+        let execution_open = candles.get(candle_cursor).map(|c| c.open).unwrap_or(sig.open);
+        let execute_exit_signal = std::mem::take(&mut pending_exit_signal);
+        let execute_entry_grid = pending_entry_grid.take();
         // 1. If currently in position, evaluate exits on this candle
         let mut exit_occurred = false;
         if position_qty > 0.0 {
@@ -208,13 +218,16 @@ pub fn run_backtest_range_with_jepa_mask(
             // Note: Positions are NOT closed at end of session (ride overnight/swing trades).
             // `exit_signal` is already direction-aware and mirrors the configured
             // ExitMode for shorts instead of reusing the opposite entry signal.
-            if exit_reason.is_none() && sig.exit_signal {
+            if exit_reason.is_none() && execute_exit_signal {
                 exit_reason = Some(if is_short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" });
             }
 
             if let Some(reason) = exit_reason {
-                // Sell on candle close when there is an exit trigger
-                let exit_p = if is_short { sig.close * (1.0 + slip) } else { sig.close * (1.0 - slip) };
+                // A queued strategy exit executes at the next candle/open;
+                // hard intrabar risk exits retain the conservative close fill.
+                let base_exit =
+                    if execute_exit_signal && reason.starts_with("OPEN_CROSSED") { execution_open } else { sig.close };
+                let exit_p = if is_short { base_exit * (1.0 + slip) } else { base_exit * (1.0 - slip) };
                 let entry_notional = entry_price * position_qty;
                 let exit_notional = exit_p * position_qty;
                 let entry_comm = if commission > 0.0 {
@@ -266,11 +279,11 @@ pub fn run_backtest_range_with_jepa_mask(
             }
         }
 
-        // 2. If flat and an entry signal + causal JEPA confirms on this candle, buy on candle close
-        if position_qty == 0.0 && !exit_occurred && sig.long_signal && jepa_allowed {
+        // 2. Execute only a queued signal from the prior completed candle.
+        if position_qty == 0.0 && !exit_occurred && execute_entry_grid.is_some() {
             // Match the paper maker-side quote: long buys use the bid and
             // short sells use the ask.
-            let fill_p = if is_short { sig.close * (1.0 + slip) } else { sig.close * (1.0 - slip) };
+            let fill_p = if is_short { execution_open * (1.0 + slip) } else { execution_open * (1.0 - slip) };
             let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::TAKER_FEE_RATE };
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);
@@ -284,10 +297,19 @@ pub fn run_backtest_range_with_jepa_mask(
                 cash -= notional / leverage + entry_comm;
                 position_qty = qty;
                 entry_price = fill_p;
-                entry_time = sig.bar_time.to_string();
-                entry_grid = Some(sig.grid.clone());
+                entry_time = candles[candle_cursor].ts.to_string();
+                entry_grid = execute_entry_grid;
                 risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, params.clone()));
             }
+        }
+
+        // The current signal is only eligible for the next candle.  Do not
+        // queue an entry after a same-pass risk/strategy exit.
+        if position_qty == 0.0 && !exit_occurred && sig.long_signal && jepa_allowed {
+            pending_entry_grid = Some(sig.grid.clone());
+        }
+        if position_qty > 0.0 && !exit_occurred && sig.exit_signal {
+            pending_exit_signal = true;
         }
 
         // Track running equity and drawdown

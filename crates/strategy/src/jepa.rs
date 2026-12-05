@@ -275,7 +275,9 @@ pub fn evaluate_jepa_causal_mask(candles: &[Bar]) -> Vec<bool> {
 /// Computes the same causal JEPA entry mask for a specific direction.
 /// Longs require a bullish forecast; shorts require a bearish forecast.
 pub fn evaluate_jepa_causal_mask_for_direction(candles: &[Bar], short: bool) -> Vec<bool> {
-    let mut allow = vec![true; candles.len()];
+    // JEPA is a mandatory entry gate.  Warm-up bars and bars whose causal
+    // forecast is unavailable must be blocked, never treated as approved.
+    let mut allow = vec![false; candles.len()];
     if candles.len() < 6 {
         return allow;
     }
@@ -427,6 +429,18 @@ mod tests {
         let flat: Vec<Bar> = (0..20).map(|i| bar(100 + i * 60, 107.15, 107.16, 107.14, 107.15, 0.0)).collect();
         let mask = evaluate_jepa_causal_mask(&flat);
         assert!(mask.iter().skip(6).all(|&allowed| !allowed), "Expected flat/zero-volume bars to be vetoed");
+    }
+
+    #[test]
+    fn jepa_causal_mask_blocks_warmup_without_a_forecast() {
+        let bars: Vec<Bar> = (0..12)
+            .map(|i| {
+                let c = 100.0 + i as f64;
+                bar(100 + i * 60, c - 0.2, c + 0.8, c - 0.7, c, 1_000.0)
+            })
+            .collect();
+        let mask = evaluate_jepa_causal_mask_for_direction(&bars, false);
+        assert!(mask[..6].iter().all(|allowed| !allowed));
     }
 
     #[test]
