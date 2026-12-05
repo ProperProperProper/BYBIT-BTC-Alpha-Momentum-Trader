@@ -86,16 +86,18 @@ fn save_weights(dir: &Path, symbol: &str, w: &[[f64; LATENT_DIM]; LATENT_DIM], l
 }
 
 fn compute_latents(bars: &[Bar]) -> Vec<[f64; LATENT_DIM]> {
-    let avg_vol = bars.iter().map(|b| b.volume).sum::<f64>() / bars.len().max(1) as f64;
     let mut log_rets = Vec::with_capacity(bars.len().saturating_sub(1));
     for i in 1..bars.len() {
         let prev = bars[i - 1].close.max(1e-6);
         log_rets.push((bars[i].close / prev).max(1e-6).ln());
     }
     let mut latents = Vec::with_capacity(bars.len().saturating_sub(1));
+    let mut prefix_volume = bars.first().map_or(0.0, |bar| bar.volume.max(0.0));
     for i in 1..bars.len() {
         let start = i.saturating_sub(10);
         let dct = dct_rhythm(&log_rets[start..i]);
+        prefix_volume += bars[i].volume.max(0.0);
+        let avg_vol = prefix_volume / (i + 1) as f64;
         latents.push(encode_bar(&bars[i], bars[i - 1].close, avg_vol, dct));
     }
     latents
