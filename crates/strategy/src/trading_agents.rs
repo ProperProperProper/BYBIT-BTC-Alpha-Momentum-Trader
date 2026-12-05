@@ -162,6 +162,12 @@ pub enum AgentStance {
     Sell,
 }
 
+/// Returns whether an AI stance confirms the requested position direction.
+/// Longs require BUY; shorts require SELL. HOLD and opposite stances never pass.
+pub fn stance_allows_direction(stance: AgentStance, short: bool) -> bool {
+    matches!((short, stance), (true, AgentStance::Sell) | (false, AgentStance::Buy))
+}
+
 /// Parses the leading call (`BUY`, `SELL`, or `HOLD`) from free-form agent output.
 pub fn parse_agent_stance(decision: &str) -> AgentStance {
     let first_word = decision
@@ -685,6 +691,13 @@ mod tests {
         );
         let latest = latest_agent_decision(&dir, "BTCUSDT", 60).expect("Expected normalized memory hit");
         assert_eq!(latest.0, AgentStance::Buy);
+
+        assert!(stance_allows_direction(AgentStance::Buy, false));
+        assert!(!stance_allows_direction(AgentStance::Sell, false));
+        assert!(!stance_allows_direction(AgentStance::Hold, false));
+        assert!(stance_allows_direction(AgentStance::Sell, true));
+        assert!(!stance_allows_direction(AgentStance::Buy, true));
+        assert!(!stance_allows_direction(AgentStance::Hold, true));
 
         let parsed = parse_ai_param_seeds_json(
             "```json\n[{\"grid_lookback\": 20, \"grid_intervals\": 4, \"entry_mode\": \"top_breakout\", \"exit_mode\": \"top_breakdown\", \"stop_loss_pct\": 0.02, \"take_profit_pct\": 0.04, \"trailing_activation_pct\": 0.01, \"trailing_stop_pct\": 0.01}]\n```",

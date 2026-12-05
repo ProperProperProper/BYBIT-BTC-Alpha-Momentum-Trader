@@ -1504,13 +1504,9 @@ impl PaperTradingBot {
                     let jepa_dir = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
                     let jepa_conf = jepa_forecast.as_ref().map(|j| j.confidence).unwrap_or(0.0);
                     let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
-                    let ai_supports_direction = cached_agent.as_ref().is_some_and(|(stance, _, _)| {
-                        if short {
-                            *stance == crate::trading_agents::AgentStance::Sell
-                        } else {
-                            *stance == crate::trading_agents::AgentStance::Buy
-                        }
-                    });
+                    let ai_supports_direction = cached_agent
+                        .as_ref()
+                        .is_some_and(|(stance, _, _)| crate::trading_agents::stance_allows_direction(*stance, short));
                     let bg_ctx = format!(
                         "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: EXIT ({}) | JEPA: {} ({:.0}%) | LastPx: {:.2}",
                         sym,
@@ -1644,14 +1640,11 @@ impl PaperTradingBot {
                 let short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
                 let ai_allows_entry = cached_agent
                     .as_ref()
-                    .map(|(stance, _, _)| {
-                        if short {
-                            *stance == crate::trading_agents::AgentStance::Sell
-                        } else {
-                            *stance == crate::trading_agents::AgentStance::Buy
-                        }
-                    })
-                    .unwrap_or(true);
+                    .map(|(stance, _, _)| crate::trading_agents::stance_allows_direction(*stance, short))
+                    // The AI gate is mandatory. A missing or stale decision must
+                    // block the entry until the background agent has produced a
+                    // fresh persisted stance.
+                    .unwrap_or(false);
                 let ai_stance_str = cached_agent
                     .as_ref()
                     .map(|(stance, _, _)| match stance {
@@ -1665,12 +1658,11 @@ impl PaperTradingBot {
                     && !already_traded_bar
                     && let Some(sig) = latest_signal
                     && sig.long_signal
-                    && ai_allows_entry
                 {
                     const MIN_ORDER_CASH_USD: f64 = 5.0;
                     if self.paper_balance <= MIN_ORDER_CASH_USD {
                         tracing::info!(
-                            "Paper BUY cancelled for {}: insufficient funds (${:.2} <= ${:.2} minimum)",
+                            "Paper entry cancelled for {}: insufficient funds (${:.2} <= ${:.2} minimum)",
                             sym,
                             self.paper_balance,
                             MIN_ORDER_CASH_USD
@@ -1697,9 +1689,18 @@ impl PaperTradingBot {
                     );
                     let _ =
                         crate::trading_agents::trigger_background_agent_if_stale(&self.config_root, &sym, bg_ctx, 900);
+                    if !ai_allows_entry {
+                        tracing::info!(
+                            "Paper entry skipped for {} @ ${:.2}: no fresh direction-matched AI decision (stance={})",
+                            sym,
+                            current_price,
+                            ai_stance_str
+                        );
+                        continue;
+                    }
                     if !jepa_allows_entry {
                         tracing::info!(
-                            "Paper BUY skipped for {} @ ${:.2}: JEPA={} blocked entry",
+                            "Paper entry skipped for {} @ ${:.2}: JEPA={} blocked entry",
                             sym,
                             current_price,
                             jepa_dir_str
