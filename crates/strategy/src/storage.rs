@@ -123,6 +123,7 @@ pub fn load_promoted_params(root: &Path, _symbol: &str, interval: usize) -> Opti
         })
         .ok()?;
     let mut latest_batch: Option<i64> = None;
+    let requested_interval = crate::optimizer::normalize_strategy_interval(interval);
     for row in rows.flatten() {
         let (created_at, params_json, result_json) = row;
         let Ok(result) = serde_json::from_str::<BacktestResult>(&result_json) else { continue };
@@ -131,7 +132,7 @@ pub fn load_promoted_params(root: &Path, _symbol: &str, interval: usize) -> Opti
         }
         latest_batch.get_or_insert(created_at);
         if Some(created_at) == latest_batch
-            && result.interval == interval
+            && crate::optimizer::normalize_strategy_interval(result.interval) == requested_interval
             && let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json)
         {
             return Some(params);
