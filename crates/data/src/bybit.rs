@@ -184,22 +184,30 @@ impl BybitClient {
         let Some(rows) = response["result"]["list"].as_array() else {
             bail!("Bybit position response did not contain a linear position list");
         };
+        let mut position = None;
         for row in rows {
             if row["symbol"].as_str() != Some(BYBIT_SYMBOL) {
                 continue;
             }
             let size = row["size"].as_str().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
             if size > 0.0 {
+                let position_idx = row["positionIdx"].as_i64().unwrap_or(0);
+                if position_idx != 0 {
+                    bail!("Bybit BTCUSDT is not in one-way position mode (positionIdx={position_idx})");
+                }
                 let is_long = match row["side"].as_str() {
                     Some("Buy") => true,
                     Some("Sell") => false,
                     Some(other) => bail!("unexpected BTCUSDT position side: {other}"),
                     None => bail!("BTCUSDT position side missing"),
                 };
-                return Ok(Some((is_long, size)));
+                if position.is_some() {
+                    bail!("Bybit returned multiple open BTCUSDT positions; refusing to mirror");
+                }
+                position = Some((is_long, size));
             }
         }
-        Ok(None)
+        Ok(position)
     }
 
     async fn authenticated_post(&self, path: &str, body: Value) -> Result<Value> {
@@ -303,12 +311,18 @@ impl BybitClient {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let _ = self.cancel_live_order(order_id).await;
-        if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await?
-            && status == "Filled"
-            && filled_qty + 1e-9 >= qty
-        {
-            return Ok(true);
+        self.cancel_live_order(order_id).await.with_context(|| {
+            format!("Bybit mirror order {order_id} could not be cancelled after the bounded fill window")
+        })?;
+        if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await? {
+            if status == "Filled" && filled_qty + 1e-9 >= qty {
+                return Ok(true);
+            }
+            if filled_qty > 1e-9 {
+                bail!(
+                    "Bybit mirror order {order_id} was partially filled ({filled_qty:.3}/{qty:.3}); refusing to submit a duplicate order"
+                );
+            }
         }
         Ok(false)
     }
@@ -667,7 +681,10 @@ fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
         return Some(BybitWsEvent::Bbo {
             bid,
             ask,
-            ts: v["ts"].as_str().and_then(|s| s.parse().ok()).unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+            ts: v["ts"]
+                .as_i64()
+                .or_else(|| v["ts"].as_str().and_then(|s| s.parse().ok()))
+                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
             funding: data["fundingRate"].as_str().and_then(|s| s.parse().ok()),
         });
     }
