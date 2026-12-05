@@ -1969,8 +1969,13 @@ impl PaperTradingBot {
                 } else {
                     self.positions.insert(sym.clone(), pos);
                 }
-            } else {
-                // B. Handle Flat Position Entry:
+            }
+
+            // B. Handle Flat Position Entry. This is deliberately a separate
+            // check rather than an `else`: a direction reversal closes the old
+            // paper position above and can submit the opposite paper order in
+            // this same quote tick.
+            if !self.positions.contains_key(&sym) {
                 // HARD RULES:
                 // 1. Only ONE position open per symbol.
                 // 2. Maximum 1 concurrent symbol position across entire portfolio (98% allocation).
