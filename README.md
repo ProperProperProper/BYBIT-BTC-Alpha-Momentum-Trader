@@ -52,7 +52,7 @@ Important stores:
 
 ## Backtesting and optimization
 
-The DRBT-Grid engine evaluates causal completed candles with direction-specific long/short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, JEPA causal masks, and walk-forward validation over the trailing five days of persisted 1m data.
+The DRBT-Grid engine evaluates causal completed candles with direction-specific long/short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, JEPA causal masks, and walk-forward validation over the trailing 48 hours (2,880 persisted 1m candles).
 
 The optimizer evaluates up to 100,000 randomized, deduplicated parameter combinations per sweep, balanced between long and short directions. Long and short candidate groups run concurrently. Each interval records durable direction-run evidence, including candidate counts, even when a direction does not qualify for promotion.
 

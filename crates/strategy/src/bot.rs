@@ -546,7 +546,7 @@ impl PaperTradingBot {
         _legacy_bars_1h: Option<&[Bar]>,
         candidate_count: usize,
     ) -> Result<(StrategyParams, BacktestResult)> {
-        // RULES.md: optimization may use only the trailing five days of persisted
+        // RULES.md: optimization may use only the trailing 48 hours of persisted
         // BTCUSDT 1m data. Keep this boundary here as a second line of defence
         // for UI/manual callers as well as the unattended scheduler.
         const MAX_OPTIMIZATION_BARS: usize = 5 * 24 * 60;
@@ -585,7 +585,11 @@ impl PaperTradingBot {
         let jepa_opt = crate::jepa::evaluate_jepa(train_seed_slice);
         let persisted_seeds = crate::storage::load_profitable_params(&self.config_root, symbol, 512);
         let mut warm_seeds: Vec<StrategyParams> = persisted_seeds.iter().map(|s| s.params.clone()).collect();
-        let ai_seeds = crate::trading_agents::load_cached_ai_param_seeds(&self.config_root, symbol, 7200);
+        let ai_seeds = crate::trading_agents::load_cached_ai_param_seeds(
+            &self.config_root,
+            symbol,
+            tr_data::TESTING_WINDOW_SECONDS,
+        );
         warm_seeds.extend(ai_seeds.iter().cloned());
         let base_candidates =
             generate_jepa_informed_candidates(count, &self.active_params, jepa_opt.as_ref(), &warm_seeds);
@@ -1022,7 +1026,7 @@ impl PaperTradingBot {
             let latest_ts = cache_opt.as_ref().and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
             let earliest_ts = cache_opt.as_ref().and_then(|c| c.earliest_bar_ts(&sym, Timeframe::M1));
             let count = cache_opt.as_ref().map_or(0, |c| c.bar_count(&sym, Timeframe::M1));
-            let needs_backfill = count < 7200 && earliest_ts.is_some();
+            let needs_backfill = count < tr_data::TESTING_WINDOW_ONE_MINUTE_BARS && earliest_ts.is_some();
             if !needs_backfill && latest_ts.is_some_and(|ts| now_ts - ts < 3600) {
                 continue;
             }
@@ -1034,9 +1038,15 @@ impl PaperTradingBot {
             return Ok(());
         };
 
-        if count < tr_data::FIVE_DAYS_ONE_MINUTE_BARS {
-            self.candle_ingestion_progress =
-                format!("Backfilling {}/{} ({}, {}/7200)", idx + 1, universe.len(), sym, count);
+        if count < tr_data::TESTING_WINDOW_ONE_MINUTE_BARS {
+            self.candle_ingestion_progress = format!(
+                "Backfilling {}/{} ({}, {}/{})",
+                idx + 1,
+                universe.len(),
+                sym,
+                count,
+                tr_data::TESTING_WINDOW_ONE_MINUTE_BARS
+            );
             if sym == tr_data::BYBIT_SYMBOL
                 && let Ok(bars) = self.bybit.fetch_trailing_1m_candles().await
             {

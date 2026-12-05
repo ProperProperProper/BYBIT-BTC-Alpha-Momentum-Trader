@@ -560,8 +560,9 @@ pub fn generate_ranked_proposals_with_history(
         (Some(dir), true) => crate::jepa::evaluate_jepa_with_dir(train_slice, Some(dir), symbol),
         _ => crate::jepa::evaluate_jepa(train_slice),
     };
-    let ai_seeds =
-        data_dir.map(|d| crate::trading_agents::load_cached_ai_param_seeds(d, symbol, 7200)).unwrap_or_default();
+    let ai_seeds = data_dir
+        .map(|d| crate::trading_agents::load_cached_ai_param_seeds(d, symbol, tr_data::TESTING_WINDOW_SECONDS))
+        .unwrap_or_default();
 
     // `count` is the exact randomized evaluation budget requested by the caller.
     let pool = generate_jepa_informed_candidates(count.max(32), base, jepa.as_ref(), &ai_seeds);

@@ -28,8 +28,8 @@ pub const MAKER_FEE_RATE: f64 = 0.0002;
 pub const TAKER_FEE_RATE: f64 = 0.00055;
 pub const BYBIT_PUBLIC_WS: &str = "wss://stream.bybit.com/v5/public/linear";
 pub const RECV_WINDOW_MS: u64 = 5_000;
-pub const FIVE_DAYS_SECONDS: i64 = 5 * 86_400;
-pub const FIVE_DAYS_ONE_MINUTE_BARS: usize = 7_200;
+pub const TESTING_WINDOW_SECONDS: i64 = 48 * 3_600;
+pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 2_880;
 
 pub fn calculate_bybit_execution_fee(notional: f64, is_maker: bool) -> f64 {
     notional.max(0.0) * if is_maker { MAKER_FEE_RATE } else { TAKER_FEE_RATE }
@@ -224,9 +224,9 @@ impl BybitClient {
 
     pub async fn fetch_trailing_1m_candles(&self) -> Result<Vec<Bar>> {
         let end = chrono::Utc::now().timestamp();
-        let start = end - FIVE_DAYS_SECONDS;
+        let start = end - TESTING_WINDOW_SECONDS;
         let mut cursor = start;
-        let mut all = Vec::with_capacity(FIVE_DAYS_ONE_MINUTE_BARS);
+        let mut all = Vec::with_capacity(TESTING_WINDOW_ONE_MINUTE_BARS);
         while cursor < end {
             let page_end = (cursor + 1_000 * 60 - 60).min(end);
             let page = self.fetch_1m_candles(BYBIT_SYMBOL, cursor * 1000, page_end * 1000, 1_000).await?;
