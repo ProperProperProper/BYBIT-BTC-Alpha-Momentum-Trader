@@ -244,9 +244,10 @@ fn clamp_strategy_params(mut p: StrategyParams) -> StrategyParams {
     p.grid_intervals = p.grid_intervals.clamp(2, 20);
     p.stop_loss_pct = if p.stop_loss_pct.is_finite() { p.stop_loss_pct.clamp(0.004, 0.12) } else { 0.03 };
     p.take_profit_pct = if p.take_profit_pct.is_finite() { p.take_profit_pct.clamp(0.004, 0.18) } else { 0.02 };
+    // Every BTC candidate must have an active trailing protection layer.
     p.trailing_activation_pct =
-        if p.trailing_activation_pct.is_finite() { p.trailing_activation_pct.clamp(0.0, 0.10) } else { 0.0 };
-    p.trailing_stop_pct = if p.trailing_stop_pct.is_finite() { p.trailing_stop_pct.clamp(0.0, 0.10) } else { 0.0 };
+        if p.trailing_activation_pct.is_finite() { p.trailing_activation_pct.clamp(0.002, 0.10) } else { 0.005 };
+    p.trailing_stop_pct = if p.trailing_stop_pct.is_finite() { p.trailing_stop_pct.clamp(0.002, 0.10) } else { 0.003 };
     p.min_rel_volume = if p.min_rel_volume.is_finite() { p.min_rel_volume.clamp(0.15, 3.0) } else { 0.25 };
     p
 }
@@ -374,7 +375,7 @@ pub fn trigger_ai_param_seeds_if_stale(
              exit_mode ('any_grid_cross_down'|'top_breakdown'|'bottom_breakdown'|'lower_half_breakdown'), \
              direction ('long'|'short'), \
              stop_loss_pct (0.004..0.12), take_profit_pct (0.004..0.18), \
-             trailing_activation_pct (0.0..0.10), trailing_stop_pct (0.0..0.10).",
+             trailing_activation_pct (0.002..0.10), trailing_stop_pct (0.002..0.10).",
             jepa_conf * 100.0
         );
 
@@ -717,6 +718,12 @@ mod tests {
         );
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].grid_lookback, 20);
+
+        let protected = parse_ai_param_seeds_json(
+            "[{\"grid_lookback\":20,\"grid_intervals\":4,\"entry_mode\":\"top_breakout\",\"exit_mode\":\"top_breakdown\",\"stop_loss_pct\":0.02,\"take_profit_pct\":0.04,\"trailing_activation_pct\":0.0,\"trailing_stop_pct\":0.0}]",
+        );
+        assert_eq!(protected[0].trailing_activation_pct, 0.002);
+        assert_eq!(protected[0].trailing_stop_pct, 0.002);
 
         let adapter = dir.join("local_reasoning_adapter.jsonl");
         let lines = format!(
