@@ -211,7 +211,9 @@ fn ai_seeds_path(dir: &Path, symbol: &str) -> PathBuf {
     dir.join("strategies").join(slug).join("ai_opti_seeds.json")
 }
 
-/// Loads persisted NVIDIA NIM + JEPA parameter seeds for `symbol` if newer than `max_age_secs`.
+/// Loads persisted NVIDIA NIM + JEPA parameter seeds for `symbol` if newer than
+/// `max_age_secs`, expanding every AI risk/grid proposal into both directions
+/// so a long-biased or directionless model response cannot starve short testing.
 pub fn load_cached_ai_param_seeds(dir: &Path, symbol: &str, max_age_secs: i64) -> Vec<StrategyParams> {
     let path = ai_seeds_path(dir, symbol);
     let Ok(raw) = std::fs::read_to_string(path) else {
@@ -224,7 +226,17 @@ pub fn load_cached_ai_param_seeds(dir: &Path, symbol: &str, max_age_secs: i64) -
     if age > max_age_secs {
         return Vec::new();
     }
-    parsed.params
+    parsed
+        .params
+        .into_iter()
+        .flat_map(|params| {
+            let mut long = params.clone();
+            long.direction = crate::model::TradeDirection::Long;
+            let mut short = params;
+            short.direction = crate::model::TradeDirection::Short;
+            [long, short]
+        })
+        .collect()
 }
 
 fn clamp_strategy_params(mut p: StrategyParams) -> StrategyParams {
@@ -360,6 +372,7 @@ pub fn trigger_ai_param_seeds_if_stale(
              grid_lookback (5..120), grid_intervals (2..20), \
              entry_mode ('any_grid_cross'|'top_breakout'|'upper_half_cross'|'lower_half_cross'), \
              exit_mode ('any_grid_cross_down'|'top_breakdown'|'bottom_breakdown'|'lower_half_breakdown'), \
+             direction ('long'|'short'), \
              stop_loss_pct (0.004..0.12), take_profit_pct (0.004..0.18), \
              trailing_activation_pct (0.0..0.10), trailing_stop_pct (0.0..0.10).",
             jepa_conf * 100.0

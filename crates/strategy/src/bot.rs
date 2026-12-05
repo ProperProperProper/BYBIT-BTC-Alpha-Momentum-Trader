@@ -583,6 +583,22 @@ impl PaperTradingBot {
         };
         // Seed generation only observes the earliest warmup training prefix (never future folds).
         let jepa_opt = crate::jepa::evaluate_jepa(train_seed_slice);
+        let seed_stats = format!(
+            "trades={}, return_pct={:+.4}, win_rate={:.2}, profit_factor={:.3}",
+            best_result.total_trades, best_result.total_return_pct, best_result.win_rate, best_result.profit_factor
+        );
+        // Start the persistent AI/JEPA parameter-seed job from the causal
+        // training prefix. It runs in the background and is consumed by the
+        // next optimization cycle, never by the current cycle's future folds.
+        let _ = crate::trading_agents::trigger_ai_param_seeds_if_stale(
+            &self.config_root,
+            symbol,
+            train_seed_slice,
+            jepa_opt.as_ref(),
+            &self.active_params,
+            &seed_stats,
+            tr_data::TESTING_WINDOW_SECONDS,
+        );
         let persisted_seeds = crate::storage::load_profitable_params(&self.config_root, symbol, 512);
         let mut warm_seeds: Vec<StrategyParams> = persisted_seeds.iter().map(|s| s.params.clone()).collect();
         let ai_seeds = crate::trading_agents::load_cached_ai_param_seeds(
