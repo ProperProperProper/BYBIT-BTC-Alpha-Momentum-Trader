@@ -503,10 +503,6 @@ fn chat_completion(cfg: &AgentLlmConfig, system: &str, user: &str) -> Result<Str
 
 /// Runs the native 4-stage multi-agent analysis pipeline for `symbol` with live market data,
 /// news headlines, and past-decision memory.
-pub fn run_native_agents(symbol: &str, market_context: &str, cfg: &AgentLlmConfig) -> Result<AgentReport, String> {
-    run_native_agents_with_dir(symbol, market_context, cfg, None)
-}
-
 /// Runs the native 4-stage multi-agent analysis pipeline for `symbol`, persisting memory under `memory_dir`.
 pub fn run_native_agents_with_dir(
     symbol: &str,
@@ -736,22 +732,5 @@ mod tests {
         assert!(lessons.contains("UpperHalfCross"));
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    #[ignore = "live end-to-end test calling QFEX context + Yahoo news + Keychain/NVIDIA NIM"]
-    fn live_native_agents_smoke_test() {
-        let cfg = AgentLlmConfig::default();
-        assert!(cfg.api_key.is_some(), "Expected NVIDIA_API_KEY in env or Keychain");
-        for sym in ["MRNA-USD", "NVDA-USD", "MU-USD"] {
-            let report = run_native_agents(
-                sym,
-                "Strategy: DRBT-Grid | Interval: 5m | lookback=16, intervals=4, SL=3.0%, TP=2.0%",
-                &cfg,
-            )
-            .unwrap_or_else(|e| panic!("live_native_agents_smoke_test failed for {sym}: {e}"));
-            assert!(!report.decision.is_empty());
-            println!("=== {} ===\n{}\n", report.ticker, report.decision);
-        }
     }
 }

@@ -22,7 +22,3 @@ anyhow = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "blocking"] }
 rand = "0.9"
 rusqlite.workspace = true
-
-[[bin]]
-name = "bybit-btc-paper-bot"
-path = "src/bin/us_qfex_paper_bot.rs"
