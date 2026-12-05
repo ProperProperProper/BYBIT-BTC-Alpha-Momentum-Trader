@@ -1527,7 +1527,7 @@ impl PaperTradingBot {
                         || reason == "OPEN_CROSSED_GRID_DOWN"
                         || reason == "QUOTE_CROSSED_GRID_DOWN")
                 {
-                    let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(&bars, Some(&self.config_root), &sym);
+                    let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
                     let jepa_dir = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
                     let jepa_conf = jepa_forecast.as_ref().map(|j| j.confidence).unwrap_or(0.0);
                     let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
@@ -1692,8 +1692,13 @@ impl PaperTradingBot {
                     });
                     let jepa_dir_str = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
                     let bg_ctx = format!(
-                        "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: BUY ({:?}) | JEPA: {} | LastPx: {:.2}",
-                        sym, strat_iv_label, sig.entry_mode, jepa_dir_str, current_price
+                        "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: {} ({:?}) | JEPA: {} | LastPx: {:.2}",
+                        sym,
+                        strat_iv_label,
+                        if short { "SHORT" } else { "LONG" },
+                        sig.entry_mode,
+                        jepa_dir_str,
+                        current_price
                     );
                     let _ =
                         crate::trading_agents::trigger_background_agent_if_stale(&self.config_root, &sym, bg_ctx, 900);
