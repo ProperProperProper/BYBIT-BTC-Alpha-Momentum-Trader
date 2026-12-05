@@ -921,11 +921,11 @@ impl PaperTradingBot {
         }
 
         if !any_interval_evaluated && !bars.is_empty() {
-            let eval_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(
-                bars,
-                matches!(best_params.direction, crate::model::TradeDirection::Short),
-            );
             for cand in &base_candidates {
+                let cand_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(
+                    bars,
+                    matches!(cand.direction, crate::model::TradeDirection::Short),
+                );
                 let res = run_backtest_with_jepa_mask(
                     symbol,
                     best_interval,
@@ -935,7 +935,7 @@ impl PaperTradingBot {
                     0.95,
                     2.0,
                     0.0,
-                    &eval_jepa_mask,
+                    &cand_jepa_mask,
                 );
                 if is_promotion_eligible(&res)
                     && (res.total_return_pct > best_result.total_return_pct
@@ -1965,11 +1965,12 @@ impl PaperTradingBot {
                         continue;
                     }
                     let entry_price = if sym == tr_data::BYBIT_SYMBOL {
-                        self.bybit
-                            .best_bid_ask()
-                            .await
-                            .map(|(bid, ask)| if short { ask } else { bid })
-                            .unwrap_or(current_price)
+                        let Some((bid, ask)) = self.bybit.best_bid_ask().await else {
+                            self.status_message = "ENTRY BLOCKED: Bybit BBO is stale or unavailable".to_string();
+                            tracing::warn!(symbol = %sym, "paper entry skipped because live BBO is stale or unavailable");
+                            continue;
+                        };
+                        if short { ask } else { bid }
                     } else {
                         current_price
                     };

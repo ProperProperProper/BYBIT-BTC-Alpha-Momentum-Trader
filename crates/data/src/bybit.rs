@@ -299,13 +299,24 @@ impl BybitClient {
         .map(|_| ())
     }
 
-    async fn wait_for_live_order_fill(&self, order_id: &str, qty: f64) -> Result<bool> {
+    async fn wait_for_live_order_fill(&self, order_id: &str, qty: f64, retry_cancelled: bool) -> Result<bool> {
         for _ in 0..10 {
             if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await? {
                 if status == "Filled" && filled_qty + 1e-9 >= qty {
                     return Ok(true);
                 }
-                if matches!(status.as_str(), "Cancelled" | "Rejected" | "Deactivated") {
+                if status == "Cancelled" {
+                    if filled_qty > 1e-9 {
+                        bail!(
+                            "Bybit mirror order {order_id} was partially filled ({filled_qty:.3}/{qty:.3}) before cancellation"
+                        );
+                    }
+                    if retry_cancelled {
+                        return Ok(false);
+                    }
+                    bail!("Bybit mirror order {order_id} was cancelled");
+                }
+                if matches!(status.as_str(), "Rejected" | "Deactivated") {
                     bail!("Bybit mirror order {order_id} ended with status {status}");
                 }
             }
@@ -409,7 +420,7 @@ impl BybitClient {
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
                 .ok_or_else(|| anyhow::anyhow!("Bybit accepted mirror request without an order ID"))?;
-            if !self.wait_for_live_order_fill(order_id, qty).await? {
+            if !self.wait_for_live_order_fill(order_id, qty, false).await? {
                 bail!("Bybit market mirror order {order_id} did not fill within the bounded wait window");
             }
             return Ok(response);
@@ -440,7 +451,7 @@ impl BybitClient {
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
                 .ok_or_else(|| anyhow::anyhow!("Bybit accepted mirror request without an order ID"))?;
-            if self.wait_for_live_order_fill(order_id, qty).await? {
+            if self.wait_for_live_order_fill(order_id, qty, true).await? {
                 return Ok(response);
             }
         }
