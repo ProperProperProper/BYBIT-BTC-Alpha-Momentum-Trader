@@ -749,6 +749,46 @@ impl PaperTradingBot {
             let eval_short_ai_mask =
                 crate::trading_agents::causal_ai_mask(&self.config_root, symbol, &eval_bars, true, 3600);
 
+            // A fresh install has no historical AI decisions yet.  Treating that
+            // empty history as a completed zero-trade optimization is misleading:
+            // it creates evidence rows that look like tested strategies and can
+            // make the UI appear stuck.  Start the persisted agent refresh and
+            // leave this cycle pending until at least one causal, direction-matched
+            // decision exists in the 48-hour evaluation window.  The AI gate stays
+            // mandatory; this is a bootstrap barrier, not an AI bypass.
+            if !cfg!(test)
+                && !eval_long_ai_mask.iter().any(|allowed| *allowed)
+                && !eval_short_ai_mask.iter().any(|allowed| *allowed)
+            {
+                let context = eval_bars
+                    .iter()
+                    .rev()
+                    .take(16)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .map(|bar| {
+                        format!(
+                            "ts={} O={:.2} H={:.2} L={:.2} C={:.2} V={:.2}",
+                            bar.ts, bar.open, bar.high, bar.low, bar.close, bar.volume
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                let _ = crate::trading_agents::trigger_background_agent_if_stale(
+                    &self.config_root,
+                    symbol,
+                    format!("Active interval: {}m\nRecent completed BTCUSDT candles: {}", iv, context),
+                    900,
+                    false,
+                );
+                self.status_message = format!(
+                    "AI history pending for {}: started persisted decision refresh; optimization will resume after a causal BUY/SELL decision is stored",
+                    symbol
+                );
+                bail!("AI decision history pending for {}; no strategy result was recorded", symbol);
+            }
+
             // Recompute the longest-interval JEPA forecast so regime bias reflects its structure cleanly.
             let interval_candidates;
             let candidates = if iv == 14 {

@@ -167,9 +167,18 @@ fn bybit_btc_paper_bot_loads_strategy_and_runs_optimization() {
     assert_eq!(bt.symbol, "BTCUSDT");
     assert!(bt.ending_equity.is_finite() && bt.ending_equity > 0.0);
 
-    let (opt_params, opt_res) = bot.run_optimization("BTCUSDT", &bars_1m, 24).expect("run_optimization should succeed");
-    assert!(STRATEGY_INTERVALS.contains(&opt_res.interval));
-    assert!(opt_params.grid_lookback >= 5);
+    // Optimization must not manufacture a zero-trade result from synthetic
+    // bars when the persistent causal AI history is absent. Real unattended
+    // runs bootstrap the agent and retry on the next scheduled cycle.
+    match bot.run_optimization("BTCUSDT", &bars_1m, 24) {
+        Ok((opt_params, opt_res)) => {
+            assert!(STRATEGY_INTERVALS.contains(&opt_res.interval));
+            assert!(opt_params.grid_lookback >= 5);
+        }
+        Err(error) => {
+            assert!(error.to_string().contains("AI decision history pending"), "unexpected optimization error: {error}")
+        }
+    }
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
