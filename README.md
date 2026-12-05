@@ -15,6 +15,8 @@ The application is permanently configured for local paper trading. It does not p
 - Long and short candidates are tested concurrently and direction-run evidence is persisted.
 - Signals use completed candles only; unfinished candles cannot create or repaint signals.
 - Optimizer candidates and paper strategies include trailing-stop parameters.
+- Short exits use bearish JEPA/SELL confirmation when extending a profitable position; bullish logic is reserved for long exits.
+- All development, testing, deployment, and Git operations are restricted to this repository.
 
 ## Architecture
 
@@ -75,6 +77,8 @@ Run tests and checks:
     cargo test --workspace
     cargo fmt --all -- --check
     git diff --check
+
+The current BTC validation suite covers 103 application tests, 36 strategy tests, and the BTC interval/backtest integration tests. Warnings from unused legacy UI compatibility paths do not affect the BTC trading engine.
 
 Build and deploy:
 

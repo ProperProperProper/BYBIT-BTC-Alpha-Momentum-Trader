@@ -255,7 +255,7 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         let candidate = StrategyParams {
             // Keep the randomized search balanced so every cycle tests both
             // directions instead of relying on a probabilistic split.
-            direction: if i % 2 == 0 { TradeDirection::Long } else { TradeDirection::Short },
+            direction: if i.is_multiple_of(2) { TradeDirection::Long } else { TradeDirection::Short },
             grid_lookback: lookback,
             grid_intervals: intervals,
             entry_mode,

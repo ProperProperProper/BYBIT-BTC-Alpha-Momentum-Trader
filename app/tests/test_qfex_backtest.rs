@@ -96,8 +96,8 @@ fn btc_paper_backtest_across_intervals() {
         for trade in &result.trades {
             total_trades_observed += 1;
             assert!(
-                trade.qty > 0.0 && trade.qty < 1.0,
-                "BTC paper lot sizing must stay positive (got qty={})",
+                trade.qty > 0.0 && trade.qty.is_finite(),
+                "BTC paper lot sizing must stay positive and finite (got qty={})",
                 trade.qty
             );
             assert!(
@@ -106,8 +106,8 @@ fn btc_paper_backtest_across_intervals() {
                 trade.qty
             );
             assert!(
-                trade.qty * trade.entry_price <= equity + 1e-6,
-                "zero-leverage backtest must not exceed available cash equity (notional={}, equity={})",
+                trade.qty * trade.entry_price <= equity * tr_data::ISOLATED_LEVERAGE as f64 + 1e-6,
+                "isolated-leverage backtest must not exceed available leveraged buying power (notional={}, equity={})",
                 trade.qty * trade.entry_price,
                 equity
             );

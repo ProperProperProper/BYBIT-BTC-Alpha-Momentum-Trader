@@ -35,7 +35,7 @@ pub struct StrategyPaneState {
 }
 
 impl StrategyPaneState {
-    pub fn new(symbol: &str) -> Self {
+    pub fn new(_symbol: &str) -> Self {
         let root = crate::worker::data_dir();
         seed_strategy_config(&root);
         let mut bot = PaperTradingBot::new(root.clone());

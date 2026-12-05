@@ -3,6 +3,7 @@
   "interval": 1,
   "mode": "PAPER",
   "params": {
+    "direction": "long",
     "grid_lookback": 20,
     "grid_intervals": 4,
     "entry_mode": "lower_half_cross",

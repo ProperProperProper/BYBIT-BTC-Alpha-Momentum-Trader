@@ -1,12 +1,17 @@
 # BYBIT-BTC-Alpha-Momentum-Trader — Hard Rules & Operating Spec
 
+## 0. Active Project Hard Rule (Bybit BTC Only)
+- **This is the only project in scope:** All work in this session—inspection, edits, tests, builds, deployment, runtime checks, and Git operations—must target `BYBIT-BTC-Alpha-Momentum-Trader` only.
+- **No cross-project changes:** Do not modify, build, deploy, or commit changes for YouTube, QFEX, stocks, Moomoo, or any other repository/application unless the user explicitly creates a separate request that changes this scope.
+- **No scope switching by inference:** If a path, review, screenshot, or command points to another project, stop and ask for confirmation rather than acting there.
+
 ## 1. Instrument Hard Rule (`BTCUSDT` Perpetual Only)
 - **Single Instrument Only:** This bot trades **`BTCUSDT` USDT Perpetual Futures** on Bybit **exclusively**.
 - Never discover, subscribe to, backtest, promote, or place orders on any other symbol, spot pair, or equity.
 
-## 2. Leverage Hard Rule (`11x` Isolated)
-- **Fixed `11x` Isolated Leverage:** `BTCUSDT` Perpetual must always use **Isolated Margin at `11x` leverage** (never Cross Margin, never any other leverage multiplier).
-- Ensure `POST /v5/position/switch-isolated` (`tradeMode: 1`, `buyLeverage: "11"`, `sellLeverage: "11"`) and `POST /v5/position/set-leverage` (`buyLeverage: "11"`, `sellLeverage: "11"`) are enforced before placing orders.
+## 2. Leverage Hard Rule (`9x` Isolated)
+- **Fixed `9x` Isolated Leverage:** `BTCUSDT` Perpetual must always use **Isolated Margin at `9x` leverage** (never Cross Margin, never any other leverage multiplier).
+- Ensure `POST /v5/position/switch-isolated` (`tradeMode: 1`, `buyLeverage: "9"`, `sellLeverage: "9"`) and `POST /v5/position/set-leverage` (`buyLeverage: "9"`, `sellLeverage: "9"`) are enforced before placing orders.
 
 ## 3. Implementation Language Hard Rule (Native Rust First, Native Python Fallback)
 - **Native Rust First:** All core engine, exchange adapter, strategy, JEPA, backtesting, execution, and UI code must be written in **native Rust** wherever possible.
@@ -17,7 +22,7 @@
 - Never open a new position while any position is already open (or pending fill).
 
 ## 5. Execution Hard Rule (Local Paper Trading Only)
-- **Local Paper Fills Only:** All orders (`BUY` and `SELL` on `BTCUSDT` Perpetual `11x` Isolated) must execute **locally** in the paper trading engine (`paper_only = true`).
+- **Local Paper Fills Only:** All orders (`BUY` and `SELL` on `BTCUSDT` Perpetual `9x` Isolated) must execute **locally** in the paper trading engine (`paper_only = true`).
 - **No Live Exchange Orders:** Never submit real/live orders to Bybit (`POST /v5/order/create`, etc.), even when `BYBIT_API_KEY` and `BYBIT_API_SECRET` are present in the macOS Keychain.
 
 ## 6. Market Data Hard Rule (Real Data Only — No Synthetic or Fake Data)
@@ -93,8 +98,8 @@
   - Require strictly bullish candle (`close > open`, `high > low`).
   - Require `volume > 0.0` and `volume >= min_rel_volume * avg_vol`, where `min_rel_volume` (`0.15x–2.00x`) is optimized per backtest sweep to filter out dead/low-volume chop.
 - **JEPA Gate (`jepa.rs` / `bot.rs`):**
-  - Require non-collapsed **BULLISH** JEPA (`score > 0.002`, `confidence >= 0.50`). `NEUTRAL`, `BEARISH`, and collapsed forecasts block new entries.
-- **AI Gate:** Veto `BUY` if cached AI stance is `SELL`; soft exits (`TAKE_PROFIT`, grid-down) may extend with trailing protection armed only on `JEPA == BULLISH` (`>= 60%` conf) or `AI == BUY` (when `JEPA != BEARISH`).
+  - Require direction-matched, non-collapsed JEPA (`BULLISH` for longs, `BEARISH` for shorts; confidence `>= 0.50`). Neutral, opposite, and collapsed forecasts block new entries.
+- **AI Gate:** Require direction-matched AI stance (`BUY` for longs, `SELL` for shorts). Soft exits may extend with trailing protection only when JEPA/AI support the current position direction; hard stop-loss and trailing-stop exits are never deferred.
 
 ## 18. Logging & Quiet Execution
 - Persist plain-text `tracing` logs to `trader.log` in the app's data directory (in addition to `stderr`).

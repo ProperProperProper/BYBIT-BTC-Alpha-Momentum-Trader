@@ -1520,7 +1520,7 @@ impl PaperTradingBot {
                 }
 
                 // Signal-only JEPA & AI exit assessment: allow extending profit take on
-                // TAKE_PROFIT or OPEN_CROSSED_GRID_DOWN when JEPA is BULLISH or AI says BUY
+                // TAKE_PROFIT or grid exits only when the direction remains supportive
                 // (never override hard STOP_LOSS or TRAILING_STOP).
                 if let Some(reason) = exit_reason
                     && (reason == "TAKE_PROFIT"
@@ -1531,9 +1531,13 @@ impl PaperTradingBot {
                     let jepa_dir = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
                     let jepa_conf = jepa_forecast.as_ref().map(|j| j.confidence).unwrap_or(0.0);
                     let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
-                    let ai_bullish = cached_agent
-                        .as_ref()
-                        .is_some_and(|(stance, _, _)| *stance == crate::trading_agents::AgentStance::Buy);
+                    let ai_supports_direction = cached_agent.as_ref().is_some_and(|(stance, _, _)| {
+                        if short {
+                            *stance == crate::trading_agents::AgentStance::Sell
+                        } else {
+                            *stance == crate::trading_agents::AgentStance::Buy
+                        }
+                    });
                     let bg_ctx = format!(
                         "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: EXIT ({}) | JEPA: {} ({:.0}%) | LastPx: {:.2}",
                         sym,
@@ -1545,9 +1549,16 @@ impl PaperTradingBot {
                     );
                     let _ =
                         crate::trading_agents::trigger_background_agent_if_stale(&self.config_root, &sym, bg_ctx, 900);
-                    // Extend profit take only on high-conviction BULLISH JEPA (>=60% confidence) or AI BUY without BEARISH JEPA,
-                    // and arm trailing protection so gains are locked in if momentum fades.
-                    if (jepa_dir == "BULLISH" && jepa_conf >= 0.60) || (ai_bullish && jepa_dir != "BEARISH") {
+                    // Extend only when JEPA and AI support the current direction:
+                    // bullish/BUY for longs, bearish/SELL for shorts.
+                    let jepa_supports_direction = if short {
+                        jepa_dir == "BEARISH" && jepa_conf >= 0.60
+                    } else {
+                        jepa_dir == "BULLISH" && jepa_conf >= 0.60
+                    };
+                    let ai_supports_without_adverse_jepa =
+                        ai_supports_direction && if short { jepa_dir != "BULLISH" } else { jepa_dir != "BEARISH" };
+                    if jepa_supports_direction || ai_supports_without_adverse_jepa {
                         exit_reason = None;
                         pos.trailing_armed = true;
                         pos.peak_price =
