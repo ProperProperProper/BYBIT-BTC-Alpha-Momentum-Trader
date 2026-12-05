@@ -211,6 +211,22 @@ fn ai_seeds_path(dir: &Path, symbol: &str) -> PathBuf {
     dir.join("strategies").join(slug).join("ai_opti_seeds.json")
 }
 
+fn balanced_direction_seeds(params: Vec<StrategyParams>) -> Vec<StrategyParams> {
+    let mut seen = HashSet::new();
+    let mut balanced = Vec::with_capacity(params.len() * 2);
+    for seed in params {
+        for direction in [crate::model::TradeDirection::Long, crate::model::TradeDirection::Short] {
+            let mut candidate = seed.clone();
+            candidate.direction = direction;
+            let key = serde_json::to_string(&candidate).unwrap_or_default();
+            if seen.insert(key) {
+                balanced.push(candidate);
+            }
+        }
+    }
+    balanced
+}
+
 /// Loads persisted NVIDIA NIM + JEPA parameter seeds for `symbol` if newer than
 /// `max_age_secs`, expanding every AI risk/grid proposal into both directions
 /// so a long-biased or directionless model response cannot starve short testing.
@@ -226,17 +242,15 @@ pub fn load_cached_ai_param_seeds(dir: &Path, symbol: &str, max_age_secs: i64) -
     if age > max_age_secs {
         return Vec::new();
     }
-    parsed
-        .params
-        .into_iter()
-        .flat_map(|params| {
-            let mut long = params.clone();
-            long.direction = crate::model::TradeDirection::Long;
-            let mut short = params;
-            short.direction = crate::model::TradeDirection::Short;
-            [long, short]
-        })
-        .collect()
+    let balanced = balanced_direction_seeds(parsed.params.clone());
+    if balanced.len() != parsed.params.len() {
+        let mut normalized = parsed;
+        normalized.params = balanced.clone();
+        if let Ok(json_str) = serde_json::to_string_pretty(&normalized) {
+            let _ = std::fs::write(ai_seeds_path(dir, symbol), json_str);
+        }
+    }
+    balanced
 }
 
 fn clamp_strategy_params(mut p: StrategyParams) -> StrategyParams {
@@ -386,7 +400,7 @@ pub fn trigger_ai_param_seeds_if_stale(
             2048,
         ) {
             Ok(raw) => {
-                let parsed = parse_ai_param_seeds_json(&raw);
+                let parsed = balanced_direction_seeds(parse_ai_param_seeds_json(&raw));
                 if parsed.is_empty() {
                     tracing::warn!(symbol = %sym_owned, "AI parameter seed response was invalid or truncated; seeds were not persisted");
                 } else {
