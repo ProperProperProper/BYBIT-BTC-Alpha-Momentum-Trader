@@ -503,7 +503,7 @@ impl PaperTradingBot {
         Ok(())
     }
 
-    /// Executes a causal next-bar/candle-close backtest using QFEX zero-leverage sizing & taker fees.
+    /// Executes a causal completed-candle backtest using Bybit isolated 9x sizing & taker fees.
     pub fn run_backtest(&self, symbol: &str, bars: &[Bar], params: &StrategyParams) -> BacktestResult {
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
         let iv = normalize_strategy_interval(self.active_interval);
@@ -1477,7 +1477,7 @@ impl PaperTradingBot {
     }
 
     /// Evaluates one step of the paper bot against latest market data and active positions.
-    /// Strictly enforces: at most ONE position open per symbol, strict 1.0x zero leverage.
+    /// Strictly enforces: at most ONE BTCUSDT position, using isolated 9x margin math.
     pub async fn tick(&mut self) -> Result<Option<String>> {
         if !self.running {
             return Ok(None);
@@ -1552,6 +1552,7 @@ impl PaperTradingBot {
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
                 let mut risk_tracker = RiskTracker::new(sym.clone(), pos.entry_price, pos.qty, position_params.clone());
                 let short = matches!(position_params.direction, crate::model::TradeDirection::Short);
+                let strategy_short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
                 risk_tracker.peak_price =
                     if short { pos.peak_price.min(current_price) } else { pos.peak_price.max(current_price) };
                 pos.peak_price = risk_tracker.peak_price;
@@ -1563,6 +1564,19 @@ impl PaperTradingBot {
                 // Check intrabar risk exits (take profit, stop loss, trailing stop)
                 if let Some(r) = risk_tracker.evaluate_intrabar_exit(current_price) {
                     exit_reason = Some(r);
+                }
+
+                // Close an old-direction position before taking a newly
+                // selected opposite-direction signal. The next 1-second
+                // paper tick can then enter the new direction without
+                // allowing a long/short overlap.
+                if exit_reason.is_none()
+                    && short != strategy_short
+                    && let Some(sig) = latest_signal
+                    && sig.long_signal
+                {
+                    exit_reason =
+                        Some(if strategy_short { "DIRECTION_REVERSAL_TO_SHORT" } else { "DIRECTION_REVERSAL_TO_LONG" });
                 }
 
                 // Check candle open cross downward
@@ -1663,7 +1677,10 @@ impl PaperTradingBot {
                     };
 
                     self.positions.remove(&sym);
-                    if reason == "LONG_SIGNAL_REVERSAL" || reason == "OPEN_CROSSED_GRID_DOWN" {
+                    if reason == "LONG_SIGNAL_REVERSAL"
+                        || reason == "OPEN_CROSSED_GRID_DOWN"
+                        || reason.starts_with("DIRECTION_REVERSAL_TO_")
+                    {
                         self.last_traded_bar_time.remove(&sym);
                     }
                     self.last_trade = Some(trade.clone());
@@ -1674,7 +1691,7 @@ impl PaperTradingBot {
                         timestamp: chrono::Utc::now().timestamp(),
                         time_str: et_str.clone(),
                         symbol: sym.clone(),
-                        alert_type: SignalAlertType::Sell,
+                        alert_type: if short { SignalAlertType::Buy } else { SignalAlertType::Sell },
                         entry_price: pos.entry_price,
                         exit_price: Some(exit_price),
                         qty: pos.qty,
@@ -1690,8 +1707,14 @@ impl PaperTradingBot {
                     publish_remote_alert(&alert);
 
                     let msg = format!(
-                        "PAPER EXECUTED: SELL {} x {:.3} @ ${:.2} (Reason: {}, PnL: ${:+.2} USD, Bybit Fee: ${:.4})",
-                        sym, pos.qty, exit_price, reason, net, costs
+                        "PAPER EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, PnL: ${:+.2} USD, Bybit Fee: ${:.4})",
+                        if short { "COVER" } else { "SELL" },
+                        sym,
+                        pos.qty,
+                        exit_price,
+                        reason,
+                        net,
+                        costs
                     );
                     tracing::info!("{msg}");
                     self.status_message = msg.clone();
@@ -1704,7 +1727,7 @@ impl PaperTradingBot {
                 // HARD RULES:
                 // 1. Only ONE position open per symbol.
                 // 2. Maximum 1 concurrent symbol position across entire portfolio (98% allocation).
-                // 3. Strict 1.0x zero leverage with QFEX fractional lot sizing (0.001 lot step).
+                // 3. Isolated 9x margin with the BTCUSDT 0.001 quantity step.
                 const MAX_CONCURRENT_POSITIONS: usize = 1;
                 if self.positions.len() >= MAX_CONCURRENT_POSITIONS {
                     continue;
@@ -1790,7 +1813,7 @@ impl PaperTradingBot {
                     let available_cash = self.paper_balance.max(0.0);
                     let leverage = tr_data::ISOLATED_LEVERAGE as f64;
                     let unit_cost = entry_price / leverage + tr_data::calculate_bybit_execution_fee(entry_price, true);
-                    // QFEX fractional lot size 0.001 (essential for $100 USD zero-leverage US equities)
+                    // Bybit BTCUSDT quantity step is 0.001.
                     let mut qty =
                         if unit_cost > 0.0 { ((available_cash / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
                     while qty >= 0.001 {
