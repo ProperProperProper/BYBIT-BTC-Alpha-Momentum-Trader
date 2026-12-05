@@ -1550,7 +1550,8 @@ impl PaperTradingBot {
                     if (jepa_dir == "BULLISH" && jepa_conf >= 0.60) || (ai_bullish && jepa_dir != "BEARISH") {
                         exit_reason = None;
                         pos.trailing_armed = true;
-                        pos.peak_price = pos.peak_price.max(current_price);
+                        pos.peak_price =
+                            if short { pos.peak_price.min(current_price) } else { pos.peak_price.max(current_price) };
                         self.status_message = format!(
                             "HOLD {} ({}): JEPA={} ({:.0}%) extending profit take (trailing armed)",
                             sym,
