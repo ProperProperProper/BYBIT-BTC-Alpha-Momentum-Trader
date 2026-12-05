@@ -532,7 +532,7 @@ pub fn run_native_agents_with_dir(
 
     let risk_review = chat_completion(
         cfg,
-        "You are a BTCUSDT perpetual risk manager. The local paper account models isolated 11x leverage and Bybit maker/taker fees. Evaluate active SL, TP, and trailing-stop risk.",
+        "You are a BTCUSDT perpetual risk manager. The local paper account models isolated 9x leverage and Bybit maker/taker fees. Evaluate active SL, TP, and trailing-stop risk.",
         &format!(
             "Symbol: {qfex_sym} (US: {ticker})\nBull:\n{bull_case}\nBear:\n{bear_case}\nTicker Observations:\n{lessons_block}\nContext:\n{fresh_context}"
         ),

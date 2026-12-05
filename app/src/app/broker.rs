@@ -561,7 +561,7 @@ impl TerminalApp {
             });
         };
         field_ro(ui, "Candle Feed Provider", "Bybit v5 WebSocket-first (linear / BTCUSDT)");
-        field_ro(ui, "Paper Execution Engine", "Local BTCUSDT Paper Engine (11x Isolated model)");
+        field_ro(ui, "Paper Execution Engine", "Local BTCUSDT Paper Engine (9x Isolated model)");
         field_ro(ui, "Persistence", "SQLite: bars, BBO, funding, orders, fills, positions");
 
         section(ui, "Bybit BTCUSDT Instrument");
@@ -579,7 +579,7 @@ impl TerminalApp {
         note(ui, "1. Real-time Bybit BTCUSDT quotes, klines, BBO, and funding stream over WebSocket.");
         note(
             ui,
-            "2. DRBT-Grid runs local paper fills using the Bybit maker/taker fee model and 11x isolated risk model.",
+            "2. DRBT-Grid runs local paper fills using the Bybit maker/taker fee model and 9x isolated risk model.",
         );
         note(ui, "3. Keychain credentials are read-only authenticated access; no Bybit order endpoint is enabled.");
     }

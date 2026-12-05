@@ -59,7 +59,7 @@ impl MarketSessionPhase {
             Self::IdleOffSession => "Off-session idle state.",
             Self::WakingPreSession => "Pre-session warm-up: ingesting quotes & calculating grid levels.",
             Self::OpenSessionActive => {
-                "Bybit BTCUSDT linear perpetual session active (11x isolated paper mode; 1m candles evaluated across the full interval sweep)."
+                "Bybit BTCUSDT linear perpetual session active (9x isolated paper mode; 1m candles evaluated across the full interval sweep)."
             }
             Self::PostSessionWindDown => "Post-session wind-down state.",
         }
@@ -329,7 +329,7 @@ pub struct SignalAlert {
     pub reason: String,
 }
 
-/// US-QFEX 24x7 zero-leverage paper portfolio constants ($100.00 USD starting balance).
+/// Bybit BTCUSDT 24x7 isolated-margin paper portfolio constants ($100.00 USD starting balance).
 pub const DEFAULT_MEMBER_DIRECT_BALANCE: f64 = 100.0;
 pub const DEFAULT_SUPER_BALANCE: f64 = 100.0;
 pub const DEFAULT_CORE_SUPER_BALANCE: f64 = 0.0;

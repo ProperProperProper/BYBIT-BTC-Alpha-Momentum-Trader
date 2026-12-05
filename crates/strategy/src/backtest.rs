@@ -253,7 +253,9 @@ pub fn run_backtest_range_with_jepa_mask(
 
         // 2. If flat and an entry signal + causal JEPA confirms on this candle, buy on candle close
         if position_qty == 0.0 && !exit_occurred && sig.long_signal && jepa_allowed {
-            let fill_p = if is_short { sig.close * (1.0 - slip) } else { sig.close * (1.0 + slip) };
+            // Match paper execution: long entries use the ask and short
+            // entries use the sell-side ask quote.
+            let fill_p = sig.close * (1.0 + slip);
             let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::TAKER_FEE_RATE };
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);

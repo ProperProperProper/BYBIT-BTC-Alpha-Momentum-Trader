@@ -209,7 +209,16 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         let has_volume = cur_bar.volume > 0.0 && (avg_vol <= 0.0 || cur_bar.volume >= min_vol_ratio * avg_vol);
         let bullish = cur_close > cur_open && cur_bar.high > cur_bar.low;
         let buy_signal = buy_trigger && bullish && has_volume;
-        let short_entry = close_trigger && cur_close < cur_open && has_volume;
+        // Short entries mirror the configured entry mode downward. They must
+        // not reuse `exit_mode`, otherwise changing the short exit rule also
+        // changes where the position enters.
+        let short_entry_trigger = match params.entry_mode {
+            EntryMode::AnyGridCross => open_cross_down,
+            EntryMode::TopBreakout => top_breakdown,
+            EntryMode::UpperHalfCross => lower_half_breakdown,
+            EntryMode::LowerHalfCross => top_breakdown,
+        };
+        let short_entry = short_entry_trigger && cur_close < cur_open && has_volume;
         let close_signal = close_trigger;
         let entry_signal = match params.direction {
             TradeDirection::Long => buy_signal,

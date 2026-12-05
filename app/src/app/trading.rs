@@ -1697,7 +1697,7 @@ impl TerminalApp {
 
     /// Settings › Brokerage access line.
     pub(super) fn brokerage_access_note(&self) -> String {
-        "Bybit BTCUSDT USDT perpetual paper mode: WebSocket-first real market data, SQLite persistence, 11x isolated model, and live order placement disabled."
+        "Bybit BTCUSDT USDT perpetual paper mode: WebSocket-first real market data, SQLite persistence, 9x isolated model, and live order placement disabled."
             .into()
     }
 

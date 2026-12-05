@@ -235,7 +235,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         }
     }
 
-    ui.label("Bybit BTCUSDT · linear perpetual · isolated 11x · PAPER ONLY");
+    ui.label("Bybit BTCUSDT · linear perpetual · isolated 9x · PAPER ONLY");
     ui.label(if state.bot.bybit.has_read_credentials() {
         "Authenticated Bybit read-only access: available from Keychain"
     } else {
@@ -356,7 +356,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         .unwrap_or_else(|| "JEPA Latent State: insufficient bars".to_string());
                     let ctx_str = format!(
                         "Strategy: DRBT-Grid (Dynamic Range-Break Trend)\n\
-                         Symbol: {} | Interval: {} | Session Phase: {:?} (24x7 Bybit BTCUSDT 11x Isolated Paper)\n\
+                         Symbol: {} | Interval: {} | Session Phase: {:?} (24x7 Bybit BTCUSDT 9x Isolated Paper)\n\
                          Params: lookback={}, intervals={}, entry={:?}, exit={:?}, SL={:.1}%, TP={:.1}%, TrailAct={:.1}%, TrailStop={:.1}%\n\
                          {}\n\
                          Recent {} Candles (oldest->newest): {}\n\
@@ -502,7 +502,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 2. Portfolio Symbol Selector & Live Metrics ---
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("BYBIT BTCUSDT PERPETUAL (24x7 · 11x Isolated · Local Paper):").font(ui_font(11.0)).color(muted()));
+            ui.label(RichText::new("BYBIT BTCUSDT PERPETUAL (24x7 · 9x Isolated · Local Paper):").font(ui_font(11.0)).color(muted()));
         });
 
         ui.add_space(dp(4.0));
@@ -789,7 +789,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("📊 BYBIT BTCUSDT 24x7 DATA COVERAGE:").font(mono(10.5)).strong().color(amber()));
             ui.label(RichText::new(format!(
-                "{} persisted 1m candles loaded for {} · Aggregated across {} (0.020% maker / 0.055% taker model, 11x isolated)",
+                    "{} persisted 1m candles loaded for {} · Aggregated across {} (0.020% maker / 0.055% taker model, 9x isolated)",
                 state.loaded_bars_count, state.symbol, INTERVALS_LABEL
             )).font(mono(10.0)).color(text()));
         });
