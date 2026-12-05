@@ -158,8 +158,7 @@ impl PaperTradingRunner {
                                         }
                                     }
                                     BotCommand::TriggerBacktest => {
-                                        bot.last_backtest_completed_ts = None;
-                                        let _ = bot.run_backtest_scheduler(true).await;
+                                        bot.start_backtest_scheduler(true);
                                     }
                                     BotCommand::DiscoverUniverse => {
                                         let _ = bot.run_discovery_scheduler(true).await;

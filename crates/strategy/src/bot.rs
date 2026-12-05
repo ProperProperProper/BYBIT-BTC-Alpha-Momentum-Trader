@@ -17,8 +17,18 @@ use anyhow::{Result, bail};
 use rusqlite::params;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 use tr_core::{Bar, Timeframe};
 use tr_data::QfexClient;
+
+#[derive(Debug, Default)]
+struct OptimizationRuntime {
+    inflight: AtomicBool,
+    completed: AtomicU64,
+}
 
 fn best_in_sample_candidate(
     symbol: &str,
@@ -176,6 +186,8 @@ pub struct PaperTradingBot {
     last_saved_1m_sig: HashMap<String, (i64, u64, u64, u64, u64, u64)>,
     /// In-memory throttle so persistent JEPA training runs once per new closed candle.
     last_jepa_bar_ts: HashMap<String, i64>,
+    optimization_runtime: Arc<OptimizationRuntime>,
+    last_seen_optimization: u64,
     /// Unix timestamp (seconds) when the last backtest/optimization completed (re-runs every 60 min after completion).
     pub last_backtest_completed_ts: Option<i64>,
     pub last_session_open: Option<bool>,
@@ -225,6 +237,8 @@ impl PaperTradingBot {
             candle_history: HashMap::new(),
             last_saved_1m_sig: HashMap::new(),
             last_jepa_bar_ts: HashMap::new(),
+            optimization_runtime: Arc::new(OptimizationRuntime::default()),
+            last_seen_optimization: 0,
             last_backtest_completed_ts: None,
             last_session_open: None,
             last_discovery_ts: None,
@@ -1414,7 +1428,6 @@ impl PaperTradingBot {
         self.last_session_open = Some(in_session);
         self.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
         self.backtest_cycle_status = format!("Completed ({} watchlist)", self.top_six_candidates.len());
-        let _ = self.persist_state();
         Ok(())
     }
 
@@ -1431,6 +1444,49 @@ impl PaperTradingBot {
         }
     }
 
+    /// Runs the expensive 100k-candidate research cycle away from the live
+    /// paper tick so quote-driven entries/exits remain responsive.
+    pub fn start_backtest_scheduler(&mut self, force: bool) {
+        let now_ts = chrono::Utc::now().timestamp();
+        let due = force
+            || self.pending_full_universe_test
+            || self.last_backtest_completed_ts.is_none_or(|ts| now_ts - ts >= 900)
+            || self.last_session_open.is_some_and(|open| !open);
+        if !due
+            || self
+                .optimization_runtime
+                .inflight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return;
+        }
+
+        let mut research_bot = self.clone();
+        if force {
+            research_bot.last_backtest_completed_ts = None;
+            research_bot.pending_full_universe_test = true;
+        }
+        let runtime = Arc::clone(&self.optimization_runtime);
+        self.last_backtest_completed_ts = Some(now_ts);
+        self.pending_full_universe_test = false;
+        let _ = std::thread::Builder::new().name("bybit-btc-research".into()).spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    tracing::error!("Failed to start BTC research runtime: {e:#}");
+                    runtime.inflight.store(false, Ordering::Release);
+                    return;
+                }
+            };
+            if let Err(e) = rt.block_on(research_bot.run_backtest_scheduler(force)) {
+                tracing::warn!("BTC background research cycle failed: {e:#}");
+            }
+            runtime.inflight.store(false, Ordering::Release);
+            runtime.completed.fetch_add(1, Ordering::AcqRel);
+        });
+    }
+
     /// Evaluates one step of the paper bot against latest market data and active positions.
     /// Strictly enforces: at most ONE BTCUSDT position, using isolated 9x margin math.
     pub async fn tick(&mut self) -> Result<Option<String>> {
@@ -1438,9 +1494,18 @@ impl PaperTradingBot {
             return Ok(None);
         }
 
+        let completed = self.optimization_runtime.completed.load(Ordering::Acquire);
+        if completed != self.last_seen_optimization {
+            self.last_seen_optimization = completed;
+            // Research writes promoted strategy config durably. Apply it only
+            // while flat so an open paper position keeps its entry snapshot.
+            if !self.has_any_open_position() {
+                let _ = self.reload_config();
+            }
+        }
         let _ = self.run_discovery_scheduler(false).await;
         let _ = self.run_candle_ingestion_scheduler().await;
-        let _ = self.run_backtest_scheduler(false).await;
+        self.start_backtest_scheduler(false);
 
         let active_norm = tr_data::BYBIT_SYMBOL.to_string();
         let now_ts = chrono::Utc::now().timestamp();
