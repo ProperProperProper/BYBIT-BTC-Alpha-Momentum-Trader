@@ -636,16 +636,17 @@ impl TerminalApp {
                 }
             });
 
-            // Keep the BTC winner visible in the sidebar so the chart action is
-            // discoverable; the section is the entry point to the separate
-            // winning-parameter backtest chart.
-            let _ = collapsible_section(
-                ui,
-                "sidebar-backtest-open",
-                "Backtest Results & Winning Strats",
-                self.watchlist.len(),
-                true,
+            // Keep the BTC winner permanently visible in the sidebar. This is
+            // intentionally not persisted as a collapsible preference: the
+            // backtest chart and promoted strategy must remain discoverable
+            // after restart and layout reload.
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!("▾ Backtest Results & Winning Strats ({})", self.watchlist.len()))
+                    .font(ui_font(11.0))
+                    .color(muted()),
             );
+            ui.add_space(2.0);
             let bt_open = true;
             if bt_open {
                 for key in &self.watchlist {
