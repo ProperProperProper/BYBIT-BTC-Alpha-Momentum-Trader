@@ -249,12 +249,11 @@ impl DemoBook {
 
     /// Sync orders and activity fills from live paper account.
     pub fn sync_paper_orders_and_activities(&mut self, orders: Vec<Order>, activities: Vec<Activity>) {
-        if !orders.is_empty() {
-            self.orders = orders;
-        }
-        if !activities.is_empty() {
-            self.activities = activities;
-        }
+        // The autonomous BTC ledger is authoritative, including when it is
+        // empty after a reset.  Retaining the old demo history here makes the
+        // Activity tab show trades that no longer exist in paper_state.
+        self.orders = orders;
+        self.activities = activities;
         self.updated = Some(Utc::now());
     }
 

@@ -151,6 +151,13 @@ pub struct PaperOrder {
     pub price: f64,
     pub fill_qty: f64,
     pub fill_avg_price: f64,
+    /// Signed isolated-margin cash movement for the fill.  This is not the
+    /// position notional: entries consume margin and exits release margin plus
+    /// realised P&L.
+    #[serde(default)]
+    pub cash_flow: f64,
+    #[serde(default)]
+    pub fee: f64,
     pub create_timestamp: i64,
     pub update_timestamp: i64,
 }

@@ -908,6 +908,9 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                                 price: trade.entry_price,
                                 fill_qty: trade.qty,
                                 fill_avg_price: trade.entry_price,
+                                cash_flow: -(trade.entry_price * trade.qty / tr_data::ISOLATED_LEVERAGE as f64
+                                    + tr_data::calculate_bybit_execution_fee(trade.entry_price * trade.qty, true)),
+                                fee: tr_data::calculate_bybit_execution_fee(trade.entry_price * trade.qty, true),
                                 create_timestamp: entry_ts,
                                 update_timestamp: entry_ts,
                             });
@@ -922,6 +925,10 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                                 price: trade.exit_price,
                                 fill_qty: trade.qty,
                                 fill_avg_price: trade.exit_price,
+                                cash_flow: trade.entry_price * trade.qty / tr_data::ISOLATED_LEVERAGE as f64
+                                    + trade.gross_pnl
+                                    - tr_data::calculate_bybit_execution_fee(trade.exit_price * trade.qty, false),
+                                fee: tr_data::calculate_bybit_execution_fee(trade.exit_price * trade.qty, false),
                                 create_timestamp: exit_ts,
                                 update_timestamp: exit_ts,
                             });
