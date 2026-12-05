@@ -733,18 +733,9 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 ui.label(RichText::new("Evidence Gate:").font(mono(11.0)).color(color));
                 ui.label(RichText::new(&gate.reason).font(mono(11.0)).color(text()));
                 ui.label(RichText::new("· Auto-Switch: OFF").font(mono(11.0)).color(muted()));
-                if gate.allowed
-                    && ui.button(RichText::new("🚀 PROMOTE WINNER TO PAPER").color(up())).clicked() {
-                        if state.bot.has_open_position(&state.symbol) {
-                            state.status_message = format!("⚠️ Rejected: Cannot promote strategy while holding open position in {}", state.symbol);
-                        } else if let Some(winner) = state.sweep_results.first() {
-                            let _ = state.bot.promote_winner(&state.symbol, winner.interval, winner.params.clone());
-                            state.runner.promote_winner(&state.symbol, winner.interval, winner.params.clone());
-                            state.active_interval = normalize_strategy_interval(winner.interval);
-                            state.active_params = winner.params.clone();
-                            state.status_message = format!("Promoted {} winner into paper strategy for {}!", format_interval_label(state.active_interval), state.symbol);
-                        }
-                    }
+                if gate.allowed {
+                    ui.label(RichText::new("Unified pair promotion is automatic after the combined long/short replay; standalone rows are audit-only.").font(mono(10.0)).color(muted()));
+                }
             });
         }
 

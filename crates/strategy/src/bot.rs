@@ -685,7 +685,7 @@ impl PaperTradingBot {
             matches!(best_params.direction, crate::model::TradeDirection::Short),
             3600,
         );
-        let mut best_result = run_backtest_range_with_jepa_and_ai_mask(
+        let baseline_result = run_backtest_range_with_jepa_and_ai_mask(
             symbol,
             best_interval,
             baseline_eval_bars,
@@ -699,6 +699,16 @@ impl PaperTradingBot {
             initial_cutoff_ts,
             None,
         );
+        let mut best_result = baseline_result.clone();
+        best_result.total_trades = 0;
+        best_result.total_return_pct = 0.0;
+        best_result.max_drawdown = f64::INFINITY;
+        best_result.ending_equity = capital;
+        best_result.trades.clear();
+        // The only promotable object is a paired long/short configuration at
+        // one interval, replayed as one account. Never retain a standalone
+        // directional winner for paper execution.
+        let mut best_pair: Option<(StrategyParams, StrategyParams, usize, BacktestResult)> = None;
 
         let count = candidate_count.clamp(16, 100_000);
         let train_seed_slice = match initial_cutoff_ts {
@@ -712,7 +722,10 @@ impl PaperTradingBot {
         let jepa_opt = crate::jepa::evaluate_jepa(train_seed_slice);
         let seed_stats = format!(
             "trades={}, return_pct={:+.4}, win_rate={:.2}, profit_factor={:.3}",
-            best_result.total_trades, best_result.total_return_pct, best_result.win_rate, best_result.profit_factor
+            baseline_result.total_trades,
+            baseline_result.total_return_pct,
+            baseline_result.win_rate,
+            baseline_result.profit_factor
         );
         // Start the persistent AI/JEPA parameter-seed job from the causal
         // training prefix. It runs in the background and is consumed by the
@@ -849,18 +862,6 @@ impl PaperTradingBot {
                             .filter(|p| matches!(p.direction, crate::model::TradeDirection::Short))
                             .count(),
                     );
-                    let fold_winner_owned = [long_best.clone(), short_best.clone()]
-                        .into_iter()
-                        .flatten()
-                        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
-                        .map(|(p, _, _)| p);
-                    let fold_winner = fold_winner_owned.as_ref().unwrap_or(&self.active_params);
-
-                    let fold_mask = if matches!(fold_winner.direction, crate::model::TradeDirection::Short) {
-                        &eval_short_jepa_mask
-                    } else {
-                        &eval_long_jepa_mask
-                    };
                     let fold_oos = match (long_best.as_ref(), short_best.as_ref()) {
                         (Some((long_params, _, _)), Some((short_params, _, _))) => {
                             // The interval winner is validated as one account with
@@ -885,27 +886,13 @@ impl PaperTradingBot {
                                 end_ts,
                             )
                         }
-                        _ => run_backtest_range_with_jepa_and_ai_mask(
-                            symbol,
-                            iv,
-                            &eval_bars,
-                            fold_winner,
-                            running_cap,
-                            0.95,
-                            2.0,
-                            0.0,
-                            fold_mask,
-                            if matches!(fold_winner.direction, crate::model::TradeDirection::Short) {
-                                &eval_short_ai_mask
-                            } else {
-                                &eval_long_ai_mask
-                            },
-                            Some(start_ts),
-                            end_ts,
-                        ),
+                        _ => continue,
                     };
                     running_cap = fold_oos.ending_equity.max(0.01);
-                    latest_fold_params = fold_winner.clone();
+                    latest_fold_params = long_best
+                        .as_ref()
+                        .map(|(params, _, _)| params.clone())
+                        .unwrap_or_else(|| self.active_params.clone());
                     fold_results.push(fold_oos);
 
                     // Validate both directions independently on every OOS fold. A long
@@ -946,21 +933,6 @@ impl PaperTradingBot {
                 if !fold_results.is_empty() {
                     let stitched = stitch_walk_forward_results(symbol, iv, &latest_fold_params, capital, &fold_results);
                     let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &stitched);
-                    for (direction, results) in [("Long", &long_fold_results), ("Short", &short_fold_results)] {
-                        if !results.is_empty() {
-                            let params = results.last().map(|result| result.params.clone()).unwrap_or_default();
-                            let directional = stitch_walk_forward_results(symbol, iv, &params, capital, results);
-                            if is_promotion_eligible(&directional) {
-                                let _ = crate::storage::save_winning_strategy(
-                                    &self.config_root,
-                                    symbol,
-                                    &directional,
-                                    0,
-                                    &format!("walk_forward_{direction}"),
-                                );
-                            }
-                        }
-                    }
                     if stitched.total_trades >= MIN_PROMOTION_TRADES {
                         let qualifies = is_promotion_eligible(&stitched);
                         let current_qualifies = is_promotion_eligible(&best_result);
@@ -971,76 +943,127 @@ impl PaperTradingBot {
                                         && stitched.max_drawdown < best_result.max_drawdown)))
                         {
                             best_interval = iv;
-                            best_params = latest_fold_params;
+                            let long_params = long_fold_results
+                                .last()
+                                .map(|result| result.params.clone())
+                                .unwrap_or_else(|| self.active_params.clone());
+                            let short_params = short_fold_results
+                                .last()
+                                .map(|result| result.params.clone())
+                                .unwrap_or_else(|| self.active_params.clone());
+                            best_params = long_params.clone();
                             best_result = stitched;
+                            best_pair = Some((long_params, short_params, iv, best_result.clone()));
                         }
                     }
                     continue;
                 }
             }
 
-            // Fallback only for very short bar slices
-            let mut interval_best: Option<BacktestResult> = None;
-            for cand in candidates {
-                let cand_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(
-                    &eval_bars,
-                    matches!(cand.direction, crate::model::TradeDirection::Short),
-                );
-                let res =
-                    run_backtest_with_jepa_mask(symbol, iv, &eval_bars, cand, capital, 0.95, 2.0, 0.0, &cand_jepa_mask);
-                if interval_best.as_ref().is_none_or(|best| res.total_return_pct > best.total_return_pct) {
-                    interval_best = Some(res.clone());
-                }
-                if res.total_trades >= MIN_PROMOTION_TRADES {
-                    let qualifies = is_promotion_eligible(&res);
-                    let current_qualifies = is_promotion_eligible(&best_result);
-                    if (qualifies && !current_qualifies)
-                        || (qualifies == current_qualifies
-                            && (res.total_return_pct > best_result.total_return_pct
-                                || (res.total_return_pct == best_result.total_return_pct
-                                    && res.max_drawdown < best_result.max_drawdown)))
-                    {
-                        best_interval = iv;
-                        best_params = cand.clone();
-                        best_result = res;
-                    }
-                }
-            }
-            if let Some(interval_result) = interval_best {
-                let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &interval_result);
-            }
-        }
-
-        if !any_interval_evaluated && !bars.is_empty() {
-            for cand in &base_candidates {
-                let cand_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(
-                    bars,
-                    matches!(cand.direction, crate::model::TradeDirection::Short),
-                );
-                let res = run_backtest_with_jepa_mask(
+            // Fallback only for very short bar slices. It still selects both
+            // directions first, then scores the pair as one account.
+            let choose_directional = |direction: crate::model::TradeDirection| {
+                candidates
+                    .iter()
+                    .filter(|candidate| matches!(candidate.direction, d if d == direction))
+                    .filter_map(|candidate| {
+                        let result = run_backtest_with_jepa_mask(
+                            symbol,
+                            iv,
+                            &eval_bars,
+                            candidate,
+                            capital,
+                            0.95,
+                            2.0,
+                            0.0,
+                            &[],
+                        );
+                        (result.total_trades >= MIN_PROMOTION_TRADES).then_some((candidate.clone(), result))
+                    })
+                    .max_by(|(_, a), (_, b)| a.total_return_pct.total_cmp(&b.total_return_pct))
+            };
+            if let (Some((long_params, _)), Some((short_params, _))) = (
+                choose_directional(crate::model::TradeDirection::Long),
+                choose_directional(crate::model::TradeDirection::Short),
+            ) {
+                let combined = run_combined_backtest_range_with_jepa_and_ai_masks(
                     symbol,
-                    best_interval,
-                    bars,
-                    cand,
+                    iv,
+                    &eval_bars,
+                    &long_params,
+                    &short_params,
                     capital,
                     0.95,
                     2.0,
                     0.0,
-                    &cand_jepa_mask,
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                    None,
                 );
-                if is_promotion_eligible(&res)
-                    && (res.total_return_pct > best_result.total_return_pct
-                        || (res.total_return_pct == best_result.total_return_pct
-                            && res.max_drawdown < best_result.max_drawdown))
-                {
-                    best_params = cand.clone();
-                    best_result = res;
+                let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &combined);
+                let qualifies = is_promotion_eligible(&combined);
+                let current_qualifies = is_promotion_eligible(&best_result);
+                if qualifies && (!current_qualifies || combined.total_return_pct > best_result.total_return_pct) {
+                    best_interval = iv;
+                    best_params = long_params.clone();
+                    best_result = combined.clone();
+                    best_pair = Some((long_params, short_params, iv, combined));
+                }
+            }
+        }
+
+        if !any_interval_evaluated && !bars.is_empty() {
+            let long_params = base_candidates
+                .iter()
+                .find(|candidate| matches!(candidate.direction, crate::model::TradeDirection::Long))
+                .cloned();
+            let short_params = base_candidates
+                .iter()
+                .find(|candidate| matches!(candidate.direction, crate::model::TradeDirection::Short))
+                .cloned();
+            if let (Some(long_params), Some(short_params)) = (long_params, short_params) {
+                let combined = run_combined_backtest_range_with_jepa_and_ai_masks(
+                    symbol,
+                    best_interval,
+                    bars,
+                    &long_params,
+                    &short_params,
+                    capital,
+                    0.95,
+                    2.0,
+                    0.0,
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                    None,
+                );
+                if is_promotion_eligible(&combined) {
+                    best_params = long_params.clone();
+                    best_result = combined.clone();
+                    best_pair = Some((long_params, short_params, best_interval, combined));
                 }
             }
         }
 
         if tr_data::to_qfex_symbol(symbol) == tr_data::to_qfex_symbol(&self.active_symbol) {
             self.active_interval = best_interval;
+        }
+        if let Some((long_params, short_params, pair_interval, combined)) = best_pair {
+            let _ = crate::storage::save_unified_strategy_pair(
+                &self.config_root,
+                symbol,
+                pair_interval,
+                &long_params,
+                &short_params,
+                &combined,
+                0,
+                "unified_long_short_winner",
+            );
         }
         if best_result.total_trades > 0 && best_result.total_return_pct > 0.0 {
             let _ = crate::storage::save_profitable_params(
@@ -1441,7 +1464,6 @@ impl PaperTradingBot {
             match self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 100_000 }) {
                 Ok((params, res)) if res.total_trades > 0 => {
                     let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &res);
-                    let _ = crate::storage::save_winning_strategy(&self.config_root, sym, &res, 0, "interval_winner");
                     // Update params/interval for symbols already in the list ONLY if they have no open position.
                     let norm_sym = tr_data::to_qfex_symbol(sym);
                     if existing_active.contains(&norm_sym)
@@ -1583,15 +1605,6 @@ impl PaperTradingBot {
         }
 
         ranked.truncate(Self::MAX_WATCHLIST_SYMBOLS);
-        for (rank, result) in ranked.iter().take(5).enumerate() {
-            let _ = crate::storage::save_winning_strategy(
-                &self.config_root,
-                &result.symbol,
-                result,
-                rank + 1,
-                "cycle_top5",
-            );
-        }
         self.top_six_candidates = ranked;
         if !results.is_empty() {
             let _ = crate::storage::clear_pending_strategy_preview(&self.config_root, tr_data::BYBIT_SYMBOL);
@@ -1761,28 +1774,16 @@ impl PaperTradingBot {
             // must never alter crypto strategy cadence.
             let strat_interval = raw_interval;
             let active_short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
-            let long_params = crate::storage::load_promoted_params_for_direction(
-                &self.config_root,
-                &sym,
-                strat_interval,
-                crate::model::TradeDirection::Long,
-            )
-            .unwrap_or_else(|| {
-                let mut p = strat_params.clone();
-                p.direction = crate::model::TradeDirection::Long;
-                p
-            });
-            let short_params = crate::storage::load_promoted_params_for_direction(
-                &self.config_root,
-                &sym,
-                strat_interval,
-                crate::model::TradeDirection::Short,
-            )
-            .unwrap_or_else(|| {
-                let mut p = strat_params.clone();
-                p.direction = crate::model::TradeDirection::Short;
-                p
-            });
+            let (long_params, short_params) =
+                crate::storage::load_unified_promoted_params(&self.config_root, &sym, strat_interval).unwrap_or_else(
+                    || {
+                        let mut long = strat_params.clone();
+                        long.direction = crate::model::TradeDirection::Long;
+                        let mut short = strat_params.clone();
+                        short.direction = crate::model::TradeDirection::Short;
+                        (long, short)
+                    },
+                );
 
             // Live signals must have enough persisted 1m history for the
             // selected aggregate interval and grid lookback. A fresh process

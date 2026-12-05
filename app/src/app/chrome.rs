@@ -659,13 +659,7 @@ impl TerminalApp {
                 } else {
                     active_strategy.as_ref().map(|cfg| cfg.interval).unwrap_or(1)
                 });
-                let direction = active_strategy
-                    .as_ref()
-                    .map(|cfg| match cfg.params.direction {
-                        tr_strategy::TradeDirection::Long => "LONG",
-                        tr_strategy::TradeDirection::Short => "SHORT",
-                    })
-                    .unwrap_or("UNKNOWN");
+                let direction = if active_strategy.is_some() { "UNIFIED" } else { "UNKNOWN" };
 
                 let tf = tr_strategy::strategy_timeframe(interval);
 

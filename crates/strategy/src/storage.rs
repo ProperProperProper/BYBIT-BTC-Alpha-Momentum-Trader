@@ -158,85 +158,118 @@ pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, ra
     Ok(())
 }
 
-/// Loads a persisted, promotion-qualified strategy for an exact interval.
-/// Research/config defaults are deliberately not valid backtest-chart inputs.
-pub fn load_promoted_params(root: &Path, _symbol: &str, interval: usize) -> Option<StrategyParams> {
-    let conn = open_param_db(root).ok()?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT created_at, params_json, result_json FROM winning_strategies
-             WHERE symbol = ?1 ORDER BY created_at DESC, rank ASC",
-        )
-        .ok()?;
-    let rows = stmt
-        .query_map(params![tr_data::BYBIT_SYMBOL], |row| {
-            let created_at: i64 = row.get(0)?;
-            let params_json: String = row.get(1)?;
-            let result_json: String = row.get(2)?;
-            Ok((created_at, params_json, result_json))
-        })
-        .ok()?;
-    let mut latest_batch: Option<i64> = None;
-    let requested_interval = crate::optimizer::normalize_strategy_interval(interval);
-    for row in rows.flatten() {
-        let (created_at, params_json, result_json) = row;
-        let Ok(result) = serde_json::from_str::<BacktestResult>(&result_json) else { continue };
-        if !crate::optimizer::is_promotion_eligible(&result) {
-            continue;
-        }
-        latest_batch.get_or_insert(created_at);
-        if Some(created_at) == latest_batch
-            && crate::optimizer::normalize_strategy_interval(result.interval) == requested_interval
-            && let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json)
-        {
-            return Some(params);
-        }
+/// Persist both sides of one unified long/short winner as one atomic research
+/// batch. Both rows intentionally share the same interval, result, rank, and
+/// timestamp so paper execution cannot load mismatched directional winners.
+#[allow(clippy::too_many_arguments)]
+pub fn save_unified_strategy_pair(
+    root: &Path,
+    symbol: &str,
+    interval: usize,
+    long_params: &StrategyParams,
+    short_params: &StrategyParams,
+    combined: &BacktestResult,
+    rank: usize,
+    source: &str,
+) -> Result<()> {
+    if !crate::optimizer::is_promotion_eligible(combined) {
+        return Ok(());
     }
-    None
+    let conn = open_param_db(root)?;
+    let created_at = chrono::Utc::now().timestamp();
+    let mut long_result = combined.clone();
+    long_result.interval = interval;
+    long_result.params = long_params.clone();
+    let mut short_result = combined.clone();
+    short_result.interval = interval;
+    short_result.params = short_params.clone();
+    for (params, result) in [(long_params, long_result), (short_params, short_result)] {
+        conn.execute(
+            "INSERT INTO winning_strategies(symbol,interval,direction,rank,source,params_json,result_json,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                symbol,
+                interval as i64,
+                format!("{:?}", params.direction),
+                rank as i64,
+                source,
+                serde_json::to_string(params)?,
+                serde_json::to_string(&result)?,
+                created_at,
+            ],
+        )?;
+    }
+    Ok(())
 }
 
-/// Loads the newest promotion-qualified strategy for one exact direction and
-/// interval. Long and short winners are intentionally independent so paper
-/// execution can evaluate both sides before choosing or reversing exposure.
+/// Loads a persisted, promotion-qualified strategy for an exact interval.
+/// Research/config defaults are deliberately not valid backtest-chart inputs.
+pub fn load_promoted_params(root: &Path, symbol: &str, interval: usize) -> Option<StrategyParams> {
+    // Compatibility API: promotion is now a paired unified result. Return its
+    // long side only for legacy callers; paper execution loads both sides.
+    load_unified_promoted_params(root, symbol, interval).map(|(long, _short)| long)
+}
+
+/// Loads one side of the newest unified promotion-qualified pair. Standalone
+/// directional rows are audit-only and can never be activated for paper.
 pub fn load_promoted_params_for_direction(
     root: &Path,
     symbol: &str,
     interval: usize,
     direction: crate::model::TradeDirection,
 ) -> Option<StrategyParams> {
+    let (long, short) = load_unified_promoted_params(root, symbol, interval)?;
+    Some(match direction {
+        crate::model::TradeDirection::Long => long,
+        crate::model::TradeDirection::Short => short,
+    })
+}
+
+/// Loads the two sides of one unified winner batch. A pair is valid only when
+/// both directions share the requested interval and exact creation timestamp.
+pub fn load_unified_promoted_params(
+    root: &Path,
+    symbol: &str,
+    interval: usize,
+) -> Option<(StrategyParams, StrategyParams)> {
     let conn = open_param_db(root).ok()?;
-    // Research still uses the full rolling 48-hour window, but paper execution
-    // must follow a fresh regime winner. Never activate a promotion older than
-    // 24 hours, even if it remains in the persistent research history.
-    const ACTIVE_WINNER_MAX_AGE_SECONDS: i64 = 24 * 60 * 60;
-    let cutoff = chrono::Utc::now().timestamp() - ACTIVE_WINNER_MAX_AGE_SECONDS;
+    let cutoff = chrono::Utc::now().timestamp() - 24 * 60 * 60;
+    let requested_interval = crate::optimizer::normalize_strategy_interval(interval);
     let mut stmt = conn
         .prepare(
-            "SELECT params_json, result_json FROM winning_strategies
-             WHERE symbol = ?1 AND direction = ?2 AND created_at >= ?3
-             ORDER BY created_at DESC, rank ASC",
+            "SELECT created_at,direction,params_json,result_json FROM winning_strategies
+             WHERE symbol = ?1 AND source = 'unified_long_short_winner' AND interval = ?2 AND created_at >= ?3
+             ORDER BY created_at DESC",
         )
         .ok()?;
-    let wanted_direction = format!("{direction:?}");
-    let requested_interval = crate::optimizer::normalize_strategy_interval(interval);
     let rows = stmt
-        .query_map(params![symbol, wanted_direction, cutoff], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        .query_map(params![symbol, requested_interval as i64, cutoff], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
         })
         .ok()?;
+    let mut latest_batch = None;
+    let mut long = None;
+    let mut short = None;
     for row in rows.flatten() {
-        let (params_json, result_json) = row;
-        let Ok(result) = serde_json::from_str::<BacktestResult>(&result_json) else { continue };
-        if !crate::optimizer::is_promotion_eligible(&result)
-            || crate::optimizer::normalize_strategy_interval(result.interval) != requested_interval
-        {
-            continue;
+        let (created_at, direction, params_json, result_json) = row;
+        if latest_batch.is_none() {
+            latest_batch = Some(created_at);
         }
-        if let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json) {
-            return Some(params);
+        if Some(created_at) != latest_batch {
+            break;
+        }
+        let result = serde_json::from_str::<BacktestResult>(&result_json).ok()?;
+        if !crate::optimizer::is_promotion_eligible(&result) {
+            return None;
+        }
+        let params = serde_json::from_str::<StrategyParams>(&params_json).ok()?;
+        match direction.as_str() {
+            "Long" => long = Some(params),
+            "Short" => short = Some(params),
+            _ => {}
         }
     }
-    None
+    Some((long?, short?))
 }
 
 /// Loads the best currently persisted, promotion-qualified BTCUSDT result.
@@ -247,7 +280,8 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
     let mut stmt = conn
         .prepare(
             "SELECT created_at, result_json FROM winning_strategies
-             WHERE symbol = ?1 ORDER BY created_at DESC, rank ASC",
+             WHERE symbol = ?1 AND source = 'unified_long_short_winner'
+             ORDER BY created_at DESC, rank ASC",
         )
         .ok()?;
     let rows = stmt

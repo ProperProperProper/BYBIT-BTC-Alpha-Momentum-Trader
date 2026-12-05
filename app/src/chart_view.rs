@@ -1488,28 +1488,15 @@ impl ChartState {
             self.backtest_markers_loaded = true;
             return;
         }
-        let long_params = tr_strategy::load_promoted_params_for_direction(
-            &data_root,
-            tr_data::BYBIT_SYMBOL,
-            chart_interval,
-            tr_strategy::TradeDirection::Long,
-        )
-        .unwrap_or_else(|| {
-            let mut params = active_strategy.params.clone();
-            params.direction = tr_strategy::TradeDirection::Long;
-            params
-        });
-        let short_params = tr_strategy::load_promoted_params_for_direction(
-            &data_root,
-            tr_data::BYBIT_SYMBOL,
-            chart_interval,
-            tr_strategy::TradeDirection::Short,
-        )
-        .unwrap_or_else(|| {
-            let mut params = active_strategy.params.clone();
-            params.direction = tr_strategy::TradeDirection::Short;
-            params
-        });
+        let (long_params, short_params) =
+            tr_strategy::load_unified_promoted_params(&data_root, tr_data::BYBIT_SYMBOL, chart_interval)
+                .unwrap_or_else(|| {
+                    let mut long = active_strategy.params.clone();
+                    long.direction = tr_strategy::TradeDirection::Long;
+                    let mut params = active_strategy.params.clone();
+                    params.direction = tr_strategy::TradeDirection::Short;
+                    (long, params)
+                });
         let interval = chart_interval;
 
         let agg_bars = if self.tf == tr_core::Timeframe::M1 && interval > 1 {

@@ -504,10 +504,11 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
     // source-candle index. Build a timestamp-aligned event stream once; this
     // also permits different long/short lookbacks without pairing unrelated
     // candles.
-    let mut events = Vec::new();
+    let mut aligned_signals: Vec<(Option<&crate::model::StrategySignal>, Option<&crate::model::StrategySignal>)> =
+        Vec::with_capacity(candles.len());
     let mut long_cursor = 0usize;
     let mut short_cursor = 0usize;
-    for (source_idx, candle) in candles.iter().enumerate() {
+    for candle in candles {
         while long_cursor < long_signals.len() && long_signals[long_cursor].bar_time < candle.ts {
             long_cursor += 1;
         }
@@ -518,9 +519,7 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             .then(|| &long_signals[long_cursor]);
         let short_sig = (short_cursor < short_signals.len() && short_signals[short_cursor].bar_time == candle.ts)
             .then(|| &short_signals[short_cursor]);
-        if long_sig.is_some() || short_sig.is_some() {
-            events.push((source_idx, candle, long_sig, short_sig));
-        }
+        aligned_signals.push((long_sig, short_sig));
     }
     let slip = slippage_bps / 10000.0;
     let leverage = tr_data::ISOLATED_LEVERAGE as f64;
@@ -533,7 +532,8 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
     let mut max_drawdown: f64 = 0.0;
     let mut last_in_window_sig: Option<&crate::model::StrategySignal> = None;
 
-    for (_idx, candle, long_sig, short_sig) in events {
+    for (source_idx, candle) in candles.iter().enumerate() {
+        let (long_sig, short_sig) = aligned_signals[source_idx];
         let signal_ts = long_sig.or(short_sig).map(|sig| sig.bar_time).unwrap_or(candle.ts);
         if let Some(cutoff) = oos_start_ts
             && signal_ts < cutoff
@@ -546,7 +546,9 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             break;
         }
         let execution_open = candle.open;
-        last_in_window_sig = long_sig.or(short_sig);
+        if long_sig.is_some() || short_sig.is_some() {
+            last_in_window_sig = long_sig.or(short_sig);
+        }
 
         // A queued close and opposite entry are both filled at this candle's
         // open, matching the paper engine's same-tick reversal behavior.
