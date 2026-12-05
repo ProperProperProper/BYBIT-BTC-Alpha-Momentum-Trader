@@ -427,7 +427,7 @@ pub fn generate_jepa_informed_candidates(
     }
     let high_surprise = jepa.is_some_and(|j| j.regime_surprise > j.surprise_p90.max(0.08));
     let bullish = jepa.is_some_and(|j| j.direction == "BULLISH" && j.confidence >= 0.45);
-    let bearish = jepa.is_some_and(|j| j.direction == "BEARISH");
+    let bearish = jepa.is_some_and(|j| j.direction == "BEARISH" && j.confidence >= 0.45);
 
     let entry_modes = if bullish {
         [EntryMode::TopBreakout, EntryMode::UpperHalfCross, EntryMode::TopBreakout, EntryMode::AnyGridCross]
