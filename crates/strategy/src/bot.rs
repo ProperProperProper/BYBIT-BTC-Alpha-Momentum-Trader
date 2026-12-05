@@ -73,6 +73,43 @@ fn best_in_sample_candidate(
     best
 }
 
+/// Runs a display-only long/short preview when no causal AI direction exists
+/// yet. JEPA and real persisted candles are still applied, but the result is
+/// explicitly kept out of executable evidence and promotion until the AI gate
+/// supplies BUY/SELL history.
+fn provisional_preview_candidates(
+    symbol: &str,
+    bars_1m: &[Bar],
+    capital: f64,
+    candidates: &[StrategyParams],
+) -> Vec<BacktestResult> {
+    let mut results = Vec::new();
+    for &interval in STRATEGY_INTERVALS.iter() {
+        let candles = resolve_interval_bars(bars_1m, None, interval);
+        if candles.len() < 10 {
+            continue;
+        }
+        let long_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&candles, false);
+        let short_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&candles, true);
+        for params in candidates {
+            let mask =
+                if matches!(params.direction, crate::model::TradeDirection::Short) { &short_mask } else { &long_mask };
+            let result = run_backtest_with_jepa_mask(symbol, interval, &candles, params, capital, 0.95, 2.0, 0.0, mask);
+            if result.total_trades > 0 {
+                results.push(result);
+            }
+        }
+    }
+    results.sort_by(|a, b| {
+        b.total_return_pct
+            .total_cmp(&a.total_return_pct)
+            .then_with(|| a.max_drawdown.total_cmp(&b.max_drawdown))
+            .then_with(|| b.win_rate.total_cmp(&a.win_rate))
+    });
+    results.truncate(6);
+    results
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct PersistedPaperState {
     #[serde(default = "default_state_version")]
@@ -784,13 +821,16 @@ impl PaperTradingBot {
                     symbol,
                     format!("Active interval: {}m\nRecent completed BTCUSDT candles: {}", iv, context),
                     900,
-                    false,
+                    jepa_opt.as_ref().is_some_and(|forecast| forecast.direction == "BEARISH"),
                 );
+                let preview = provisional_preview_candidates(symbol, bars, capital, &base_candidates);
+                let _ = crate::storage::save_pending_strategy_preview(&self.config_root, symbol, &preview);
+                self.top_six_candidates = preview;
                 self.status_message = format!(
-                    "AI history pending for {}: started persisted decision refresh; optimization will resume after a causal BUY/SELL decision is stored",
+                    "AI history pending for {}: long/short provisional PnL preview stored; promotion waits for a causal BUY/SELL decision",
                     symbol
                 );
-                bail!("AI decision history pending for {}; no strategy result was recorded", symbol);
+                bail!("AI decision history pending for {}; provisional long/short preview stored", symbol);
             }
 
             // Recompute the longest-interval JEPA forecast so regime bias reflects its structure cleanly.
@@ -1631,6 +1671,9 @@ impl PaperTradingBot {
             );
         }
         self.top_six_candidates = ranked;
+        if !results.is_empty() {
+            let _ = crate::storage::clear_pending_strategy_preview(&self.config_root, tr_data::BYBIT_SYMBOL);
+        }
 
         self.pending_full_universe_test = false;
         self.last_session_open = Some(in_session);
@@ -1729,6 +1772,10 @@ impl PaperTradingBot {
             && !status.is_empty()
         {
             self.backtest_cycle_status = status.clone();
+        }
+        if self.top_six_candidates.is_empty() {
+            self.top_six_candidates =
+                crate::storage::load_pending_strategy_preview(&self.config_root, &self.active_symbol);
         }
         let completed = self.optimization_runtime.completed.load(Ordering::Acquire);
         if completed != self.last_seen_optimization {
@@ -1914,63 +1961,6 @@ impl PaperTradingBot {
                     && sig.exit_signal
                 {
                     exit_reason = Some(if short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" });
-                }
-
-                // Signal-only JEPA & AI exit assessment: allow extending profit take on
-                // TAKE_PROFIT or grid exits only when the direction remains supportive
-                // (never override hard STOP_LOSS or TRAILING_STOP).
-                if let Some(reason) = exit_reason
-                    && (reason == "TAKE_PROFIT"
-                        || reason == "OPEN_CROSSED_GRID_DOWN"
-                        || reason == "OPEN_CROSSED_GRID_UP"
-                        || reason == "QUOTE_CROSSED_GRID_DOWN")
-                {
-                    let jepa_forecast = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
-                    let jepa_dir = jepa_forecast.as_ref().map(|j| j.direction).unwrap_or("NEUTRAL");
-                    let jepa_conf = jepa_forecast.as_ref().map(|j| j.confidence).unwrap_or(0.0);
-                    let cached_agent = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600);
-                    let ai_supports_direction = cached_agent
-                        .as_ref()
-                        .is_some_and(|(stance, _, _)| crate::trading_agents::stance_allows_direction(*stance, short));
-                    let bg_ctx = format!(
-                        "Strategy: DRBT-Grid | Symbol: {} | Interval: {} | Signal: EXIT ({}) | JEPA: {} ({:.0}%) | LastPx: {:.2}",
-                        sym,
-                        strat_iv_label,
-                        reason,
-                        jepa_dir,
-                        jepa_conf * 100.0,
-                        current_price
-                    );
-                    let _ = crate::trading_agents::trigger_background_agent_if_stale(
-                        &self.config_root,
-                        &sym,
-                        bg_ctx,
-                        900,
-                        short,
-                    );
-                    // Extend only when JEPA and AI support the current direction:
-                    // bullish/BUY for longs, bearish/SELL for shorts.
-                    let jepa_supports_direction = if short {
-                        jepa_dir == "BEARISH" && jepa_conf >= 0.60
-                    } else {
-                        jepa_dir == "BULLISH" && jepa_conf >= 0.60
-                    };
-                    let ai_supports_without_adverse_jepa =
-                        ai_supports_direction && if short { jepa_dir != "BULLISH" } else { jepa_dir != "BEARISH" };
-                    if jepa_supports_direction || ai_supports_without_adverse_jepa {
-                        exit_reason = None;
-                        pos.trailing_armed = true;
-                        pos.peak_price =
-                            if short { pos.peak_price.min(current_price) } else { pos.peak_price.max(current_price) };
-                        pos.trailing_stop_price = risk_tracker.trailing_stop_price();
-                        self.status_message = format!(
-                            "HOLD {} ({}): JEPA={} ({:.0}%) extending profit take (trailing armed)",
-                            sym,
-                            reason,
-                            jepa_dir,
-                            jepa_conf * 100.0
-                        );
-                    }
                 }
 
                 if let Some(reason) = exit_reason {

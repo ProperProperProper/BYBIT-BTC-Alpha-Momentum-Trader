@@ -438,7 +438,14 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     .iter()
                     .map(|r| format!("{} ({} {:.1}% WR / {:+.2}%)", r.symbol, format_interval_label(r.interval), r.win_rate, r.total_return_pct))
                     .collect();
-                ui.label(RichText::new(format!("Top-6 Candidates: {}", top_str.join(" · "))).font(mono(10.0)).color(up()));
+                let preview_label = if snap.backtest_cycle_status.contains("AI")
+                    || state.bot.status_message.contains("AI history pending")
+                {
+                    "Provisional Top-6 (AI pending)"
+                } else {
+                    "Top-6 Candidates"
+                };
+                ui.label(RichText::new(format!("{preview_label}: {}", top_str.join(" · "))).font(mono(10.0)).color(up()));
             }
             ui.label(RichText::new(format!("Status: {}", state.bot.status_message)).font(mono(10.0)).color(muted()));
         });

@@ -474,7 +474,24 @@ pub fn trigger_background_agent_if_stale(
     let sym_owned = qfex_sym.clone();
     std::thread::spawn(move || {
         crate::governor::apply_cooling_qos();
-        let _ = run_native_agents_with_dir(&sym_owned, &context, &cfg, Some(&dir_buf));
+        if let Ok(report) = run_native_agents_with_dir(&sym_owned, &context, &cfg, Some(&dir_buf))
+            && matches!(parse_agent_stance(&report.decision), AgentStance::Hold)
+        {
+            // The unified strategy must always choose a side. If the provider
+            // violates the BUY/SELL-only contract, persist the requested signal
+            // direction rather than leaving the paper engine in a HOLD deadlock.
+            let forced = if short { "SELL" } else { "BUY" };
+            save_agent_memory(
+                Some(&dir_buf),
+                AgentMemoryEntry {
+                    ticker: sym_owned.clone(),
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                    decision: format!(
+                        "{forced} Direction selected by unified long/short fallback after provider returned HOLD"
+                    ),
+                },
+            );
+        }
         if let Some(m) = AGENT_INFLIGHT.get()
             && let Ok(mut guard) = m.lock()
         {
@@ -594,7 +611,7 @@ pub fn run_native_agents_with_dir(
 
     let decision = sanitize_plain_text(&chat_completion(
         cfg,
-        "You are a DRBT-Grid Portfolio Manager. Output BUY, SELL, or HOLD on the first word followed by a 2-sentence plain-ASCII rationale (no LaTeX, no markdown fences) based strictly on the current bars, JEPA state, and active interval.",
+        "You are a DRBT-Grid Portfolio Manager for a unified long/short BTCUSDT strategy. Output BUY or SELL on the first word; HOLD is forbidden. Choose the stronger direction even when confidence is modest, then give a 2-sentence plain-ASCII rationale (no LaTeX, no markdown fences) based strictly on the current bars, JEPA state, and active interval.",
         &format!(
             "Symbol: {qfex_sym}\nContext:\n{market_context}\nTechnical:\n{technical}\nBull:\n{bull_case}\nBear:\n{bear_case}\nRisk:\n{risk_review}"
         ),

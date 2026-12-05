@@ -68,7 +68,7 @@ Paper charts and backtest/winning-strategy charts are separate, but an open back
 JEPA trains incrementally from persisted BTCUSDT bars and supplies causal regime information to optimization and paper entry gates. Its learned weights, agent memory, and decisions are persisted in learning.sqlite3. The direction-matched causal AI decision gate is mandatory in paper trading, backtesting, and optimization; the optional native agent pipeline only adds bounded parameter seeds and decision context through an OpenAI-compatible local gateway or NVIDIA NIM.
 
 AI and JEPA cannot override hard stop-loss or trailing-stop exits. No model can change the BTCUSDT-only instrument rule or create an order without a matching paper signal.
-On a fresh install, optimization first starts the persisted native-agent refresh and remains pending until a causal, direction-matched AI decision has been stored; empty AI history is never reported as a zero-trade strategy result or promoted.
+On a fresh install, optimization starts the persisted native-agent refresh immediately and evaluates both long and short candidates without waiting. Those results are stored separately as provisional AI-pending previews; they are never treated as executable evidence or promoted until a causal, direction-matched AI decision is stored.
 
 ## Build and run
 
