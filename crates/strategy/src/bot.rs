@@ -212,6 +212,7 @@ pub struct PaperTradingBot {
     pub total_super_balance: f64,
     /// Available Cash Balance (USD).
     pub paper_balance: f64,
+    pub live_bybit_balance: Option<f64>,
     pub last_trade: Option<Trade>,
     pub trade_history: Vec<Trade>,
     pub last_alert: Option<SignalAlert>,
@@ -273,6 +274,7 @@ impl PaperTradingBot {
             trailing_armed: false,
             total_super_balance: DEFAULT_TESTING_BALANCE,
             paper_balance: DEFAULT_TESTING_BALANCE,
+            live_bybit_balance: None,
             last_trade: None,
             trade_history: Vec::new(),
             last_alert: None,
@@ -2147,7 +2149,10 @@ impl PaperTradingBot {
                 {
                     if sym == tr_data::BYBIT_SYMBOL && self.bybit.has_read_credentials() {
                         match self.bybit.live_wallet_balance().await {
-                            Ok(live_bal) => self.paper_balance = live_bal,
+                            Ok(live_bal) => {
+                                self.paper_balance = live_bal;
+                                self.live_bybit_balance = Some(live_bal);
+                            }
                             Err(error) => tracing::warn!(%error, symbol = %sym, "failed to sync live Bybit wallet balance; using persisted paper_balance"),
                         }
                     }

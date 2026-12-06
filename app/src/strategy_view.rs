@@ -185,6 +185,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
     let snap = state.runner.get_snapshot();
     state.bot.running = snap.running;
     state.bot.paper_balance = snap.paper_balance;
+    state.bot.live_bybit_balance = snap.live_bybit_balance;
     state.bot.total_super_balance = snap.total_super_balance;
     state.bot.position_qty = snap.position_qty;
     state.bot.entry_price = snap.entry_price;
@@ -492,6 +493,12 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         // Real-time execution stats card
         ui.horizontal(|ui| {
             metric_card(ui, "Paper Cash (USD)", &format!("${:.2} USD", state.bot.paper_balance), amber());
+            let bybit_str = state
+                .bot
+                .live_bybit_balance
+                .map(|b| format!("${b:.2} USD"))
+                .unwrap_or_else(|| "Syncing…".to_string());
+            metric_card(ui, "Bybit Account (USD)", &bybit_str, up());
             let pos_str = if state.bot.position_qty > 0.0 {
                 format!("{:.3} shs @ ${:.2}", state.bot.position_qty, state.bot.entry_price)
             } else {

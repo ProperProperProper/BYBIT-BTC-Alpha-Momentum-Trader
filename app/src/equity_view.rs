@@ -17,6 +17,7 @@ pub struct EquityPoint {
     pub ts: i64,
     pub time_str: String,
     pub equity: f64,
+    pub bybit_equity: Option<f64>,
     pub cash: f64,
     pub pos_val: f64,
     pub trade_desc: Option<String>,
@@ -48,6 +49,7 @@ pub struct SessionTrade {
     pub price: f64,
     pub value: f64,
     pub equity: f64,
+    pub bybit_equity: Option<f64>,
     pub pnl_at_time: f64,
 }
 
@@ -90,6 +92,7 @@ pub fn calculate_session_equity(book: &DemoBook) -> SessionData {
                     ts: now.timestamp() - 3600,
                     time_str: "09:30".into(),
                     equity: cash,
+                    bybit_equity: None,
                     cash,
                     pos_val: 0.0,
                     trade_desc: None,
@@ -99,6 +102,7 @@ pub fn calculate_session_equity(book: &DemoBook) -> SessionData {
                     ts: now.timestamp(),
                     time_str: now.format("%H:%M").to_string(),
                     equity: cash,
+                    bybit_equity: None,
                     cash,
                     pos_val: 0.0,
                     trade_desc: None,
@@ -142,6 +146,7 @@ pub fn calculate_session_equity(book: &DemoBook) -> SessionData {
             ts: first_ts.saturating_sub(60),
             time_str: "Open".into(),
             equity: starting_cash,
+            bybit_equity: None,
             cash: starting_cash,
             pos_val: 0.0,
             trade_desc: Some("Session Start".into()),
@@ -185,6 +190,7 @@ pub fn calculate_session_equity(book: &DemoBook) -> SessionData {
             ts,
             time_str: time_str.clone(),
             equity: eq,
+            bybit_equity: None,
             cash: sim_cash,
             pos_val,
             trade_desc: Some(trade_desc),
@@ -199,6 +205,7 @@ pub fn calculate_session_equity(book: &DemoBook) -> SessionData {
             price: px,
             value: val,
             equity: eq,
+            bybit_equity: None,
             pnl_at_time,
         });
     }
@@ -328,8 +335,19 @@ pub fn equity_curve(ui: &mut Ui, book: &DemoBook) -> Vec<Action> {
         fill_pts.push(pos2(plot.left(), plot.bottom()));
         p.add(egui::Shape::convex_polygon(fill_pts, line_col.gamma_multiply(0.12), Stroke::NONE));
 
-        // Draw main curve line
+        // Draw main curve line (Paper)
         p.add(egui::Shape::line(pts.clone(), Stroke::new(2.4, line_col)));
+
+        // Draw second line (Bybit Account) on the same chart
+        let bybit_pts: Vec<Pos2> = data
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, pt)| pt.bybit_equity.map(|eq| pos2(x_of(i), y_of(eq))))
+            .collect();
+        if bybit_pts.len() >= 2 {
+            p.add(egui::Shape::line(bybit_pts, Stroke::new(2.0, theme::cyan())));
+        }
 
         // Hover crosshair and tooltip
         if let Some(mouse) = resp.hover_pos()
