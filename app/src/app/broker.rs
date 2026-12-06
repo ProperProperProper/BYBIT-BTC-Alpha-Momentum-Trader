@@ -532,7 +532,7 @@ impl TerminalApp {
                     {
                         self.broker.testing = true;
                         self.broker.message = Some((
-                            "Bybit BTCUSDT market feed is configured; authenticated access is read-only and trading is local paper only."
+                            "Bybit BTCUSDT market feed is configured; approved paper signals may mirror live when trading credentials are available."
                                 .into(),
                             false,
                         ));
@@ -582,7 +582,10 @@ impl TerminalApp {
             ui,
             "2. DRBT-Grid runs local paper fills using the Bybit maker/taker fee model and 9x isolated risk model.",
         );
-        note(ui, "3. Keychain credentials are read-only authenticated access; no Bybit order endpoint is enabled.");
+        note(
+            ui,
+            "3. Keychain credentials support authenticated BTCUSDT reconciliation and approved paper-signal mirroring; manual UI orders remain disabled.",
+        );
     }
 }
 

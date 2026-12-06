@@ -21,12 +21,12 @@ pub const BYBIT_SYMBOL: &str = "BTCUSDT";
 pub const BYBIT_NATIVE_KLINE_INTERVALS_MINUTES: &[usize] = &[1, 3, 5, 15, 30, 60];
 pub const BYBIT_CATEGORY: &str = "linear";
 pub const BYBIT_API_BASE: &str = "https://api.bybit.com";
-/// Hard safety gate: this build can authenticate for read-only account checks,
-/// but it must never submit an order until the project rule is explicitly changed.
+/// The paper engine remains the sole strategy authority; live orders are only
+/// submitted as exact mirrors of approved paper signals.
 pub const PAPER_ONLY: bool = true;
-// Hard-disabled until the user explicitly authorizes live order placement in a
-// separate instruction. Do not make this configurable through the environment.
-pub const LIVE_MIRROR_ENABLED: bool = false;
+// Explicitly enabled by the project owner. Keep this compile-time fixed rather
+// than making live execution configurable through the environment or UI.
+pub const LIVE_MIRROR_ENABLED: bool = true;
 pub const ISOLATED_LEVERAGE: u8 = 9;
 pub const MAX_CONCURRENT_POSITIONS: usize = 1;
 pub const MAKER_FEE_RATE: f64 = 0.0002;
@@ -755,7 +755,7 @@ mod tests {
     #[allow(clippy::assertions_on_constants)]
     fn hard_rules_are_fixed() {
         assert!(PAPER_ONLY);
-        assert!(!LIVE_MIRROR_ENABLED);
+        assert!(LIVE_MIRROR_ENABLED);
         assert_eq!(BYBIT_SYMBOL, "BTCUSDT");
         assert_eq!(ISOLATED_LEVERAGE, 9);
         assert_eq!(MAX_CONCURRENT_POSITIONS, 1);

@@ -205,11 +205,11 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         }
     }
 
-    ui.label("Bybit BTCUSDT · linear perpetual · isolated 9x · PAPER ONLY");
+    ui.label("Bybit BTCUSDT · linear perpetual · isolated 9x · PAPER AUTHORITY + LIVE MIRROR");
     ui.label(if state.bot.bybit.has_read_credentials() {
-        "Authenticated Bybit read-only access: available from Keychain"
+        "Authenticated Bybit trading access: available from Keychain"
     } else {
-        "Bybit read-only credentials unavailable; public market data remains enabled"
+        "Bybit trading credentials unavailable; live mirroring is blocked"
     });
 
     if let Ok(mut guard) = state.agent_rx.lock()

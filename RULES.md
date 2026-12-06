@@ -21,12 +21,11 @@
 - **Single Concurrent Position:** Maximum **`1`** open position at any time (`MAX_CONCURRENT_POSITIONS = 1`).
 - Never open a new position while any position is already open (or pending fill).
 
-## 5. Execution Hard Rule (Paper Only)
+## 5. Execution Hard Rule (Paper Authority With Explicit Live Mirror)
 - **Paper Signal Is the Sole Decision Source:** The local paper engine is the only execution authority. Entries/exits must pass all existing JEPA, AI, risk, one-position, sizing, and isolated-9x simulation gates.
-- **Read-Only Bybit Access:** Keychain credentials may be used for authenticated account/position reads and verification only. This build must not submit live orders.
-- **Explicit authorization required:** Live order placement remains disabled until the user explicitly says to enable it; no code, environment variable, UI action, or restart may infer that authorization.
-- **Fail Closed:** Any attempted live-order path must be rejected before an authenticated order request is constructed or sent. Persist the rejection and keep the paper state authoritative.
-- **No Duplicate Exposure:** Reconcile the one-position limit and use `reduceOnly` for exits. Live execution remains disabled when credentials are unavailable.
+- **Explicit authorization granted:** Approved paper signals may mirror to Bybit live orders. No code, environment variable, UI action, or restart may create an independent live trading decision.
+- **Fail Closed:** Live mirroring must be rejected before an authenticated order request is constructed or sent when credentials, BTCUSDT position reconciliation, BBO freshness, or order-fill confirmation is unavailable. Keep paper state authoritative.
+- **No Duplicate Exposure:** Reconcile the one-position limit and use `reduceOnly` for exits. Live mirroring remains disabled when credentials are unavailable.
 
 ## 6. Market Data Hard Rule (Real Data Only — No Synthetic or Fake Data)
 - **Real Bybit Data Only:** All candles (`1m` klines), quotes/BBO, order books, trades, and funding rates for `BTCUSDT` Perpetual must come strictly from **real Bybit market data** (REST/WebSocket + persisted `bars.sqlite3` cache of real bars).
