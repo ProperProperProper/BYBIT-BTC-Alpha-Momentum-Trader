@@ -377,7 +377,12 @@ fn toolbar(
                 {
                     out.push(PortAction::TradingSettings);
                 }
-                ui.label(RichText::new("Paper trading · virtual cash").font(ui_font(11.0)).color(muted()));
+                let subtitle = if tr_data::LIVE_MIRROR_ENABLED {
+                    "Paper + Live Mirror · Bybit UTA"
+                } else {
+                    "Paper trading · virtual cash"
+                };
+                ui.label(RichText::new(subtitle).font(ui_font(11.0)).color(muted()));
                 super::trading::mode_badge(ui, false)
                     .on_hover_text("The demo account is selected. Switch to live accounts from the toolbar badge.");
             });

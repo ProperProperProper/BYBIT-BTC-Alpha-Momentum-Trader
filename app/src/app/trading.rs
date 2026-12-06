@@ -1021,7 +1021,12 @@ impl TerminalApp {
                 act = Some(TicketAct::Mode(if i == 0 { AccountMode::Demo } else { AccountMode::Live }));
             }
             if demo_mode {
-                ui.label(RichText::new("Paper trading · virtual cash").font(ui_font(12.0)).color(muted()));
+                let subtitle = if tr_data::LIVE_MIRROR_ENABLED {
+                    "Paper + Live Mirror · Bybit UTA"
+                } else {
+                    "Paper trading · virtual cash"
+                };
+                ui.label(RichText::new(subtitle).font(ui_font(12.0)).color(muted()));
             } else {
                 ui.label(RichText::new("Real money").font(ui_font(12.0)).strong().color(theme::down()));
                 if pf_loading {
