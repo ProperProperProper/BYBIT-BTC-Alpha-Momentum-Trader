@@ -1007,10 +1007,29 @@ impl ChartState {
             let idxs: Vec<usize> = (lo..hi).step_by(stride).collect();
             let times: Vec<i64> = idxs.iter().map(|&i| self.bars[i].ts).collect();
             let gap = 90.0 / (v.bar_px * stride as f64);
+            let mut last_label_right = f32::NEG_INFINITY;
             for (j, label) in scale::time_ticks(&times, 0, times.len(), gap, self.tf) {
                 let x = price_rect.left() + v.x_center(idxs[j]) as f32;
+                let galley = time_painter.layout_no_wrap(label.clone(), mono(10.5), muted());
+                let half_width = galley.size().x * 0.5;
+                // Time ticks are selected by bar distance, but labels have
+                // different widths (`06 Dec` versus `04:09`). Enforce a
+                // pixel-level collision rule as well so labels remain
+                // readable at every zoom level and never get clipped by the
+                // chart edges.
+                if x - half_width < time_rect.left() + 2.0
+                    || x + half_width > time_rect.right() - 2.0
+                    || x - half_width < last_label_right + 8.0
+                {
+                    continue;
+                }
                 ui.painter_at(plot_all).vline(x, plot_all.y_range(), Stroke::new(1.0, theme::grid()));
-                time_painter.text(pos2(x, time_rect.center().y), Align2::CENTER_CENTER, label, mono(10.5), muted());
+                time_painter.galley(
+                    pos2(x - half_width, time_rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    muted(),
+                );
+                last_label_right = x + half_width;
             }
         }
 
@@ -1084,7 +1103,8 @@ impl ChartState {
             if let Some(i) = hovered_bar {
                 let label = scale::crosshair_label(self.bars[i].ts, self.tf);
                 let gw = label.len() as f32 * 7.0 + 10.0;
-                let tag = Rect::from_center_size(pos2(xi, time_rect.center().y), vec2(gw, TIME_H));
+                let tag_center_x = xi.clamp(time_rect.left() + gw * 0.5, time_rect.right() - gw * 0.5);
+                let tag = Rect::from_center_size(pos2(tag_center_x, time_rect.center().y), vec2(gw, TIME_H));
                 time_painter.rect_filled(tag, 0.0, Color32::from_gray(70));
                 time_painter.text(tag.center(), Align2::CENTER_CENTER, label, mono(10.5), text());
             }
