@@ -2027,7 +2027,7 @@ impl PaperTradingBot {
                     }
                     let entry_notional = pos.entry_price * pos.qty;
                     let exit_notional = exit_price * pos.qty;
-                    let entry_comm = tr_data::calculate_bybit_execution_fee(entry_notional, false);
+                    let entry_comm = tr_data::calculate_bybit_execution_fee(entry_notional, true);
                     let exit_comm = tr_data::calculate_bybit_execution_fee(exit_notional, false);
                     let costs = entry_comm + exit_comm;
                     let gross = if short {
@@ -2146,6 +2146,12 @@ impl PaperTradingBot {
                     && let Some(sig) = entry_signal
                     && sig.long_signal
                 {
+                    if sym == tr_data::BYBIT_SYMBOL && self.bybit.has_read_credentials() {
+                        match self.bybit.live_wallet_balance().await {
+                            Ok(live_bal) => self.paper_balance = live_bal,
+                            Err(error) => tracing::warn!(%error, symbol = %sym, "failed to sync live Bybit wallet balance; using persisted paper_balance"),
+                        }
+                    }
                     const MIN_ORDER_CASH_USD: f64 = 5.0;
                     if self.paper_balance <= MIN_ORDER_CASH_USD {
                         tracing::info!(

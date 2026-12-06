@@ -54,37 +54,20 @@ impl std::fmt::Debug for BybitCredentials {
 
 impl BybitCredentials {
     pub fn from_keychain_or_env() -> Option<Self> {
-        let key = std::env::var("BYBIT_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| keychain_value("BYBIT_API_KEY"))?;
-        let secret = std::env::var("BYBIT_API_SECRET")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| keychain_value("BYBIT_API_SECRET"))?;
+        let key = keychain_value("BYBIT_API_KEY")?;
+        let secret = keychain_value("BYBIT_API_SECRET")?;
         Some(Self { api_key: key.trim().into(), api_secret: secret.trim().into() })
     }
 }
 
 #[cfg(target_os = "macos")]
 fn keychain_value(account: &str) -> Option<String> {
-    // Prefer the named project entry so stale legacy service entries cannot
-    // override the credentials explicitly configured for this bot.
-    vec![vec!["-a", account, "-s", "Bybit BTC Alpha Momentum Trader"], vec!["-s", account]].into_iter().find_map(
-        |selector| {
-            let mut args = vec!["find-generic-password"];
-            args.extend(selector);
-            args.push("-w");
-            std::process::Command::new("security")
-                .args(args)
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        },
-    )
+    let output = std::process::Command::new("security")
+        .args(["find-generic-password", "-a", account, "-s", "Bybit BTC Alpha Momentum Trader", "-w"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    String::from_utf8(output.stdout).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 #[cfg(not(target_os = "macos"))]
 fn keychain_value(_account: &str) -> Option<String> {
@@ -342,6 +325,43 @@ impl BybitClient {
         Ok(false)
     }
 
+    /// Queries the live Bybit UNIFIED account wallet balance (`totalWalletBalance` in USD).
+    pub async fn live_wallet_balance(&self) -> Result<f64> {
+        let creds = self
+            .creds
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
+        let query = "accountType=UNIFIED";
+        let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        let value = self
+            .http
+            .get(format!("{}/v5/account/wallet-balance?{}", self.base, query))
+            .header("X-BAPI-API-KEY", &creds.api_key)
+            .header("X-BAPI-SIGN", sign_read_request(creds, timestamp, query))
+            .header("X-BAPI-SIGN-TYPE", "2")
+            .header("X-BAPI-TIMESTAMP", timestamp.to_string())
+            .header("X-BAPI-RECV-WINDOW", RECV_WINDOW_MS.to_string())
+            .send()
+            .await
+            .context("Bybit wallet-balance read failed")?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        if value["retCode"].as_i64() != Some(0) {
+            bail!("Bybit wallet-balance rejected: {}", value["retMsg"].as_str().unwrap_or("unknown error"));
+        }
+        let raw = value["result"]["list"]
+            .as_array()
+            .and_then(|list| list.first())
+            .and_then(|acct| acct["totalWalletBalance"].as_str())
+            .ok_or_else(|| anyhow::anyhow!("Bybit wallet-balance response missing totalWalletBalance"))?;
+        let balance: f64 = raw.parse().context("invalid totalWalletBalance from Bybit")?;
+        if !balance.is_finite() || balance < 0.0 {
+            bail!("invalid Bybit totalWalletBalance: {balance}");
+        }
+        Ok(balance)
+    }
+
     async fn enforce_isolated_9x(&self) -> Result<()> {
         let margin = serde_json::json!({
             "category": BYBIT_CATEGORY,
@@ -357,16 +377,22 @@ impl BybitClient {
         {
             return Err(error);
         }
-        self.authenticated_post(
-            "/v5/position/set-leverage",
-            serde_json::json!({
-                "category": BYBIT_CATEGORY,
-                "symbol": BYBIT_SYMBOL,
-                "buyLeverage": ISOLATED_LEVERAGE.to_string(),
-                "sellLeverage": ISOLATED_LEVERAGE.to_string()
-            }),
-        )
-        .await?;
+        // Bybit returns 110043 when the requested leverage is already set.
+        if let Err(error) = self
+            .authenticated_post(
+                "/v5/position/set-leverage",
+                serde_json::json!({
+                    "category": BYBIT_CATEGORY,
+                    "symbol": BYBIT_SYMBOL,
+                    "buyLeverage": ISOLATED_LEVERAGE.to_string(),
+                    "sellLeverage": ISOLATED_LEVERAGE.to_string()
+                }),
+            )
+            .await
+            && !error.to_string().contains("code 110043")
+        {
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -774,5 +800,101 @@ mod tests {
     fn signs_using_bybit_v5_payload_order() {
         let c = BybitCredentials { api_key: "key".into(), api_secret: "secret".into() };
         assert_eq!(sign_read_request(&c, 1_000, "category=linear&symbol=BTCUSDT").len(), 64);
+    }
+
+    #[tokio::test]
+    async fn place_live_mirror_order_handles_110043_and_places_order() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..5 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.contains("/v5/position/switch-mode") {
+                    r#"{"retCode":110025,"retMsg":"Position mode is not modified","result":{}}"#
+                } else if first_line.contains("/v5/position/switch-isolated") {
+                    r#"{"retCode":110026,"retMsg":"Cross/isolated margin mode is not modified","result":{}}"#
+                } else if first_line.contains("/v5/position/set-leverage") {
+                    r#"{"retCode":110043,"retMsg":"Set leverage not modified","result":{}}"#
+                } else if first_line.contains("/v5/order/create") {
+                    r#"{"retCode":0,"retMsg":"OK","result":{"orderId":"test-order-123"}}"#
+                } else if first_line.contains("/v5/order/realtime") {
+                    r#"{"retCode":0,"retMsg":"OK","result":{"list":[{"orderId":"test-order-123","orderStatus":"Filled","cumExecQty":"0.001"}]}}"#
+                } else {
+                    r#"{"retCode":0,"retMsg":"OK","result":{}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = BybitClient {
+            http: reqwest::Client::new(),
+            base: format!("http://{addr}"),
+            creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
+            latest_bbo: Arc::new(RwLock::new(None)),
+        };
+
+        let res = client
+            .place_live_mirror_order(true, 0.001, 43500.0, false, true, "TEST")
+            .await
+            .expect("place_live_mirror_order should succeed even with 110025/110026/110043");
+        assert_eq!(res["result"]["orderId"].as_str(), Some("test-order-123"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn place_live_mirror_order_exit_handles_110043_and_places_reduce_only_order() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.contains("/v5/position/switch-isolated") {
+                    r#"{"retCode":110026,"retMsg":"Cross/isolated margin mode is not modified","result":{}}"#
+                } else if first_line.contains("/v5/position/set-leverage") {
+                    r#"{"retCode":110043,"retMsg":"Set leverage not modified","result":{}}"#
+                } else if first_line.contains("/v5/order/create") {
+                    r#"{"retCode":0,"retMsg":"OK","result":{"orderId":"test-exit-456"}}"#
+                } else if first_line.contains("/v5/order/realtime") {
+                    r#"{"retCode":0,"retMsg":"OK","result":{"list":[{"orderId":"test-exit-456","orderStatus":"Filled","cumExecQty":"0.001"}]}}"#
+                } else {
+                    r#"{"retCode":0,"retMsg":"OK","result":{}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = BybitClient {
+            http: reqwest::Client::new(),
+            base: format!("http://{addr}"),
+            creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
+            latest_bbo: Arc::new(RwLock::new(None)),
+        };
+
+        let res = client
+            .place_live_mirror_order(false, 0.001, 43550.0, true, true, "EXIT")
+            .await
+            .expect("reduce_only exit should succeed even with 110026/110043");
+        assert_eq!(res["result"]["orderId"].as_str(), Some("test-exit-456"));
+        server.await.unwrap();
     }
 }
