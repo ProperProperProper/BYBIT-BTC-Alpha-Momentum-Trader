@@ -716,7 +716,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         simulated: false,
                         ..Default::default()
                     };
-                    let live_cash = snap.live_bybit_balance.unwrap_or(cash);
+                    let live_cash = cash;
                     let acct = tr_broker::Account {
                         id: "bybit-btc-live-01".into(),
                         name: "Bybit BTCUSDT Live".into(),
