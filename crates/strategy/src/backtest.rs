@@ -384,11 +384,15 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         }
     }
 
-    // Close any trailing position strictly at the final in-window candle (never past oos_end_ts)
+    // Close any trailing position at the final available candle (never past
+    // oos_end_ts), not at the last candle that happened to emit a signal.
+    // Otherwise a quiet tail after the last signal is silently omitted from
+    // the reported P&L and diverges from the paper account's mark-to-market.
+    let final_candle = candles.iter().rev().find(|candle| oos_end_ts.is_none_or(|end| candle.ts < end));
     if position_qty > 0.0
-        && let Some(last_sig) = last_in_window_sig
+        && let (Some(last_candle), Some(last_sig)) = (final_candle, last_in_window_sig)
     {
-        let exit_p = if is_short { last_sig.close * (1.0 + slip) } else { last_sig.close * (1.0 - slip) };
+        let exit_p = if is_short { last_candle.close * (1.0 + slip) } else { last_candle.close * (1.0 - slip) };
         let entry_notional = entry_price * position_qty;
         let exit_notional = exit_p * position_qty;
         let entry_comm =
@@ -405,7 +409,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
 
         trades.push(Trade {
             entry_time,
-            exit_time: last_sig.bar_time.to_string(),
+            exit_time: last_candle.ts.to_string(),
             entry_price,
             exit_price: exit_p,
             qty: position_qty,
@@ -759,13 +763,14 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
         }
     }
 
+    let final_candle = candles.iter().rev().find(|candle| oos_end_ts.is_none_or(|end| candle.ts < end));
     if let Some(open) = position.take()
-        && let Some(last) = last_in_window_sig
+        && let (Some(last_candle), Some(last)) = (final_candle, last_in_window_sig)
     {
         let exit_price = if matches!(open.direction, TradeDirection::Short) {
-            last.close * (1.0 + slip)
+            last_candle.close * (1.0 + slip)
         } else {
-            last.close * (1.0 - slip)
+            last_candle.close * (1.0 - slip)
         };
         let entry_notional = open.entry_price * open.qty;
         let exit_notional = exit_price * open.qty;
@@ -783,7 +788,7 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
         let margin = entry_notional / leverage;
         trades.push(Trade {
             entry_time: open.entry_time,
-            exit_time: last.bar_time.to_string(),
+            exit_time: last_candle.ts.to_string(),
             entry_price: open.entry_price,
             exit_price,
             qty: open.qty,

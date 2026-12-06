@@ -112,7 +112,13 @@ pub fn merge_bar_series(base: &[Bar], overlay: &[Bar]) -> Vec<Bar> {
 /// Resolves bars for `interval` strictly by aggregating the canonical 1-minute series.
 pub fn resolve_interval_bars(bars_1m: &[Bar], _legacy_bars_1h: Option<&[Bar]>, interval: usize) -> Vec<Bar> {
     let iv = normalize_strategy_interval(interval);
-    aggregate_bars(bars_1m, iv)
+    let mut bars = aggregate_bars(bars_1m, iv);
+    // The newest bucket may still be forming. Paper execution removes it
+    // before evaluating signals, so research/chart inputs must use the same
+    // closed-candle view. Keeping this boundary here prevents an optimizer
+    // from scoring information paper trading could not yet have observed.
+    bars.pop();
+    bars
 }
 
 /// Runs a research interval sweep across [`STRATEGY_INTERVALS`].
@@ -750,5 +756,16 @@ mod tests {
     fn interval_schedule_is_continuous_for_crypto() {
         assert_eq!(active_intervals_for_ts(0), &STRATEGY_INTERVALS);
         assert_eq!(active_intervals_for_ts(chrono::Utc::now().timestamp()), &STRATEGY_INTERVALS);
+    }
+
+    #[test]
+    fn research_bars_exclude_the_forming_aggregate_bucket() {
+        let bars = (0..8)
+            .map(|i| Bar::new(i * 60, 100.0 + i as f64, 101.0 + i as f64, 99.0 + i as f64, 100.5 + i as f64, 1.0))
+            .collect::<Vec<_>>();
+        let completed = resolve_interval_bars(&bars, None, 4);
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].ts, 0);
+        assert_eq!(completed[0].close, 103.5);
     }
 }
