@@ -149,15 +149,22 @@ pub fn interval_to_timeframe(interval: usize) -> Timeframe {
 /// Resolves the active promoted/backtested aggregate timeframe for `symbol` if configured.
 pub fn active_strategy_timeframe(symbol: &str) -> Option<Timeframe> {
     let sec = tr_data::security(symbol);
-    let qfex_sym = tr_data::to_qfex_symbol(&sec.ticker);
     let root = crate::worker::data_dir();
+    // SQLite's unified promotion is authoritative. The legacy paper config
+    // can lag one optimization cycle behind it, which previously left the
+    // watchlist/backtest charts on (for example) 12m while paper was running
+    // the newly promoted 13m pair.
+    let (interval, _ret, _wr, _pf, trades, _pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
+    if trades > 0 {
+        return Some(interval_to_timeframe(interval));
+    }
+    let qfex_sym = tr_data::to_qfex_symbol(&sec.ticker);
     if let Ok(cfg) = tr_strategy::load_symbol_strategy(&root, &qfex_sym)
         .or_else(|_| tr_strategy::load_symbol_strategy(&std::path::PathBuf::from("."), &qfex_sym))
     {
         return Some(interval_to_timeframe(cfg.interval));
     }
-    let (interval, _ret, _wr, _pf, trades, _pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
-    (trades > 0).then(|| interval_to_timeframe(interval))
+    None
 }
 
 impl ChartState {
@@ -1519,11 +1526,17 @@ impl ChartState {
                 });
         let interval = chart_interval;
 
-        let agg_bars = if self.tf == tr_core::Timeframe::M1 && interval > 1 {
-            tr_strategy::aggregate_bars(&self.bars, interval)
+        let mut agg_bars = if self.tf == tr_core::Timeframe::M1 && interval > 1 {
+            tr_strategy::resolve_interval_bars(&self.bars, None, interval)
         } else {
             self.bars.to_vec()
         };
+        // A chart may include the live/forming bar for display, but markers
+        // must be generated from the same closed-candle view as paper and
+        // backtesting so they cannot repaint.
+        if self.tf != tr_core::Timeframe::M1 && !agg_bars.is_empty() {
+            agg_bars.pop();
+        }
 
         let long_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&agg_bars, false);
         let short_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&agg_bars, true);
