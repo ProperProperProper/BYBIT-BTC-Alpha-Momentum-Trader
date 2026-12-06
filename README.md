@@ -8,7 +8,7 @@ The local paper engine is the sole strategy authority. Approved paper entries/ex
 
 - BTCUSDT perpetual only; no equities, spot pairs, or legacy QFEX symbols.
 - Paper-signal authority with optional live mirroring; maximum one open position.
-- Isolated 9x leverage with Bybit fee/slippage modeling.
+- Account-level leverage and margin mode on Bybit UTA (no forced isolated 9x override), with Bybit fee/slippage modeling.
 - Real Bybit data only, WebSocket-first; REST is recovery/backfill.
 - SQLite is authoritative for market data, paper state, strategy evidence, learning memory, and restart recovery; model artifacts are persisted alongside it.
 - 24x7 crypto operation; equity-market hours never change the active interval.
@@ -53,7 +53,7 @@ Important stores:
 
 ## Backtesting and optimization
 
-The DRBT-Grid engine evaluates causal completed 4m–14m candles with long and short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, and walk-forward validation over the trailing 24 hours. A promotion must have at least one trade, positive PnL, and strictly less than 15% maximum drawdown; among eligible unified results, the highest PnL wins. Win rate remains visible for analysis but is not a promotion veto. Paper execution activates only a fresh paired long/short winner created within the latest 24 hours, so standalone directional rows and old winners can never be traded.
+The DRBT-Grid engine evaluates causal completed 4m–14m candles with long and short entries, volume gates, stop-loss, take-profit, trailing stops, Bybit fees, and walk-forward validation over the trailing 24 hours. A promotion must have at least one trade, positive PnL, and strictly less than 15% maximum drawdown; among eligible unified results, the highest PnL wins. Win rate remains visible for analysis but is not a promotion veto. Paper execution uses the active promoted strategy and updates whenever a new unified winner is persisted.
 
 Risk exits use the same shared `RiskTracker` in backtesting and paper execution. In addition to the selected per-interval stop, target, and trailing parameters, it protects a small net-positive move after fees and applies an adaptive direction-aware trail. Exit values are selected together with each interval's grid and entry parameters from the rolling data, because exit-only results on weak or sparse samples are not promoted.
 
