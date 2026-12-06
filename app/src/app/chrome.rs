@@ -739,9 +739,9 @@ impl TerminalApp {
                     out.push(SidebarCmd::Function(Function::Portfolio(view, String::new())));
                 }
             }
-            let eq_open = self.idx(self.focus).is_some_and(|i| matches!(self.panes[i].kind, PaneKind::EquityCurve));
+            let eq_open = self.idx(self.focus).is_some_and(|i| matches!(self.panes[i].kind, PaneKind::Curve));
             if nav_row(ui, Icon::Chart, "Equity Chart", Some("EQ"), eq_open).clicked() {
-                out.push(SidebarCmd::Function(Function::EquityCurve));
+                out.push(SidebarCmd::Function(Function::Curve));
             }
             let settings_open = self.idx(self.focus).is_some_and(|i| matches!(self.panes[i].kind, PaneKind::Settings))
                 && self.settings_tab == super::settings_view::SettingsTab::Brokerage;
