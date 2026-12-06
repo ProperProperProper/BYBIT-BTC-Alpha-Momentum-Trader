@@ -2015,12 +2015,23 @@ impl PaperTradingBot {
                     exit_reason = Some(if short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" });
                 }
 
+                // Reconcile manual closes on Bybit: if Bybit is already flat,
+                // close the paper position immediately without sending a duplicate reduce-only order.
+                if exit_reason.is_none()
+                    && sym == tr_data::BYBIT_SYMBOL
+                    && self.bybit.has_read_credentials()
+                    && matches!(self.bybit.live_btc_position().await, Ok(None))
+                {
+                    exit_reason = Some("MANUAL_BYBIT_CLOSE");
+                }
+
                 if let Some(reason) = exit_reason {
                     let exit_price =
                         if short { current_price * (1.0 + 0.0002) } else { current_price * (1.0 - 0.0002) };
                     let emergency = reason == "STOP_LOSS" || reason == "TRAILING_STOP";
-                    if let Err(error) =
-                        self.mirror_live_order(short, pos.qty, exit_price, true, emergency, "EXIT").await
+                    if reason != "MANUAL_BYBIT_CLOSE"
+                        && let Err(error) =
+                            self.mirror_live_order(short, pos.qty, exit_price, true, emergency, "EXIT").await
                     {
                         self.status_message = format!("LIVE EXIT BLOCKED: {error}");
                         tracing::error!(%error, symbol = %sym, "paper exit was not finalized because the live mirror failed");
