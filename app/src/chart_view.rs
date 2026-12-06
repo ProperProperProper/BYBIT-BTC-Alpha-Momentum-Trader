@@ -21,7 +21,7 @@ use crate::theme::{self, amber, amber_dim, mono, muted, text, ui_font};
 use crate::widgets;
 use crate::worker::{BuiltIndicator, PaneId, Request, Worker, initial_limit};
 
-const AXIS_W: f32 = 66.0;
+const AXIS_W: f32 = 74.0;
 const TIME_H: f32 = 16.0;
 /// Fallback header row, used when the pane's tab strip has no room for the controls.
 const HEADER_H: f32 = 24.0;
@@ -1110,7 +1110,7 @@ impl ChartState {
                     Align2::LEFT_CENTER,
                     scale::format_price(price, self.sec.decimals(price)),
                     mono(11.0),
-                    text(),
+                    Color32::WHITE,
                 );
             }
             if let Some(i) = hovered_bar {
@@ -1119,7 +1119,7 @@ impl ChartState {
                 let tag_center_x = xi.clamp(time_rect.left() + gw * 0.5, time_rect.right() - gw * 0.5);
                 let tag = Rect::from_center_size(pos2(tag_center_x, time_rect.center().y), vec2(gw, TIME_H));
                 time_painter.rect_filled(tag, 0.0, Color32::from_gray(70));
-                time_painter.text(tag.center(), Align2::CENTER_CENTER, label, mono(10.5), text());
+                time_painter.text(tag.center(), Align2::CENTER_CENTER, label, mono(10.5), Color32::WHITE);
             }
             if self.draw.tool.is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
