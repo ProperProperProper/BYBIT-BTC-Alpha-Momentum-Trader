@@ -370,10 +370,11 @@ impl BybitClient {
             "buyLeverage": ISOLATED_LEVERAGE.to_string(),
             "sellLeverage": ISOLATED_LEVERAGE.to_string()
         });
-        // Bybit returns 110026 when the requested margin mode is already set.
-        // That is a successful invariant, not a reason to block the mirror.
+        // Bybit returns 110026 when the requested margin mode is already set,
+        // and 100028 on Unified Trading Accounts where per-symbol switch-isolated is forbidden.
         if let Err(error) = self.authenticated_post("/v5/position/switch-isolated", margin).await
             && !error.to_string().contains("code 110026")
+            && !error.to_string().contains("code 100028")
         {
             return Err(error);
         }
