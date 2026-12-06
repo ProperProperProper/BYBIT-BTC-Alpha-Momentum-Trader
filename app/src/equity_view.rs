@@ -404,11 +404,14 @@ pub fn equity_curve(ui: &mut Ui, book: &DemoBook) -> Vec<Action> {
     ui.add_space(8.0);
 
     // 4. Session Executions Table
-    ui.label(
-        RichText::new(" TIME       SIDE  SYMBOL    SHARES    PRICE         VALUE        EQUITY     SESSION P&L")
-            .font(mono(11.0))
-            .color(theme::cyan())
-            .background_color(theme::header()),
+    ui.add(
+        egui::Label::new(
+            RichText::new(" TIME       SIDE  SYMBOL    QTY       PRICE         VALUE        EQUITY     SESSION P&L")
+                .font(mono(11.0))
+                .color(theme::cyan())
+                .background_color(theme::header()),
+        )
+        .extend(),
     );
 
     egui::ScrollArea::vertical().id_salt("session-trades-table").auto_shrink([false, false]).show(ui, |ui| {
@@ -417,7 +420,7 @@ pub fn equity_curve(ui: &mut Ui, book: &DemoBook) -> Vec<Action> {
             let pnl_col = if t.pnl_at_time >= 0.0 { theme::up() } else { theme::down() };
 
             let row_text = format!(
-                " {:<10} {:<4}  {:<8} {:>7.0}   ${:>8.2}   ${:>10.2}   ${:>10.2}   {:+>10.2}",
+                " {:<10} {:<4}  {:<8} {:>7.3}   ${:>8.2}   ${:>10.2}   ${:>10.2}   {:+>10.2}",
                 t.time_str, t.action, t.symbol, t.qty, t.price, t.value, t.equity, t.pnl_at_time
             );
 
