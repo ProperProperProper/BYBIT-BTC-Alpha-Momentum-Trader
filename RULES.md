@@ -57,6 +57,12 @@
   3. **Backtesting & Optimization** (causal JEPA mask + AI parameter seeds)
 - **No Bypass:** Never disable, mock, or stub out JEPA or AI decision gating in any of these paths.
 
+### 9.2 Paper-Execution Exception (Explicit Operator Rule)
+- **No JEPA/AI Entry Gate in Paper:** Local BTCUSDT paper entries and long/short reversals must not be blocked, delayed, or converted to HOLD by JEPA forecasts or AI directional advice.
+- **Paper Decision Source:** Paper entries and reversals use the unified technical strategy signal, risk controls, sizing, one-position rule, fresh Bybit market data, and confirmed close-before-reverse execution path.
+- **Research Only:** JEPA forecasts, AI decisions, masks, seeds, and learning records remain persisted for analysis and optimization telemetry, but they are not paper execution gates.
+- **Hard Risk Exits Unchanged:** Stop-loss and trailing-stop exits remain mandatory and cannot be overridden.
+
 ## 9.1 Continuous Operation & Adaptive Interval Rule
 - **24x7 Operation:** The paper-trading bot runs continuously across the 24-hour crypto market, with reconnect and restart recovery.
 - **Best-Interval Selection:** The active interval must be selected from the configured `4m..=14m` sweep using the combined evidence of the backtester, optimizer, and JEPA. The selected interval and its evidence must be persisted in SQLite.
