@@ -2116,12 +2116,6 @@ impl PaperTradingBot {
             // opposite paper order in this same quote tick, but only after the
             // old position has been confirmed closed locally/at Bybit.
             if !self.positions.contains_key(&sym) {
-                if sym == tr_data::BYBIT_SYMBOL && latest_unified.is_none() {
-                    self.status_message =
-                        "PAPER ENTRY BLOCKED: no persisted unified long/short winner is available".to_string();
-                    tracing::info!(symbol = %sym, "paper entry skipped until a persisted unified winner is available");
-                    continue;
-                }
                 // HARD RULES:
                 // 1. Only ONE position open per symbol.
                 // 2. Maximum 1 concurrent symbol position across entire portfolio (98% allocation).
