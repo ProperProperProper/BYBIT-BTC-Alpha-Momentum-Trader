@@ -716,18 +716,19 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         simulated: false,
                         ..Default::default()
                     };
+                    let live_cash = snap.live_bybit_balance.unwrap_or(cash);
                     let acct = tr_broker::Account {
-                        id: "bybit-btc-paper-01".into(),
-                        name: "Bybit BTCUSDT (Paper + Live)".into(),
-                        number: "bybit-btc-paper-01".into(),
+                        id: "bybit-btc-live-01".into(),
+                        name: "Bybit BTCUSDT Live".into(),
+                        number: "bybit-btc-live-01".into(),
                         institution: "Bybit UTA".into(),
                         currency: "USD".into(),
-                        total: Some(total),
-                        cash: Some(cash),
-                        buying_power: Some(snap.paper_balance * tr_data::ISOLATED_LEVERAGE as f64),
-                        kind: "Paper".into(),
+                        total: Some(if has_perp_position { live_cash + unrealised } else { live_cash + pos_val }),
+                        cash: Some(live_cash),
+                        buying_power: Some(live_cash * tr_data::ISOLATED_LEVERAGE as f64),
+                        kind: "Unified Trading Account".into(),
                         status: "open".into(),
-                        is_paper: true,
+                        is_paper: false,
                         synced: Some(chrono::Utc::now()),
                         connection_id: String::new(),
                     };
