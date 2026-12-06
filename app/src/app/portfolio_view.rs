@@ -962,7 +962,12 @@ fn orders(ui: &mut Ui, pane: &mut PortfolioPane, pf: &Portfolio, out: &mut Vec<P
             }
         }
         if pf.demo {
-            note(ui, "Demo orders · hover an open order to cancel it");
+            let orders_note = if tr_data::LIVE_MIRROR_ENABLED {
+                "Paper + Live Mirror orders · hover an open order to cancel it"
+            } else {
+                "Demo orders · hover an open order to cancel it"
+            };
+            note(ui, orders_note);
         } else {
             note(ui, format!("Last {} days · hover or right-click an open order to cancel it", tr_broker::ORDER_DAYS));
         }
