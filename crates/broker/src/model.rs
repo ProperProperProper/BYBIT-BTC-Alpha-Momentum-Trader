@@ -241,7 +241,14 @@ pub fn market_key(kind: InstrumentKind, symbol: &str, currency: &str) -> Option<
                 "" | "USDT" | "USDC" => "USD".to_string(),
                 c => c.to_string(),
             };
-            let pair = if base.ends_with(&quote) && base.len() > quote.len() { base } else { format!("{base}{quote}") };
+            let pair = if (base.ends_with(&quote) && base.len() > quote.len())
+                || (base.ends_with("USDT") && base.len() > 4)
+                || (base.ends_with("USDC") && base.len() > 4)
+            {
+                base
+            } else {
+                format!("{base}{quote}")
+            };
             Some(Security::new(pair, AssetClass::Crypto).key())
         }
         _ => None,
