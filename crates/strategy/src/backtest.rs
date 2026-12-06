@@ -86,6 +86,10 @@ pub fn run_backtest_with_jepa_mask(
     commission: f64,
     jepa_allow_entry: &[bool],
 ) -> BacktestResult {
+    // Retain the mask arguments for persisted API compatibility, but the
+    // unified long/short strategy is signal-driven; neither AI nor JEPA
+    // direction advice may gate an otherwise valid strategy signal.
+    let _ = jepa_allow_entry;
     run_backtest_with_jepa_and_ai_mask(
         symbol,
         interval,
@@ -111,7 +115,7 @@ pub fn run_backtest_with_jepa_and_ai_mask(
     slippage_bps: f64,
     commission: f64,
     jepa_allow_entry: &[bool],
-    ai_allow_entry: &[bool],
+    _ai_allow_entry: &[bool],
 ) -> BacktestResult {
     run_backtest_range_with_jepa_and_ai_mask(
         symbol,
@@ -123,7 +127,7 @@ pub fn run_backtest_with_jepa_and_ai_mask(
         slippage_bps,
         commission,
         jepa_allow_entry,
-        ai_allow_entry,
+        _ai_allow_entry,
         None,
         None,
     )
@@ -205,10 +209,11 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
     slippage_bps: f64,
     commission: f64,
     jepa_allow_entry: &[bool],
-    ai_allow_entry: &[bool],
+    _ai_allow_entry: &[bool],
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
+    let _ = (jepa_allow_entry, _ai_allow_entry);
     let signals = evaluate_signals(candles, params);
     let mut cash = capital;
     let mut position_qty = 0.0;
@@ -244,10 +249,6 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         }
         last_in_window_sig = Some(sig);
         let execution_open = candles.get(candle_cursor).map(|c| c.open).unwrap_or(sig.open);
-        // `signals` omits warm-up candles, so masks must use the source
-        // candle index rather than the filtered signal-vector index.
-        let jepa_allowed = jepa_allow_entry.is_empty() || jepa_allow_entry.get(candle_cursor).copied().unwrap_or(false);
-        let ai_allowed = ai_allow_entry.is_empty() || ai_allow_entry.get(candle_cursor).copied().unwrap_or(false);
         let execute_exit_signal = std::mem::take(&mut pending_exit_signal);
         let execute_entry_grid = pending_entry_grid.take();
         // 1. If currently in position, evaluate exits on this candle
@@ -363,7 +364,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
 
         // The current signal is only eligible for the next candle.  Do not
         // queue an entry after a same-pass risk/strategy exit.
-        if position_qty == 0.0 && !exit_occurred && sig.long_signal && jepa_allowed && ai_allowed {
+        if position_qty == 0.0 && !exit_occurred && sig.long_signal {
             pending_entry_grid = Some(sig.grid.clone());
         }
         if position_qty > 0.0 && !exit_occurred && sig.exit_signal {
@@ -492,6 +493,9 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
+    // Compatibility inputs only; the unified strategy trades the directional
+    // signals directly and never waits for AI/JEPA direction advice.
+    let _ = (long_jepa_mask, short_jepa_mask, long_ai_mask, short_ai_mask);
     #[derive(Clone)]
     struct OpenPosition {
         direction: TradeDirection,
@@ -704,12 +708,8 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             pending_entry = None;
         }
 
-        let long_gated = (long_jepa_mask.is_empty() || long_jepa_mask.get(source_idx).copied().unwrap_or(false))
-            && (long_ai_mask.is_empty() || long_ai_mask.get(source_idx).copied().unwrap_or(false));
-        let short_gated = (short_jepa_mask.is_empty() || short_jepa_mask.get(source_idx).copied().unwrap_or(false))
-            && (short_ai_mask.is_empty() || short_ai_mask.get(source_idx).copied().unwrap_or(false));
-        let long_allowed = long_gated && long_sig.is_some_and(|sig| sig.long_signal);
-        let short_allowed = short_gated && short_sig.is_some_and(|sig| sig.long_signal);
+        let long_allowed = long_sig.is_some_and(|sig| sig.long_signal);
+        let short_allowed = short_sig.is_some_and(|sig| sig.long_signal);
         if let Some(open) = position.as_ref() {
             let open_short = matches!(open.direction, TradeDirection::Short);
             let opposite = if open_short { long_allowed } else { short_allowed };

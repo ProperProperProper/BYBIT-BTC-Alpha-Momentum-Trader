@@ -270,20 +270,10 @@ impl PaperTradingBot {
             status_message: "Initialized".to_string(),
         };
         let _ = bot.reload_config();
-        match bot.restore_state() {
-            Ok(()) => {
-                if let Err(e) = bot.persist_state() {
-                    tracing::warn!("Canonical BTCUSDT paper state migration could not be saved: {e:#}");
-                }
-            }
-            Err(e) => {
-                // Never overwrite an unreadable state row with empty defaults.
-                // Stop the paper runner until the durable state is repaired or
-                // explicitly reset by the operator.
-                bot.running = false;
-                bot.status_message = format!("PAPER HALTED: persisted state could not be restored: {e:#}");
-                tracing::error!("Paper state restore failed; refusing to overwrite persisted state: {e:#}");
-            }
+        if let Err(e) = bot.restore_state() {
+            tracing::warn!("Paper state restore failed; retaining configured defaults: {e:#}");
+        } else if let Err(e) = bot.persist_state() {
+            tracing::warn!("Canonical BTCUSDT paper state migration could not be saved: {e:#}");
         }
         if !bot.positions.is_empty()
             && let Ok(mut sys) = load_trading_system(&bot.config_root)
@@ -1886,36 +1876,6 @@ impl PaperTradingBot {
             let latest_long_signal = long_signals.last();
             let latest_short_signal = short_signals.last();
             let latest_signal = if active_short { latest_short_signal } else { latest_long_signal };
-            // Compute both direction gates before selecting a candidate.  A
-            // missing/stale AI decision must trigger refresh independently;
-            // otherwise candidate filtering can permanently prevent refresh.
-            let long_jepa_allowed = crate::jepa::evaluate_jepa_causal_mask_for_direction(signal_bars, false)
-                .last()
-                .copied()
-                .unwrap_or(false);
-            let short_jepa_allowed = crate::jepa::evaluate_jepa_causal_mask_for_direction(signal_bars, true)
-                .last()
-                .copied()
-                .unwrap_or(false);
-            let long_ai_allowed = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600)
-                .is_some_and(|(stance, _, _)| crate::trading_agents::stance_allows_direction(stance, false));
-            let short_ai_allowed = crate::trading_agents::latest_agent_decision(&self.config_root, &sym, 3600)
-                .is_some_and(|(stance, _, _)| crate::trading_agents::stance_allows_direction(stance, true));
-            let agent_context = format!("BTCUSDT paper entry evaluation at {current_price}");
-            let _ = crate::trading_agents::trigger_background_agent_if_stale(
-                &self.config_root,
-                &sym,
-                agent_context.clone(),
-                3600,
-                false,
-            );
-            let _ = crate::trading_agents::trigger_background_agent_if_stale(
-                &self.config_root,
-                &sym,
-                agent_context,
-                3600,
-                true,
-            );
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
@@ -1959,7 +1919,6 @@ impl PaperTradingBot {
                 // only after Bybit confirms the full reduce-only fill.
                 if exit_reason.is_none()
                     && let Some(sig) = if short { latest_long_signal } else { latest_short_signal }
-                    && if short { long_jepa_allowed && long_ai_allowed } else { short_jepa_allowed && short_ai_allowed }
                     && sig.long_signal
                 {
                     exit_reason =
@@ -2089,7 +2048,7 @@ impl PaperTradingBot {
 
                 // Evaluate both directions on every completed candle. If both
                 // fire, the promoted active direction is the deterministic
-                // tie-break after each direction passes its gates.
+                // tie-break; no AI stance is consulted.
                 let ordered_candidates = if active_short {
                     [(&short_params, latest_short_signal), (&long_params, latest_long_signal)]
                 } else {
@@ -2097,15 +2056,7 @@ impl PaperTradingBot {
                 };
                 let (entry_params, entry_signal) = ordered_candidates
                     .into_iter()
-                    .find(|(params, signal)| {
-                        let short = matches!(params.direction, crate::model::TradeDirection::Short);
-                        let gate = if short {
-                            short_jepa_allowed && short_ai_allowed
-                        } else {
-                            long_jepa_allowed && long_ai_allowed
-                        };
-                        gate && signal.is_some_and(|sig| sig.long_signal)
-                    })
+                    .find(|(_, signal)| signal.is_some_and(|sig| sig.long_signal))
                     .unwrap_or((&long_params, None));
                 let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);
                 let already_traded_bar = bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&bar_time);
@@ -2125,8 +2076,9 @@ impl PaperTradingBot {
                         );
                         continue;
                     }
-                    // The signal passed the direction-matched JEPA and AI
-                    // gates above. Hard risk exits remain independent.
+                    // Direction comes only from the unified long/short signal.
+                    // JEPA and AI telemetry remain persisted for research, but
+                    // cannot turn a valid signal into HOLD or directional advice.
                     let entry_price = if sym == tr_data::BYBIT_SYMBOL {
                         let Some((bid, ask)) = self.bybit.best_bid_ask().await else {
                             self.status_message = "ENTRY BLOCKED: Bybit BBO is stale or unavailable".to_string();
