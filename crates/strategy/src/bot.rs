@@ -12,7 +12,9 @@ use crate::optimizer::{
     MIN_PROMOTION_TRADES, STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates,
     is_promotion_eligible, merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
 };
-use crate::storage::{load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system};
+use crate::storage::{
+    load_latest_unified_promoted, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
+};
 use anyhow::{Result, bail};
 use rusqlite::params;
 use std::collections::HashMap;
@@ -520,9 +522,21 @@ impl PaperTradingBot {
     pub fn reload_config(&mut self) -> Result<()> {
         let _sys = load_trading_system(&self.config_root)?;
         self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
-        let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
-        self.active_interval = normalize_strategy_interval(strat.interval);
-        self.active_params = strat.params;
+        // A live position owns its entry snapshot, so do not hot-swap the
+        // active strategy underneath it during a restart.  Once flat, the
+        // newest complete unified winner is authoritative; the compatibility
+        // paper config is only a fallback for a fresh/unpromoted install.
+        if !self.has_any_open_position()
+            && let Some((interval, long_params, _short_params, _result)) =
+                load_latest_unified_promoted(&self.config_root, &self.active_symbol)
+        {
+            self.active_interval = normalize_strategy_interval(interval);
+            self.active_params = long_params;
+        } else {
+            let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
+            self.active_interval = normalize_strategy_interval(strat.interval);
+            self.active_params = strat.params;
+        }
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
             format!("Open: {:.3} shs @ ${:.2}", self.position_qty, self.entry_price)
@@ -1059,9 +1073,6 @@ impl PaperTradingBot {
             }
         }
 
-        if tr_data::to_qfex_symbol(symbol) == tr_data::to_qfex_symbol(&self.active_symbol) {
-            self.active_interval = best_interval;
-        }
         if let Some((long_params, short_params, pair_interval, combined)) = best_pair {
             let _ = crate::storage::save_unified_strategy_pair(
                 &self.config_root,
@@ -1073,6 +1084,15 @@ impl PaperTradingBot {
                 0,
                 "unified_long_short_winner",
             );
+            // Only a persisted, complete pair can become the next active
+            // paper strategy.  Never activate the interval-only research
+            // result when its matching opposite direction was not saved.
+            if tr_data::to_qfex_symbol(symbol) == tr_data::to_qfex_symbol(&self.active_symbol)
+                && !self.has_any_open_position()
+            {
+                self.active_interval = pair_interval;
+                self.active_params = long_params;
+            }
         }
         if best_result.total_trades > 0 && best_result.total_return_pct > 0.0 {
             let _ = crate::storage::save_profitable_params(
@@ -1479,22 +1499,29 @@ impl PaperTradingBot {
                         && !self.has_open_position(&norm_sym)
                         && res.total_return_pct > 0.0
                     {
-                        let cfg = SymbolPaperConfig {
-                            symbol: norm_sym.clone(),
-                            interval: res.interval,
-                            mode: "PAPER".to_string(),
-                            params: params.clone(),
-                            run_id: format!(
-                                "{}-SWEEP-{}",
-                                norm_sym.replace('.', "-"),
-                                chrono::Utc::now().format("%Y%m%d-%H%M%S")
-                            ),
-                            updated_at: chrono::Utc::now().to_rfc3339(),
-                        };
-                        let _ = save_symbol_strategy(&self.config_root, &cfg);
-                        if norm_sym == tr_data::to_qfex_symbol(&self.active_symbol) {
-                            self.active_interval = res.interval;
-                            self.active_params = params.clone();
+                        // `run_optimization` may return the best research
+                        // result even when no complete unified pair qualified.
+                        // Paper must follow the latest persisted pair only.
+                        if let Some((winner_interval, winner_long, _winner_short, _winner_result)) =
+                            load_latest_unified_promoted(&self.config_root, &norm_sym)
+                        {
+                            let cfg = SymbolPaperConfig {
+                                symbol: norm_sym.clone(),
+                                interval: winner_interval,
+                                mode: "PAPER".to_string(),
+                                params: winner_long.clone(),
+                                run_id: format!(
+                                    "{}-SWEEP-{}",
+                                    norm_sym.replace('.', "-"),
+                                    chrono::Utc::now().format("%Y%m%d-%H%M%S")
+                                ),
+                                updated_at: chrono::Utc::now().to_rfc3339(),
+                            };
+                            let _ = save_symbol_strategy(&self.config_root, &cfg);
+                            if norm_sym == tr_data::to_qfex_symbol(&self.active_symbol) {
+                                self.active_interval = winner_interval;
+                                self.active_params = winner_long;
+                            }
                         }
                     }
                     best_by_sym.insert(norm_sym, (params, res.clone()));
@@ -1771,28 +1798,40 @@ impl PaperTradingBot {
                 continue;
             }
 
-            let (raw_interval, strat_params) = if sym == active_norm {
-                (normalize_strategy_interval(self.active_interval), self.active_params.clone())
-            } else if let Ok(s) = load_symbol_strategy(&self.config_root, &sym) {
-                (normalize_strategy_interval(s.interval), s.params)
+            // A fresh winner may be selected frequently, but it becomes the
+            // paper entry strategy only while the account is flat.  Existing
+            // positions continue to use their immutable entry snapshot.
+            let latest_unified = if !self.has_any_open_position() {
+                load_latest_unified_promoted(&self.config_root, &sym)
             } else {
-                (14, StrategyParams::default())
+                None
             };
+            let (raw_interval, strat_params) =
+                if let Some((interval, long_params, _short_params, _result)) = latest_unified.as_ref() {
+                    (*interval, long_params.clone())
+                } else if sym == active_norm {
+                    (normalize_strategy_interval(self.active_interval), self.active_params.clone())
+                } else if let Ok(s) = load_symbol_strategy(&self.config_root, &sym) {
+                    (normalize_strategy_interval(s.interval), s.params)
+                } else {
+                    (14, StrategyParams::default())
+                };
             // BTCUSDT trades continuously. Keep the persisted optimizer-selected interval
             // active across the full 24x7 paper-trading loop; equity-market session clocks
             // must never alter crypto strategy cadence.
             let strat_interval = raw_interval;
             let active_short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
-            let (long_params, short_params) =
-                crate::storage::load_unified_promoted_params(&self.config_root, &sym, strat_interval).unwrap_or_else(
-                    || {
-                        let mut long = strat_params.clone();
-                        long.direction = crate::model::TradeDirection::Long;
-                        let mut short = strat_params.clone();
-                        short.direction = crate::model::TradeDirection::Short;
-                        (long, short)
-                    },
-                );
+            let (long_params, short_params) = latest_unified
+                .as_ref()
+                .map(|(_, long, short, _)| (long.clone(), short.clone()))
+                .or_else(|| crate::storage::load_unified_promoted_params(&self.config_root, &sym, strat_interval))
+                .unwrap_or_else(|| {
+                    let mut long = strat_params.clone();
+                    long.direction = crate::model::TradeDirection::Long;
+                    let mut short = strat_params.clone();
+                    short.direction = crate::model::TradeDirection::Short;
+                    (long, short)
+                });
 
             // Live signals must have enough persisted 1m history for the
             // selected aggregate interval and grid lookback. A fresh process
@@ -1992,6 +2031,12 @@ impl PaperTradingBot {
             // opposite paper order in this same quote tick, but only after the
             // old position has been confirmed closed locally/at Bybit.
             if !self.positions.contains_key(&sym) {
+                if sym == tr_data::BYBIT_SYMBOL && latest_unified.is_none() {
+                    self.status_message =
+                        "PAPER ENTRY BLOCKED: no persisted unified long/short winner is available".to_string();
+                    tracing::info!(symbol = %sym, "paper entry skipped until a persisted unified winner is available");
+                    continue;
+                }
                 // HARD RULES:
                 // 1. Only ONE position open per symbol.
                 // 2. Maximum 1 concurrent symbol position across entire portfolio (98% allocation).
@@ -2378,7 +2423,9 @@ mod tests {
         // 2. Bot runs the configured aggregate intervals through expanding multi-fold walk-forward optimization.
         let (_winning_params, opt_res) = bot.run_optimization("MRNA-USD", &bars, 16).unwrap();
         assert_eq!(opt_res.symbol, "MRNA-USD");
-        assert!(STRATEGY_INTERVALS.contains(&bot.active_interval));
+        // Research for a non-active/legacy symbol must not mutate the active
+        // BTC paper strategy, especially when no unified pair was persisted.
+        assert_eq!(bot.active_interval, 3);
         let eval_bars = resolve_interval_bars(&bars, None, opt_res.interval);
         if eval_bars.len() >= 35 {
             let oos_cutoff = eval_bars[(eval_bars.len() * 30) / 100].ts;

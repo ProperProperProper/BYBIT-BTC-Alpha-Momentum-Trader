@@ -272,6 +272,92 @@ pub fn load_unified_promoted_params(
     Some((long?, short?))
 }
 
+/// Loads the newest complete unified long/short winner for the symbol.
+///
+/// This is intentionally not interval-selected: the latest persisted winner
+/// is the source of truth for paper trading.  Incomplete or invalid batches
+/// are skipped so a transient/legacy row can never activate a one-sided
+/// strategy.
+pub fn load_latest_unified_promoted(
+    root: &Path,
+    symbol: &str,
+) -> Option<(usize, StrategyParams, StrategyParams, BacktestResult)> {
+    type WinnerRow = (usize, String, String, String);
+    type WinnerBatch = (i64, Vec<WinnerRow>);
+
+    let conn = open_param_db(root).ok()?;
+    let cutoff = chrono::Utc::now().timestamp() - 24 * 60 * 60;
+    let mut stmt = conn
+        .prepare(
+            "SELECT created_at,interval,direction,params_json,result_json
+             FROM winning_strategies
+             WHERE symbol = ?1 AND source = 'unified_long_short_winner' AND created_at >= ?2
+             ORDER BY created_at DESC, id DESC",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(params![symbol, cutoff], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })
+        .ok()?;
+
+    let mut batches: Vec<WinnerBatch> = Vec::new();
+    for row in rows.flatten() {
+        let (created_at, interval, direction, params_json, result_json) = row;
+        if let Some((batch_ts, entries)) = batches.last_mut()
+            && *batch_ts == created_at
+        {
+            entries.push((interval as usize, direction, params_json, result_json));
+        } else {
+            batches.push((created_at, vec![(interval as usize, direction, params_json, result_json)]));
+        }
+    }
+
+    for (_, entries) in batches {
+        let mut interval = None;
+        let mut long = None;
+        let mut short = None;
+        let mut combined = None;
+        for (entry_interval, direction, params_json, result_json) in entries {
+            let Ok(result) = serde_json::from_str::<BacktestResult>(&result_json) else {
+                interval = None;
+                break;
+            };
+            if !crate::optimizer::is_promotion_eligible(&result) {
+                interval = None;
+                break;
+            }
+            let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json) else {
+                interval = None;
+                break;
+            };
+            interval.get_or_insert(entry_interval);
+            if interval != Some(entry_interval) {
+                interval = None;
+                break;
+            }
+            match direction.as_str() {
+                "Long" if long.is_none() => long = Some(params),
+                "Short" if short.is_none() => short = Some(params),
+                _ => {}
+            }
+            combined = Some(result);
+        }
+        if let (Some(interval), Some(long), Some(short), Some(result)) = (interval, long, short, combined)
+            && (4..=14).contains(&interval)
+        {
+            return Some((interval, long, short, result));
+        }
+    }
+    None
+}
+
 /// Loads the best currently persisted, promotion-qualified BTCUSDT result.
 /// The JSON summary is only a cache; SQLite is authoritative and survives a
 /// research-cycle reset of `backtest_stats.json`.
