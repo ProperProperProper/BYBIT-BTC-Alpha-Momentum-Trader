@@ -718,13 +718,13 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     };
                     let acct = tr_broker::Account {
                         id: "bybit-btc-paper-01".into(),
-                        name: "Bybit BTCUSDT Paper Account".into(),
+                        name: "Bybit BTCUSDT (Paper + Live)".into(),
                         number: "bybit-btc-paper-01".into(),
-                        institution: "Bybit BTCUSDT Local Paper Engine".into(),
+                        institution: "Bybit UTA".into(),
                         currency: "USD".into(),
                         total: Some(total),
                         cash: Some(cash),
-                        buying_power: Some(snap.paper_balance),
+                        buying_power: Some(snap.paper_balance * tr_data::ISOLATED_LEVERAGE as f64),
                         kind: "Paper".into(),
                         status: "open".into(),
                         is_paper: true,
