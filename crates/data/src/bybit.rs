@@ -362,6 +362,21 @@ impl BybitClient {
         Ok(balance)
     }
 
+    /// Queries the current account-level BTCUSDT leverage from `/v5/position/list`.
+    pub async fn live_btc_leverage(&self) -> Result<f64> {
+        let response = self.fetch_readonly_positions().await?;
+        let raw = response["result"]["list"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["symbol"].as_str() == Some(BYBIT_SYMBOL)))
+            .and_then(|row| row["leverage"].as_str())
+            .ok_or_else(|| anyhow::anyhow!("Bybit position response missing BTCUSDT leverage"))?;
+        let lev: f64 = raw.parse().context("invalid BTCUSDT leverage from Bybit")?;
+        if !lev.is_finite() || lev <= 0.0 {
+            bail!("invalid Bybit BTCUSDT leverage: {lev}");
+        }
+        Ok(lev)
+    }
+
     async fn enforce_isolated_9x(&self) -> Result<()> {
         let margin = serde_json::json!({
             "category": BYBIT_CATEGORY,
@@ -434,7 +449,6 @@ impl BybitClient {
         if !reduce_only {
             self.enforce_one_way_mode().await?;
         }
-        self.enforce_isolated_9x().await?;
         if emergency {
             let body = serde_json::json!({
                 "category": BYBIT_CATEGORY,
@@ -809,7 +823,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            for _ in 0..5 {
+            for _ in 0..3 {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = vec![0u8; 4096];
                 let n = sock.read(&mut buf).await.unwrap();
@@ -858,7 +872,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            for _ in 0..4 {
+            for _ in 0..2 {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = vec![0u8; 4096];
                 let n = sock.read(&mut buf).await.unwrap();

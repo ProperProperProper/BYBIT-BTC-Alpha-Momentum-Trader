@@ -2036,7 +2036,12 @@ impl PaperTradingBot {
                         (exit_price - pos.entry_price) * pos.qty
                     };
                     let net = gross - costs;
-                    let released_margin = entry_notional / tr_data::ISOLATED_LEVERAGE as f64;
+                    let leverage = if sym == tr_data::BYBIT_SYMBOL && self.bybit.has_read_credentials() {
+                        self.bybit.live_btc_leverage().await.unwrap_or(tr_data::ISOLATED_LEVERAGE as f64)
+                    } else {
+                        tr_data::ISOLATED_LEVERAGE as f64
+                    };
+                    let released_margin = entry_notional / leverage;
                     self.paper_balance += released_margin + gross - exit_comm;
                     let return_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
@@ -2176,7 +2181,17 @@ impl PaperTradingBot {
                         current_price
                     };
                     let available_cash = (self.paper_balance.max(0.0) * Self::PAPER_ALLOCATION).max(0.0);
-                    let leverage = tr_data::ISOLATED_LEVERAGE as f64;
+                    let leverage = if sym == tr_data::BYBIT_SYMBOL && self.bybit.has_read_credentials() {
+                        match self.bybit.live_btc_leverage().await {
+                            Ok(lev) => lev,
+                            Err(error) => {
+                                tracing::warn!(%error, symbol = %sym, "failed to sync live Bybit leverage; using default");
+                                tr_data::ISOLATED_LEVERAGE as f64
+                            }
+                        }
+                    } else {
+                        tr_data::ISOLATED_LEVERAGE as f64
+                    };
                     let unit_cost = entry_price / leverage + tr_data::calculate_bybit_execution_fee(entry_price, true);
                     // Bybit BTCUSDT quantity step is 0.001.
                     let mut qty =
