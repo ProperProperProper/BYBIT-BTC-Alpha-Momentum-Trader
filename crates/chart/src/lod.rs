@@ -92,6 +92,49 @@ impl BarPyramid {
         self.offsets.len()
     }
 
+    /// Updates only the forming last bar and the aggregate nodes containing it.
+    /// Appending a new bar still requires a full pyramid rebuild; this path is for
+    /// frequent in-place live-candle updates.
+    pub fn update_last(&mut self, bar: &Bar) {
+        if self.len0 == 0 {
+            return;
+        }
+        let mut current = GpuBar {
+            x: (self.len0 - 1) as f32,
+            w: 1.0,
+            open: bar.open as f32,
+            high: bar.high as f32,
+            low: bar.low as f32,
+            close: bar.close as f32,
+            volume: bar.volume as f32,
+            _pad: 0.0,
+        };
+        let level0 = self.offsets[0] + self.len0 - 1;
+        self.data[level0] = current;
+        for level in 1..self.offsets.len() {
+            let child_index = (self.len0 - 1) >> (level - 1);
+            let parent_index = child_index >> 1;
+            let child_start = self.offsets[level - 1] + parent_index * 2;
+            let left = self.data[child_start];
+            current = if child_start + 1 < self.offsets.get(level).copied().unwrap_or(self.data.len()) {
+                let right = self.data[child_start + 1];
+                GpuBar {
+                    x: left.x,
+                    w: left.w + right.w,
+                    open: left.open,
+                    high: left.high.max(right.high),
+                    low: left.low.min(right.low),
+                    close: right.close,
+                    volume: left.volume + right.volume,
+                    _pad: 0.0,
+                }
+            } else {
+                left
+            };
+            self.data[self.offsets[level] + parent_index] = current;
+        }
+    }
+
     pub fn level(&self, k: usize) -> &[GpuBar] {
         let start = self.offsets[k];
         let end = self.offsets.get(k + 1).copied().unwrap_or(self.data.len());
@@ -163,6 +206,26 @@ impl LinePyramid {
 
     pub fn levels(&self) -> usize {
         self.offsets.len()
+    }
+
+    pub fn update_last(&mut self, value: f64) {
+        let len0 = self.offsets.get(1).copied().unwrap_or(self.data.len());
+        if len0 == 0 {
+            return;
+        }
+        let mut point = [len0 as f32 - 0.5, value as f32];
+        self.data[len0 - 1] = point;
+        for level in 1..self.offsets.len() {
+            let child_index = (len0 - 1) >> (level - 1);
+            let parent_index = child_index >> 1;
+            let child_start = self.offsets[level - 1] + parent_index * 2;
+            point = if child_start + 1 < self.offsets.get(level).copied().unwrap_or(self.data.len()) {
+                self.data[child_start + 1]
+            } else {
+                self.data[child_start]
+            };
+            self.data[self.offsets[level] + parent_index] = point;
+        }
     }
 
     pub fn level_len(&self, k: usize) -> usize {

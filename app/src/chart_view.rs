@@ -488,7 +488,7 @@ impl ChartState {
         &mut self,
         generation: u64,
         bars: Arc<Vec<Bar>>,
-        gpu: SeriesGpu,
+        gpu: Option<SeriesGpu>,
         prepended: usize,
         from_cache: bool,
         exhausted: bool,
@@ -515,7 +515,11 @@ impl ChartState {
             g.to.right += shift;
         }
         self.bars = bars;
-        self.gpu = Some(gpu);
+        if let Some(gpu) = gpu {
+            self.gpu = Some(gpu);
+        } else if live && let (Some(gpu), Some(last)) = (self.gpu.as_mut(), self.bars.last()) {
+            gpu.update_last(last);
+        }
         self.indicator_gen += 1;
         self.paging = false;
         self.exhausted = end_of_history(self.exhausted, exhausted, prepended, full);
@@ -707,12 +711,12 @@ impl ChartState {
             }
         }
         if self.last_live.is_some_and(|t| t.elapsed().as_secs() < 5) {
-            // Pulsing live dot in the plot's top-right corner (clear of the price axis labels).
-            let pulse = 0.6 + 0.4 * ((ui.input(|i| i.time) * 3.0).sin() as f32).abs();
+            // Live status is event-driven: the worker requests a repaint when
+            // new market data arrives, so the indicator must not animate on its
+            // own timer and keep WindowServer repainting while the feed is idle.
             let c = pos2(rect.right() - AXIS_W + 12.0, header.bottom() + 10.0);
-            painter.circle_filled(c, 3.0, theme::up().gamma_multiply(pulse));
+            painter.circle_filled(c, 3.0, theme::up());
             painter.text(c + vec2(7.0, 0.0), Align2::LEFT_CENTER, "LIVE", ui_font(10.0), theme::up());
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
 
         // Bottom quick-range row.

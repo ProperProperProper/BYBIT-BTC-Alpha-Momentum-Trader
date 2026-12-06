@@ -244,7 +244,7 @@ pub enum Response {
         symbol: String,
         tf: Timeframe,
         bars: Arc<Vec<Bar>>,
-        gpu: SeriesGpu,
+        gpu: Option<SeriesGpu>,
         /// Number of bars prepended (paging), 0 otherwise.
         prepended: usize,
         from_cache: bool,
@@ -558,7 +558,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     symbol: symbol.clone(),
                     tf,
                     bars,
-                    gpu,
+                    gpu: Some(gpu),
                     prepended: 0,
                     from_cache: true,
                     exhausted: false,
@@ -610,7 +610,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         symbol,
                         tf,
                         bars,
-                        gpu,
+                        gpu: Some(gpu),
                         prepended,
                         from_cache: false,
                         exhausted: prepended == 0,
@@ -1058,7 +1058,7 @@ async fn loaded(
         symbol: symbol.clone(),
         tf,
         bars,
-        gpu,
+        gpu: Some(gpu),
         prepended: 0,
         from_cache: false,
         exhausted,
@@ -1096,6 +1096,7 @@ fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
         let mut tick = rt::interval(Duration::from_millis(250));
         let mut dirty = false;
         let mut inserted = false;
+        let mut needs_full_gpu = false;
         let mut ended = false;
         loop {
             tokio::select! {
@@ -1109,9 +1110,11 @@ fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
                     let mut map = s.series.lock().expect("series lock");
                     match map.get_mut(&pane) {
                         Some((g, bars)) if *g == generation => {
+                            let old_len = bars.len();
                             let a = apply_live_bar(tf, Arc::make_mut(bars), bar);
                             dirty |= a.changed;
                             inserted |= a.inserted;
+                            needs_full_gpu |= a.inserted || bars.len() != old_len;
                         }
                         _ => break,
                     }
@@ -1125,7 +1128,11 @@ fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
                     }
                     dirty = false;
                     let Some(bars) = current_series(&s, pane, generation) else { break };
-                    let gpu = build_gpu(bars.clone()).await;
+                    let gpu = if std::mem::take(&mut needs_full_gpu) {
+                        Some(build_gpu(bars.clone()).await)
+                    } else {
+                        None
+                    };
                     s.send(Response::History {
                         pane,
                         generation,

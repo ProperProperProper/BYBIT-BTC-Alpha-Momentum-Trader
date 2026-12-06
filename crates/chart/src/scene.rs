@@ -75,6 +75,24 @@ impl SeriesGpu {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Patches the forming last candle without rebuilding the full LOD pyramid.
+    pub fn update_last(&mut self, bar: &Bar) {
+        let mut bars = self.bars.clone();
+        bars.version = bars.version.wrapping_add(1);
+        bars.pyramid = Arc::new({
+            let mut pyramid = (*self.bars.pyramid).clone();
+            pyramid.update_last(bar);
+            pyramid
+        });
+        self.bars = bars;
+        let mut closes = self.closes.clone();
+        closes.version = closes.version.wrapping_add(1);
+        let mut pyramid = (*self.closes.pyramid).clone();
+        pyramid.update_last(bar.close);
+        closes.pyramid = Arc::new(pyramid);
+        self.closes = closes;
+    }
 }
 
 pub fn line_ref(values: &[f64]) -> LineRef {
