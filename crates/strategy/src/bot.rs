@@ -327,6 +327,18 @@ impl PaperTradingBot {
 
     async fn fetch_1m_qfex(&self, sym: &str, limit: usize) -> Vec<Bar> {
         if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
+            // The dedicated Bybit WebSocket persists each kline before the paper
+            // loop wakes. Prefer that current cache so interval construction is
+            // driven by the low-latency stream; use REST only for startup,
+            // backfill, or recovery when the stream is stale.
+            let cache_path = runtime_dir(&self.config_root).join("bars.sqlite3");
+            if let Ok(cache) = tr_data::BarCache::open(&cache_path)
+                && let Ok(cached) = cache.load(sym, Timeframe::M1, limit)
+                && cached.len() >= limit
+                && cached.last().is_some_and(|bar| chrono::Utc::now().timestamp() - bar.ts <= 120)
+            {
+                return cached;
+            }
             return self
                 .bybit
                 .fetch_recent_1m_candles(limit)

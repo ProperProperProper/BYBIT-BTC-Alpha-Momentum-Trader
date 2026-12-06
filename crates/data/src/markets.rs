@@ -87,13 +87,17 @@ impl MarketData for Markets {
     }
 
     fn live(&self, symbol: &str, tf: Timeframe) -> Option<LiveFeed> {
-        if !is_bybit_btc_symbol(symbol) || tf != Timeframe::M1 {
+        if !is_bybit_btc_symbol(symbol) {
             return None;
         }
         let client = self.bybit.clone();
         let cache_path = self.cache_path.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
+            // Seed the local resampler so a higher-timeframe candle starts with
+            // the complete history already available, then keep replacing the
+            // forming aggregate as each Bybit 1m event arrives.
+            let mut m1_bars = client.fetch_recent_1m_candles(1_440).await.unwrap_or_default();
             let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(128);
             let reader = client.clone();
             tokio::spawn(async move {
@@ -102,10 +106,20 @@ impl MarketData for Markets {
                 }
             });
             while let Some(event) = event_rx.recv().await {
-                if let BybitWsEvent::Kline(bar) = event
-                    && tx.send(bar).await.is_err()
-                {
-                    break;
+                if let BybitWsEvent::Kline(bar) = event {
+                    match m1_bars.binary_search_by_key(&bar.ts, |b| b.ts) {
+                        Ok(index) => m1_bars[index] = bar,
+                        Err(index) => m1_bars.insert(index, bar),
+                    }
+                    if m1_bars.len() > 1_440 {
+                        let drop_count = m1_bars.len() - 1_440;
+                        m1_bars.drain(..drop_count);
+                    }
+                    if let Some(aggregate) = tf.resample(&m1_bars).last().cloned()
+                        && tx.send(aggregate).await.is_err()
+                    {
+                        break;
+                    }
                 }
             }
         });
