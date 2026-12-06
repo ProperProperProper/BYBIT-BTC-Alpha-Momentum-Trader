@@ -2215,6 +2215,27 @@ impl PaperTradingBot {
                         qty = ((qty - 0.001) * 1000.0).round() / 1000.0;
                     }
 
+                    // Liquidity safety: never buy/short more than the 3-hour average candle volume.
+                    let cutoff_3h = chrono::Utc::now().timestamp() - 3 * 3600;
+                    let (vol_sum, vol_count) = bars
+                        .iter()
+                        .filter(|b| b.ts >= cutoff_3h && b.volume.is_finite() && b.volume > 0.0)
+                        .fold((0.0_f64, 0usize), |(s, c), b| (s + b.volume, c + 1));
+                    if vol_count > 0 {
+                        let avg_3h_vol = vol_sum / vol_count as f64;
+                        let max_vol_qty = (avg_3h_vol * 1000.0).floor() / 1000.0;
+                        if qty > max_vol_qty {
+                            tracing::info!(
+                                symbol = %sym,
+                                qty,
+                                max_vol_qty,
+                                avg_3h_vol,
+                                "capping entry qty to 3h average candle volume"
+                            );
+                            qty = max_vol_qty;
+                        }
+                    }
+
                     if qty >= 0.001 {
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, true);
