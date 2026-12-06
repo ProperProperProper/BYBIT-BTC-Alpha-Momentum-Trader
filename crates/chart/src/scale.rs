@@ -115,7 +115,7 @@ pub fn label(ts: i64, b: Boundary, tf: Timeframe) -> String {
         Boundary::Year => d.format("%Y").to_string(),
         Boundary::Month => d.format("%b").to_string(),
         // Intraday charts still need the month at a day boundary; a bare
-        // number such as `06` is ambiguous on a 24–48 hour BTC view.
+        // number such as `06` is ambiguous on a 12–24 hour BTC view.
         Boundary::Day if tf.is_intraday() => d.format("%d %b").to_string(),
         Boundary::Day => d.format("%d %b").to_string(),
         _ => d.format("%H:%M").to_string(),

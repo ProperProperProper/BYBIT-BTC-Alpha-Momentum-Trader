@@ -703,7 +703,7 @@ impl PaperTradingBot {
         _legacy_bars_1h: Option<&[Bar]>,
         candidate_count: usize,
     ) -> Result<(StrategyParams, BacktestResult)> {
-        // RULES.md: optimization may use only the trailing 48 hours of persisted
+        // RULES.md: optimization may use only the trailing 24 hours of persisted
         // BTCUSDT 1m data. Keep this boundary here as a second line of defence
         // for UI/manual callers as well as the unattended scheduler.
         const MAX_OPTIMIZATION_BARS: usize = tr_data::TESTING_WINDOW_ONE_MINUTE_BARS;

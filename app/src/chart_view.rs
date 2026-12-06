@@ -1497,74 +1497,32 @@ impl ChartState {
         let _ = (ui, rect, v, s, hover, reveal);
     }
 
-    /// Re-evaluates winning strategy parameters on current chart bars to produce buy/sell markers.
+    /// Loads the exact persisted winning trades used by BT Params for chart markers.
     pub fn reload_strategy_markers(&mut self) {
         if !self.is_backtest_chart || self.bars.is_empty() {
             return;
         }
-        let sec = tr_data::security(&self.symbol);
         let data_root = crate::worker::data_dir();
-        let chart_interval = tr_strategy::normalize_strategy_interval(self.tf.minutes() as usize);
-        let (_stats_interval, _return_pct, _win_rate, _pf, total_trades, _cum_pnl) =
-            tr_strategy::symbol_promoted_stats(&sec.ticker);
-        let Some(active_strategy) = tr_strategy::load_symbol_strategy(&data_root, &sec.ticker).ok() else {
+        // The chart replay must use the exact persisted unified winner that
+        // produced the BT Params result, not the chart timeframe or a
+        // compatibility paper config.
+        let Some((_interval, _long_params, _short_params, promoted_result)) =
+            tr_strategy::load_latest_unified_promoted(&data_root, tr_data::BYBIT_SYMBOL)
+        else {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
         };
-        if total_trades == 0 {
+        if promoted_result.total_trades == 0 {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
         }
-        let (long_params, short_params) =
-            tr_strategy::load_unified_promoted_params(&data_root, tr_data::BYBIT_SYMBOL, chart_interval)
-                .unwrap_or_else(|| {
-                    let mut long = active_strategy.params.clone();
-                    long.direction = tr_strategy::TradeDirection::Long;
-                    let mut params = active_strategy.params.clone();
-                    params.direction = tr_strategy::TradeDirection::Short;
-                    (long, params)
-                });
-        let interval = chart_interval;
 
-        let mut agg_bars = if self.tf == tr_core::Timeframe::M1 && interval > 1 {
-            tr_strategy::resolve_interval_bars(&self.bars, None, interval)
-        } else {
-            self.bars.to_vec()
-        };
-        // A chart may include the live/forming bar for display, but markers
-        // must be generated from the same closed-candle view as paper and
-        // backtesting so they cannot repaint.
-        if self.tf != tr_core::Timeframe::M1 && !agg_bars.is_empty() {
-            agg_bars.pop();
-        }
-
-        let long_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&agg_bars, false);
-        let short_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&agg_bars, true);
-        let long_ai =
-            tr_strategy::trading_agents::causal_ai_mask(&data_root, tr_data::BYBIT_SYMBOL, &agg_bars, false, 3600);
-        let short_ai =
-            tr_strategy::trading_agents::causal_ai_mask(&data_root, tr_data::BYBIT_SYMBOL, &agg_bars, true, 3600);
-        let res = tr_strategy::run_combined_backtest_range_with_jepa_and_ai_masks(
-            tr_data::BYBIT_SYMBOL,
-            interval,
-            &agg_bars,
-            &long_params,
-            &short_params,
-            tr_strategy::DEFAULT_TESTING_BALANCE,
-            0.95,
-            2.0,
-            0.0,
-            &long_jepa,
-            &short_jepa,
-            &long_ai,
-            &short_ai,
-            None,
-            None,
-        );
-
-        self.strategy_markers = tr_strategy::trades_to_markers(&res.trades);
+        // Render the exact persisted trades used by BT Params. This keeps
+        // chart markers correlated with the displayed result, including its
+        // 24-hour candle population and walk-forward/OOS boundaries.
+        self.strategy_markers = tr_strategy::trades_to_markers(&promoted_result.trades);
         self.backtest_markers_loaded = true;
     }
 

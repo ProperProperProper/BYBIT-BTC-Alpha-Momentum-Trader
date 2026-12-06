@@ -33,8 +33,8 @@ pub const MAKER_FEE_RATE: f64 = 0.0002;
 pub const TAKER_FEE_RATE: f64 = 0.00055;
 pub const BYBIT_PUBLIC_WS: &str = "wss://stream.bybit.com/v5/public/linear";
 pub const RECV_WINDOW_MS: u64 = 5_000;
-pub const TESTING_WINDOW_SECONDS: i64 = 48 * 3_600;
-pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 2_880;
+pub const TESTING_WINDOW_SECONDS: i64 = 24 * 3_600;
+pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 1_440;
 
 pub fn calculate_bybit_execution_fee(notional: f64, is_maker: bool) -> f64 {
     notional.max(0.0) * if is_maker { MAKER_FEE_RATE } else { TAKER_FEE_RATE }
