@@ -96,6 +96,10 @@ struct PersistedPaperState {
     last_backtest_completed_ts: Option<i64>,
     #[serde(default)]
     last_session_open: Option<bool>,
+    #[serde(default)]
+    strategy_lock_until_ts: Option<i64>,
+    #[serde(default)]
+    last_strategy_promotion_ts: Option<i64>,
     status_message: String,
 }
 
@@ -226,6 +230,10 @@ pub struct PaperTradingBot {
     /// Unix timestamp (seconds) when the last backtest/optimization completed (re-runs every 60 min after completion).
     pub last_backtest_completed_ts: Option<i64>,
     pub last_session_open: Option<bool>,
+    /// Unix timestamp through which the active paper strategy is immutable.
+    pub strategy_lock_until_ts: Option<i64>,
+    /// Unix timestamp of the most recent active-strategy promotion.
+    pub last_strategy_promotion_ts: Option<i64>,
     pub last_discovery_ts: Option<i64>,
     pub pending_full_universe_test: bool,
     pub ingestion_cursor: usize,
@@ -278,6 +286,8 @@ impl PaperTradingBot {
             last_seen_optimization: 0,
             last_backtest_completed_ts: None,
             last_session_open: None,
+            strategy_lock_until_ts: None,
+            last_strategy_promotion_ts: None,
             last_discovery_ts: None,
             pending_full_universe_test: false,
             ingestion_cursor: 0,
@@ -411,6 +421,8 @@ impl PaperTradingBot {
             last_alerted_bar_time: self.last_alerted_bar_time.clone(),
             last_backtest_completed_ts: self.last_backtest_completed_ts,
             last_session_open: self.last_session_open,
+            strategy_lock_until_ts: self.strategy_lock_until_ts,
+            last_strategy_promotion_ts: self.last_strategy_promotion_ts,
             status_message: self.status_message.clone(),
         };
         let conn = rusqlite::Connection::open(self.state_db_path())?;
@@ -453,6 +465,8 @@ impl PaperTradingBot {
         self.last_alerted_bar_time = state.last_alerted_bar_time;
         self.last_backtest_completed_ts = state.last_backtest_completed_ts;
         self.last_session_open = state.last_session_open;
+        self.strategy_lock_until_ts = state.strategy_lock_until_ts;
+        self.last_strategy_promotion_ts = state.last_strategy_promotion_ts;
         self.status_message = state.status_message;
         self.sync_active_projections();
         Ok(())
@@ -466,6 +480,14 @@ impl PaperTradingBot {
 
     pub fn has_any_open_position(&self) -> bool {
         self.positions.values().any(|p| p.qty > 0.0)
+    }
+
+    pub fn strategy_is_locked(&self) -> bool {
+        self.strategy_lock_until_ts.is_some_and(|until| chrono::Utc::now().timestamp() < until)
+    }
+
+    pub fn strategy_promotion_cooldown_active(&self) -> bool {
+        self.last_strategy_promotion_ts.is_some_and(|last| chrono::Utc::now().timestamp() - last < 12 * 3_600)
     }
 
     /// Returns a reference to the active position for a symbol if one exists.
@@ -551,6 +573,10 @@ impl PaperTradingBot {
 
     /// Reloads portfolio and active symbol strategy from disk.
     pub fn reload_config(&mut self) -> Result<()> {
+        if self.strategy_is_locked() || self.strategy_promotion_cooldown_active() {
+            self.sync_active_projections();
+            return Ok(());
+        }
         let _sys = load_trading_system(&self.config_root)?;
         self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         // A live position owns its entry snapshot, so do not hot-swap the
@@ -624,6 +650,15 @@ impl PaperTradingBot {
 
     /// Promotes an optimized winner to active paper strategy; enforces flat check on target symbol.
     pub fn promote_winner(&mut self, symbol: &str, interval: usize, params: StrategyParams) -> Result<()> {
+        if self.strategy_is_locked() {
+            bail!("HARD RULE: active strategy is locked until {}", self.strategy_lock_until_ts.unwrap_or_default());
+        }
+        if self.strategy_promotion_cooldown_active() {
+            bail!(
+                "HARD RULE: strategy promotion cooldown is active until {}",
+                self.last_strategy_promotion_ts.unwrap_or_default() + 12 * 3_600
+            );
+        }
         let qfex_sym = tr_data::to_qfex_symbol(symbol);
         if self.has_open_position(&qfex_sym) || self.has_open_position(symbol) {
             bail!("HARD RULE: Cannot promote strategy for {} while holding an open position in it", symbol);
@@ -644,9 +679,11 @@ impl PaperTradingBot {
         if tr_data::to_qfex_symbol(&self.active_symbol) == qfex_sym {
             self.active_interval = config.interval;
             self.active_params = params;
+            self.last_strategy_promotion_ts = Some(chrono::Utc::now().timestamp());
             self.sync_active_projections();
             self.status_message =
                 format!("Promoted new strategy for {} ({})", qfex_sym, format_interval_label(config.interval));
+            self.persist_state()?;
         }
         Ok(())
     }
@@ -1700,6 +1737,18 @@ impl PaperTradingBot {
     /// Runs the expensive 100k-candidate research cycle away from the live
     /// paper tick so quote-driven entries/exits remain responsive.
     pub fn start_backtest_scheduler(&mut self, force: bool) {
+        if self.strategy_is_locked() || self.strategy_promotion_cooldown_active() {
+            self.backtest_cycle_status = format!(
+                "Strategy promotion blocked for {} ({})",
+                format_interval_label(self.active_interval),
+                if self.strategy_is_locked() {
+                    format!("locked until {}", self.strategy_lock_until_ts.unwrap_or_default())
+                } else {
+                    format!("cooldown until {}", self.last_strategy_promotion_ts.unwrap_or_default() + 12 * 3_600)
+                }
+            );
+            return;
+        }
         let now_ts = chrono::Utc::now().timestamp();
         let shared_completed_at = self.optimization_runtime.completed_at_ts.load(Ordering::Acquire);
         let shared_attempted_at = self.optimization_runtime.attempted_at_ts.load(Ordering::Acquire);
