@@ -121,7 +121,7 @@ pub fn load_paper_account_snapshot(root: &std::path::Path) -> Result<PaperAccoun
     }
     Ok(PaperAccountSnapshot {
         paper_balance: state.paper_balance,
-        positions: state.positions,
+        positions: sanitize_btc_positions(state.positions),
         trade_history: state.trade_history,
     })
 }
@@ -135,7 +135,26 @@ pub struct PaperChartState {
 /// Reads the durable autonomous-paper fills used by standard watchlist charts.
 pub fn load_paper_chart_state(root: &std::path::Path) -> Result<PaperChartState> {
     let Some(state) = load_persisted_state(root)? else { return Ok(PaperChartState::default()) };
-    Ok(PaperChartState { positions: state.positions, alerts: state.recent_alerts })
+    Ok(PaperChartState { positions: sanitize_btc_positions(state.positions), alerts: state.recent_alerts })
+}
+
+fn sanitize_btc_positions(positions: HashMap<String, PaperPosition>) -> HashMap<String, PaperPosition> {
+    positions
+        .into_iter()
+        .filter_map(|(key, mut position)| {
+            let canonical = tr_data::BYBIT_SYMBOL;
+            if !key.eq_ignore_ascii_case(canonical)
+                || !position.symbol.eq_ignore_ascii_case(canonical)
+                || !position.qty.is_finite()
+                || position.qty <= 0.0
+            {
+                return None;
+            }
+            position.symbol = canonical.to_string();
+            Some((canonical.to_string(), position))
+        })
+        .take(1)
+        .collect()
 }
 
 fn runtime_dir(root: &std::path::Path) -> PathBuf {
@@ -407,7 +426,7 @@ impl PaperTradingBot {
             self.active_params.trailing_stop_pct = defaults.trailing_stop_pct;
         }
         self.running = state.running;
-        self.positions = state.positions;
+        self.positions = sanitize_btc_positions(state.positions);
         self.total_super_balance = state.total_super_balance;
         self.paper_balance = state.paper_balance;
         self.last_trade = state.last_trade;
@@ -2304,6 +2323,41 @@ mod tests {
     }
 
     #[test]
+    fn restored_positions_are_restricted_to_canonical_btcusdt() {
+        let mut positions = HashMap::new();
+        positions.insert(
+            "MRNA-USD".to_string(),
+            PaperPosition {
+                symbol: "MRNA-USD".to_string(),
+                qty: 1.0,
+                entry_price: 1.0,
+                entry_time: String::new(),
+                peak_price: 1.0,
+                trailing_armed: false,
+                trailing_stop_price: None,
+                strategy_snapshot: None,
+            },
+        );
+        positions.insert(
+            tr_data::BYBIT_SYMBOL.to_string(),
+            PaperPosition {
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                qty: 0.001,
+                entry_price: 100_000.0,
+                entry_time: String::new(),
+                peak_price: 100_000.0,
+                trailing_armed: false,
+                trailing_stop_price: None,
+                strategy_snapshot: None,
+            },
+        );
+
+        let restored = sanitize_btc_positions(positions);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[tr_data::BYBIT_SYMBOL].symbol, tr_data::BYBIT_SYMBOL);
+    }
+
+    #[test]
     fn test_paper_account_survives_restart() {
         let temp_dir = std::env::temp_dir()
             .join(format!("tr_bot_persistence_test_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
@@ -2508,9 +2562,9 @@ mod tests {
         let mut bot = PaperTradingBot::new(temp_dir.clone());
         bot.paper_balance = 63.25;
         bot.positions.insert(
-            "MRNA-USD".to_string(),
+            tr_data::BYBIT_SYMBOL.to_string(),
             PaperPosition {
-                symbol: "MRNA-USD".to_string(),
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
                 qty: 0.25,
                 entry_price: 120.0,
                 entry_time: "2026-12-01T00:00:00Z".to_string(),
@@ -2525,8 +2579,8 @@ mod tests {
         let snap = load_paper_account_snapshot(&temp_dir).unwrap();
         assert_eq!(snap.paper_balance, 63.25);
         assert_eq!(snap.positions.len(), 1);
-        assert_eq!(snap.positions["MRNA-USD"].qty, 0.25);
-        assert_eq!(snap.positions["MRNA-USD"].peak_price, 124.0);
+        assert_eq!(snap.positions[tr_data::BYBIT_SYMBOL].qty, 0.25);
+        assert_eq!(snap.positions[tr_data::BYBIT_SYMBOL].peak_price, 124.0);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

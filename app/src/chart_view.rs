@@ -75,6 +75,8 @@ pub struct OrderFillMarker {
     pub qty: f64,
     pub order_id: String,
     pub label: String,
+    pub pnl_usd: Option<f64>,
+    pub pnl_pct: Option<f64>,
 }
 
 pub struct ChartState {
@@ -1760,6 +1762,8 @@ impl ChartState {
                             qty,
                             order_id: act.id.clone(),
                             label: format!("{} {:.2} @ ${:.2}", act.kind, qty, price),
+                            pnl_usd: None,
+                            pnl_pct: None,
                         });
                     }
                 }
@@ -1787,6 +1791,8 @@ impl ChartState {
                                 qty,
                                 order_id: ord.id.clone(),
                                 label: format!("{} {:.2} @ ${:.2}", ord.action, qty, price),
+                                pnl_usd: None,
+                                pnl_pct: None,
                             });
                         }
                     }
@@ -1820,12 +1826,24 @@ impl ChartState {
                 price,
                 qty: alert.qty,
                 order_id: alert.id,
-                label: format!(
-                    "AUTONOMOUS PAPER {} {:.2} @ ${:.2}",
-                    if is_buy { "BUY" } else { "SELL" },
-                    alert.qty,
-                    price
-                ),
+                label: match (alert.pnl_aud, alert.return_pct) {
+                    (Some(pnl), Some(return_pct)) => format!(
+                        "AUTONOMOUS PAPER {} {:.2} @ ${:.2} · PnL ${:+.2} ({:+.2}%)",
+                        if is_buy { "BUY" } else { "SELL" },
+                        alert.qty,
+                        price,
+                        pnl,
+                        return_pct
+                    ),
+                    _ => format!(
+                        "AUTONOMOUS PAPER {} {:.2} @ ${:.2}",
+                        if is_buy { "BUY" } else { "SELL" },
+                        alert.qty,
+                        price
+                    ),
+                },
+                pnl_usd: alert.pnl_aud,
+                pnl_pct: alert.return_pct,
             });
         }
     }
@@ -1865,6 +1883,21 @@ impl ChartState {
             p.circle_filled(c, full_r, col);
             p.circle_stroke(c, full_r, Stroke::new(1.5, Color32::WHITE));
             p.text(c, Align2::CENTER_CENTER, letter, mono(full_r * 1.3), Color32::WHITE);
+
+            if let (Some(pnl), Some(return_pct)) = (m.pnl_usd, m.pnl_pct) {
+                let pnl_col = if pnl >= 0.0 { theme::up() } else { theme::down() };
+                let label = format!("PnL ${pnl:+.2} ({return_pct:+.2}%)");
+                let galley = p.layout_no_wrap(label.clone(), mono(10.0), pnl_col);
+                let y_offset = if m.is_buy { -8.0 } else { 8.0 };
+                let right_pos = c + vec2(full_r + 5.0, y_offset);
+                let fits_right = right_pos.x + galley.size().x <= rect.right() - 4.0;
+                let (label_pos, align) = if fits_right {
+                    (right_pos, Align2::LEFT_CENTER)
+                } else {
+                    (c + vec2(-full_r - 5.0, y_offset), Align2::RIGHT_CENTER)
+                };
+                p.text(label_pos, align, label, mono(10.0), pnl_col);
+            }
 
             // Subtle execution price line on the candlestick bar
             if m.price > 0.0 {

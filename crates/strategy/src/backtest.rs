@@ -12,6 +12,12 @@ fn parse_trade_timestamp(value: &str) -> i64 {
         .unwrap_or(0)
 }
 
+/// Empty masks remain compatible with low-level callers; supplied masks fail
+/// closed when they do not cover the signal candle.
+fn mask_allows(mask: &[bool], candle_index: usize) -> bool {
+    mask.is_empty() || mask.get(candle_index).copied().unwrap_or(false)
+}
+
 /// Converts simulated trades into visual chart markers for entry and exit points.
 pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
     let mut markers = Vec::new();
@@ -73,7 +79,8 @@ pub fn run_backtest(
 }
 
 /// Same simulation loop as [`run_backtest`], reusing a precomputed causal JEPA entry mask across
-/// parameter optimization batches for O(N) amortized cost.
+/// parameter optimization batches for O(N) amortized cost. The low-level wrapper leaves the AI
+/// mask empty for compatibility; the bot's research path supplies both masks.
 #[allow(clippy::too_many_arguments)]
 pub fn run_backtest_with_jepa_mask(
     symbol: &str,
@@ -86,10 +93,6 @@ pub fn run_backtest_with_jepa_mask(
     commission: f64,
     jepa_allow_entry: &[bool],
 ) -> BacktestResult {
-    // Retain the mask arguments for persisted API compatibility, but the
-    // unified long/short strategy is signal-driven; neither AI nor JEPA
-    // direction advice may gate an otherwise valid strategy signal.
-    let _ = jepa_allow_entry;
     run_backtest_with_jepa_and_ai_mask(
         symbol,
         interval,
@@ -115,7 +118,7 @@ pub fn run_backtest_with_jepa_and_ai_mask(
     slippage_bps: f64,
     commission: f64,
     jepa_allow_entry: &[bool],
-    _ai_allow_entry: &[bool],
+    ai_allow_entry: &[bool],
 ) -> BacktestResult {
     run_backtest_range_with_jepa_and_ai_mask(
         symbol,
@@ -127,7 +130,7 @@ pub fn run_backtest_with_jepa_and_ai_mask(
         slippage_bps,
         commission,
         jepa_allow_entry,
-        _ai_allow_entry,
+        ai_allow_entry,
         None,
         None,
     )
@@ -209,11 +212,10 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
     slippage_bps: f64,
     commission: f64,
     jepa_allow_entry: &[bool],
-    _ai_allow_entry: &[bool],
+    ai_allow_entry: &[bool],
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
-    let _ = (jepa_allow_entry, _ai_allow_entry);
     let signals = evaluate_signals(candles, params);
     let mut cash = capital;
     let mut position_qty = 0.0;
@@ -364,7 +366,8 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
 
         // The current signal is only eligible for the next candle.  Do not
         // queue an entry after a same-pass risk/strategy exit.
-        if position_qty == 0.0 && !exit_occurred && sig.long_signal {
+        let entry_allowed = mask_allows(jepa_allow_entry, candle_cursor) && mask_allows(ai_allow_entry, candle_cursor);
+        if position_qty == 0.0 && !exit_occurred && sig.long_signal && entry_allowed {
             pending_entry_grid = Some(sig.grid.clone());
         }
         if position_qty > 0.0 && !exit_occurred && sig.exit_signal {
@@ -493,9 +496,6 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
-    // Compatibility inputs only; the unified strategy trades the directional
-    // signals directly and never waits for AI/JEPA direction advice.
-    let _ = (long_jepa_mask, short_jepa_mask, long_ai_mask, short_ai_mask);
     #[derive(Clone)]
     struct OpenPosition {
         direction: TradeDirection,
@@ -708,8 +708,12 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             pending_entry = None;
         }
 
-        let long_allowed = long_sig.is_some_and(|sig| sig.long_signal);
-        let short_allowed = short_sig.is_some_and(|sig| sig.long_signal);
+        let long_allowed = long_sig.is_some_and(|sig| {
+            sig.long_signal && mask_allows(long_jepa_mask, source_idx) && mask_allows(long_ai_mask, source_idx)
+        });
+        let short_allowed = short_sig.is_some_and(|sig| {
+            sig.long_signal && mask_allows(short_jepa_mask, source_idx) && mask_allows(short_ai_mask, source_idx)
+        });
         if let Some(open) = position.as_ref() {
             let open_short = matches!(open.direction, TradeDirection::Short);
             let opposite = if open_short { long_allowed } else { short_allowed };
@@ -962,6 +966,17 @@ mod tests {
         if let Some(first_trade) = res_blocked.trades.first() {
             assert_ne!(first_trade.entry_time, first_buy.bar_time.to_string());
         }
+    }
+
+    #[test]
+    fn ai_mask_blocks_entries_when_supplied() {
+        let bars = mk_bars(80);
+        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let jepa = vec![true; bars.len()];
+        let ai = vec![false; bars.len()];
+        let result =
+            run_backtest_with_jepa_and_ai_mask("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &jepa, &ai);
+        assert!(result.trades.is_empty(), "a supplied false AI mask must block all entries");
     }
 
     #[test]
