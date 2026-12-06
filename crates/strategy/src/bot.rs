@@ -2097,7 +2097,7 @@ impl PaperTradingBot {
 
                     let msg = format!(
                         "PAPER + LIVE MIRROR EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, PnL: ${:+.2} USD, Bybit Fee: ${:.4})",
-                        if short { "COVER" } else { "SELL" },
+                        if short { "COVER (SHORT)" } else { "SELL (LONG)" },
                         sym,
                         pos.qty,
                         exit_price,
@@ -2259,7 +2259,7 @@ impl PaperTradingBot {
 
                             let msg = format!(
                                 "PAPER + LIVE MIRROR EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, Bybit Fee: ${:.4})",
-                                if short { "SHORT" } else { "BUY" },
+                                if short { "SHORT" } else { "LONG (BUY)" },
                                 sym,
                                 qty,
                                 entry_price,
